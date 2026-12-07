@@ -201,7 +201,7 @@ jobs:
             # Whole history, no blobs: the previous release is found by walking release.yaml's
             # commits, and each `git show` fetches only the blob it reads, over the same key.
             git clone --filter=blob:none --sparse \
-              git@github.com:OpenAgenticFramework/OpenAgenticFramework.git "$tmp/glue"
+              https://github.com/OpenAgenticFramework/OpenAgenticFramework.git "$tmp/glue"
             cp "$tmp/glue/compose.yaml" "$COMPOSE"
             api_version() {
               git -C "$tmp/glue" show "$1:release.yaml" 2>/dev/null \
