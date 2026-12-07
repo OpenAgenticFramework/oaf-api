@@ -60,7 +60,7 @@ def test_kernel_contract_workflow_names_the_kernel_commit() -> None:
     assert "git diff --exit-code -- pyproject.toml uv.lock" in text
     assert "uv run --no-sync pytest tests/contract " in text
     assert "scripts/kernel_contract_report.py" in text
-    assert "secrets." not in text.replace("secrets.OAF_KERNEL_DEPLOY_KEY", "")
+    assert "secrets." not in text
 
 
 # Audit G56: the runtime licence check runs on every pull request, on the runtime set only.
@@ -72,7 +72,7 @@ def test_licences_workflow_checks_the_runtime_set() -> None:
     assert "--allowlist scripts/licences/allowlist.txt" in text
     assert "--repo-licence Apache-2.0" in text  # glue#587
     assert "continue-on-error" not in text
-    assert "secrets." not in text.replace("secrets.OAF_KERNEL_DEPLOY_KEY", "")
+    assert "secrets." not in text
 
 
 # A push to main publishes an image pinned by commit, so downstream pins need no version bump and

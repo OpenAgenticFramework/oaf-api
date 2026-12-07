@@ -133,15 +133,6 @@ jobs:
         with:
           enable-cache: true
 
-      # `uv sync` resolves the private `oaf-kernel` over SSH. Without this the install step fails
-      # with `git@github.com: Permission denied (publickey)` -- measured on run 43424177693, which
-      # had already resolved and digest-verified its image by then. install.yml and image.yml both
-      # carry this step for the same reason.
-      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
-      - uses: ./.github/actions/github-host-keys
-
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         id: ghcr_login
         with:
