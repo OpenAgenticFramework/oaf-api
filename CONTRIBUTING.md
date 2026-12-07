@@ -106,8 +106,7 @@ We welcome code contributions for:
 
 Run these from the repository root. CI runs the same ones.
 
-Setup needs read access to the private `oaf-kernel` over SSH (your own key, or the deploy key loaded in
-an SSH agent).
+Setup fetches the public `oaf-kernel` over https; no SSH key is needed.
 
 | What | Command |
 |---|---|
@@ -125,7 +124,7 @@ an SSH agent).
 | Run the internal listener locally (ADR 0020 point 1; never published off the internal network) | `OAF_DATABASE_URL=… OAF_ADMISSION_PASSWORD_FILE=<secrets>/oaf_admission.password uv run uvicorn oaf_api.app:create_internal_app --factory --port 9000` |
 | Run `oaf-auth`, `oaf-worker`, `oaf-sweeper`, `oaf-admin` | |
 | Guard at a phase | `uv run python -m oaf_api.db.guard --phase <n>` |
-| Build the image | `docker build --ssh default --build-arg BUILD_COMMIT=$(git rev-parse HEAD) -t oaf-api:dev .` |
+| Build the image | `docker build --build-arg BUILD_COMMIT=$(git rev-parse HEAD) -t oaf-api:dev .` |
 
 `OAF_TEST_DATABASE_URL` must be a superuser on a Postgres 16 that is yours alone: the tests create and
 drop roles cluster-wide. Without it the database tests skip, and under `CI=true` they fail, which is what
