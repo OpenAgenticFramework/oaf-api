@@ -208,19 +208,13 @@ def test_a_module_selects_its_own_tests_and_its_importers_and_not_the_rest() -> 
 
 
 # Why a workflow other than test.yml selects nothing: the heavy jobs are test.yml's, it uses no
-# other workflow of .github, and no heavy test or source file names one. The one other file it does
-# use, the pinned github.com host keys action (OpenAgenticFramework#712), and the key file that
-# action reads are not workflows, so a change to either is FULL.
-HOST_KEYS = "./.github/actions/github-host-keys"
+# other workflow of .github, and no heavy test or source file names one.
 
 
 def test_nothing_heavy_reads_another_workflow() -> None:
     assert chosen_for(".github/workflows/image.yml", ".github/workflows/ci.yml") == {}
     assert chosen_for(".github/workflows/image.yml", ".github/workflows/test.yml") is None
-    others = TEST_YML.replace(f"uses: {HOST_KEYS}\n", "")
-    assert re.findall(r"uses: +\./|workflow_call|\.github/(?!workflows/test\.yml)", others) == []
-    for path in (".github/actions/github-host-keys/action.yml", ".github/github_known_hosts"):
-        assert chosen_for(path) is None, path
+    assert re.findall(r"uses: +\./|workflow_call|\.github/(?!workflows/test\.yml)", TEST_YML) == []
     heavy = set().union(*(files for files, _ in real_reach().values()))
     heavy |= {p for p in FILES if p.startswith("src/") or sel.TEST_SHARED.search(p)}
     heavy -= {p for p in heavy if p.startswith(("tests/commands/", "tests/e2e/"))}

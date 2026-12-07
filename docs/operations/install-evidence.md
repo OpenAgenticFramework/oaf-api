@@ -23,19 +23,12 @@ An install test does `docker compose up` of the whole platform, which needs thre
 
 | it needs | where that is |
 |---|---|
-| this branch's `oaf-api` image | built in the job; the build fetches the **private** `oaf-kernel` through `webfactory/ssh-agent` with `secrets.OAF_KERNEL_DEPLOY_KEY` |
+| this branch's `oaf-api` image | built in the job; the build fetches `oaf-kernel` over https |
 | the images the install **pins by digest** | a ghcr credential; the runner's `docker/login-action` with the job's `GITHUB_TOKEN` |
-| the generated `compose.yaml` | the **private** glue repository — see *The open input* below |
+| the generated `compose.yaml` | the glue repository, cloned over https — see *The compose file* below |
 
-Measured 2026-11-05 across the development hosts: **no host has the first two together.**
-`the runner host` already holds the pinned images, because it hosts the runners, and still has no ssh
-agent for the kernel fetch. `the build host` has a ghcr credential through Docker Desktop and not the
-pinned images. `the spare host` has neither.
-
-**And that is the right answer, not a gap to paper over.** The credential that makes the build work
-is a repository secret used by a runner. Handing it to a development session would move a deploy key
-somewhere it is not scoped for, so the evidence comes from CI, on the runner, where the key and the
-images already are. A pull request's **own** CI run is the validation.
+The evidence comes from CI, on the runner, where the pinned images already are. A pull request's
+**own** CI run is the validation.
 
 ## What a green `install` job claims, and what it does not
 
@@ -91,22 +84,8 @@ of the generated `compose.yaml` into this repository to make this easier.** A co
 generated file drifts from its generator silently, and "the install as it ships" is the only thing
 these tests are for.
 
-## The open input
+## The compose file
 
-The generated `compose.yaml` lives in the private glue repository. This repository's `GITHUB_TOKEN`
-is scoped to this repository, and the one deploy key it holds is `oaf-kernel`'s, which by design
-reaches one repository. **So no credential available here can fetch that file today**, and the job
-fails by name rather than skipping, because a skip reads as a pass.
-
-Two routes are wired in the job, so whichever is chosen needs no further code:
-`vars.OAF_INSTALL_COMPOSE_URL` (a fetchable published copy — **preferred**, no credential) and
-`secrets.OAF_GLUE_DEPLOY_KEY` (a read-only deploy key — held by a maintainer, and only if the first is
-infeasible).
-
-**The choice is deferred to OpenAgenticFramework#212**, which adds the `first-boot` service and the
-token volumes to the generator: the glue repository's committed `compose.yaml` contains zero
-occurrences of `first-boot` today, so #212 creates the file this job has to read.
-
-**Until then this job is red, by design**, and it must not be made a required check while it is —
-`install` turning red is currently a true statement that this repository has no install evidence
-yet, and oaf-api#133 stays open for the same reason.
+The generated `compose.yaml` lives in the glue repository, which is public. The job clones it over
+https with no credential, and fails by name rather than skipping when it cannot, because a skip
+reads as a pass.

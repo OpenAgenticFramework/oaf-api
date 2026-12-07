@@ -1,20 +1,17 @@
 name: Install
 
 # The one place the `-m install` tests run. They bring up a whole disposable install with
-# `docker compose` (contract M17 section 7 *Commands*), which needs three things no development
-# host has together: the private `oaf-kernel` fetch to build this branch's image, a ghcr credential
-# for the images the install pins, and the generated `compose.yaml`. The runner has the first two
-# and `image.yml` proves it -- run 41976300882, a pull-request run, ssh-agent and ghcr login both
-# success. `docs/operations/install-evidence.md` says what a green run here does and does not
+# `docker compose` (contract M17 section 7 *Commands*), which needs a ghcr credential for the
+# images the install pins, this branch's image, and the generated `compose.yaml` from the glue
+# repository. `docs/operations/install-evidence.md` says what a green run here does and does not
 # claim.
 # **`workflow_dispatch` only, deliberately, and this is the note that says why** -- a
 # dispatch-only job with no explanation reads as an oversight, and the next person will add
 # `pull_request:` back without knowing what it costs.
 #
 # **What this job needed, and what it has now.** It needs the generated `compose.yaml`, which lives
-# in the private glue repository, and a `first-boot` service in it -- five of the six tests name
-# that service. Both arrived on 2026-11-12: `secrets.OAF_GLUE_DEPLOY_KEY` is set (a read-only
-# deploy key on the glue repository), and OpenAgenticFramework#212 added the service -- read out of
+# in the glue repository, and a `first-boot` service in it -- five of the six tests name
+# that service. OpenAgenticFramework#212 added the service -- read out of
 # the generated file at `ref=main`, `first-boot:` at line 170 with seven services depending on it.
 #
 # Run 43135218076 is the first run anywhere in which all six executed: `6 failed in 205.73s`, every
@@ -124,122 +121,49 @@ jobs:
       PREV_COMPOSE: ${{ github.workspace }}/.install/compose-previous.yaml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/github-host-keys
 
       # ---------------------------------------------------------------- the install's own inputs
 
-      # **The open question of oaf-api#247, and it is left explicit rather than guessed.** The
-      # generated `compose.yaml` lives in the PRIVATE glue repository, and the tests take it by
-      # path (`OAF_SMOKE_COMPOSE`) on purpose: a copy committed here would be a 190-line generated
-      # file that drifts from the install silently, and the whole point of these tests is the
-      # install as it ships.
-      #
-      # Measured 2026-11-05: `OpenAgenticFramework/OpenAgenticFramework` is private; this
-      # repository's secrets are exactly `OAF_KERNEL_DEPLOY_KEY`; there are no organisation
-      # secrets. `GITHUB_TOKEN` is scoped to this repository and a deploy key is scoped to one
-      # repository by design, so **no credential available here can fetch that file today.**
-      #
-      # Two routes are wired, so whichever is chosen needs no further code here:
-      #
-      # * `vars.OAF_INSTALL_COMPOSE_URL` -- a URL this job can fetch: a release asset, or a job
-      #   artefact the glue repository publishes. **Preferred**, because it needs no credential at
-      #   all, and a credential is the thing we keep refusing for good reasons.
-      # * `secrets.OAF_GLUE_DEPLOY_KEY` -- a read-only deploy key on the glue repository.
-      #   Available, and a credential decision, so the maintainer's. Escalates **only if** the artefact
-      #   route proves infeasible.
-      #
-      # A third option was considered and **rejected on merit**: running this job in the glue
-      # repository, which already holds the compose file. It would have to pull a *published* api
-      # image, and the whole reason the six tests exist is to exercise `first-boot` **as built
-      # from this branch**. A job that can only ever test a published image cannot be the gate on
-      # a branch.
-      #
-      # **That choice was deferred to OpenAgenticFramework#212, and it is now settled: the deploy
-      # key.** #212 has landed, so the premise of the deferral is gone -- the glue repository's
-      # committed `compose.yaml` now carries `first-boot:` at line 170 with seven dependants, where
-      # on 2026-11-05 it contained **zero** occurrences of it.
-      #
-      # Measured when the choice was made, 2026-11-12: the glue repository has **no releases at
-      # all** and its `ci.yml` has **no `upload-artifact` step**, so the artefact route needed
-      # publishing machinery that has never existed there -- while the deploy-key path was already
-      # written here and the same pattern is already in use twice in this organisation (the glue
-      # repository's own `ci.yml` checks out `oaf-kernel` with one, and this repository holds
-      # `OAF_KERNEL_DEPLOY_KEY`). The artefact route was marked *preferred* for needing no
-      # credential, which was sound when written but assumed publishing would prove natural. Its
-      # tempting cheap version -- parking the file at an address nobody is expected to guess -- is
-      # refused outright by our own rule that an unguessable URL is not access control, so doing it
-      # honestly would have meant deciding that file is public: a larger decision, not a smaller
-      # one.
-      #
-      # When neither is configured the job FAILS, by name, below. It does not skip: a job that
-      # skips when its inputs are missing is indistinguishable from one that passed, which is the
-      # fault this whole ticket exists to remove.
+      # The generated `compose.yaml` lives in the glue repository, and the tests take it by path
+      # (`OAF_SMOKE_COMPOSE`) on purpose: a copy committed here would drift from the install
+      # silently. The glue repository is public, so it is cloned over https with no credential.
+      # A failed clone FAILS the job, by name, below. It does not skip: a skip reads as a pass.
       - name: the generated compose file
         id: compose
-        env:
-          GLUE_KEY: ${{ secrets.OAF_GLUE_DEPLOY_KEY }}
-          COMPOSE_URL: ${{ vars.OAF_INSTALL_COMPOSE_URL }}
-          PREV_COMPOSE_URL: ${{ vars.OAF_INSTALL_PREV_COMPOSE_URL }}
-          PREV_API_VERSION_VAR: ${{ vars.OAF_INSTALL_PREV_API_VERSION }}
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "$COMPOSE")"
-          if [ -n "${GLUE_KEY:-}" ]; then
-            echo "route: the glue deploy key"
-            tmp=$(mktemp -d)
-            # The trap is set BEFORE the key is written and covers every exit, including a failed
-            # clone under `set -e` and a cancellation: otherwise a private key stays on a shared
-            # runner's disk, readable by every later job running as the same user.
-            trap 'rm -rf "$tmp"' EXIT INT TERM
-            printf '%s\n' "$GLUE_KEY" > "$tmp/key"
-            chmod 600 "$tmp/key"
-            # `--sparse` checks out the root level only, which is where `compose.yaml` is. No
-            # `sparse-checkout set`: in the default cone mode its arguments are DIRECTORIES, so
-            # naming a regular file leaves the pattern matching nothing -- the route would stay
-            # red with a working credential, which is the worst way for this to fail.
-            export GIT_SSH_COMMAND="ssh -i $tmp/key -o IdentitiesOnly=yes -o 'UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/github_known_hosts\"' -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
-            # Whole history, no blobs: the previous release is found by walking release.yaml's
-            # commits, and each `git show` fetches only the blob it reads, over the same key.
-            git clone --filter=blob:none --sparse \
-              https://github.com/OpenAgenticFramework/OpenAgenticFramework.git "$tmp/glue"
-            cp "$tmp/glue/compose.yaml" "$COMPOSE"
-            api_version() {
-              git -C "$tmp/glue" show "$1:release.yaml" 2>/dev/null \
-                | awk '/^  api:/ {f=1; next} f && /^    version:/ {print $2; exit} /^  [a-z]/ {f=0}'
-            }
-            head_version=$(api_version HEAD)
-            test -n "$head_version"
-            prev=""
-            for c in $(git -C "$tmp/glue" log --format=%H HEAD -- release.yaml); do
-              v=$(api_version "$c")
-              # Earlier, not merely different: sort -V puts the smaller first.
-              if [ -n "$v" ] && [ "$v" != "$head_version" ] \
-                 && [ "$(printf '%s\n%s\n' "$v" "$head_version" | sort -V | head -1)" = "$v" ]; then
-                prev=$c; prev_version=$v; break
-              fi
-            done
-            if [ -z "$prev" ]; then
-              echo "::error title=no previous release::no commit of the glue repository's release.yaml pins an oaf-api version earlier than $head_version, so the previous-release install test has nothing to install."
-              exit 1
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT INT TERM
+          # `--sparse` checks out the root level only, which is where `compose.yaml` is. No
+          # `sparse-checkout set`: in the default cone mode its arguments are DIRECTORIES, so
+          # naming a regular file leaves the pattern matching nothing.
+          # Whole history, no blobs: the previous release is found by walking release.yaml's
+          # commits, and each `git show` fetches only the blob it reads.
+          git clone --filter=blob:none --sparse \
+            https://github.com/OpenAgenticFramework/OpenAgenticFramework.git "$tmp/glue"
+          cp "$tmp/glue/compose.yaml" "$COMPOSE"
+          api_version() {
+            git -C "$tmp/glue" show "$1:release.yaml" 2>/dev/null \
+              | awk '/^  api:/ {f=1; next} f && /^    version:/ {print $2; exit} /^  [a-z]/ {f=0}'
+          }
+          head_version=$(api_version HEAD)
+          test -n "$head_version"
+          prev=""
+          for c in $(git -C "$tmp/glue" log --format=%H HEAD -- release.yaml); do
+            v=$(api_version "$c")
+            # Earlier, not merely different: sort -V puts the smaller first.
+            if [ -n "$v" ] && [ "$v" != "$head_version" ] \
+               && [ "$(printf '%s\n%s\n' "$v" "$head_version" | sort -V | head -1)" = "$v" ]; then
+              prev=$c; prev_version=$v; break
             fi
-            git -C "$tmp/glue" show "$prev:compose.yaml" > "$PREV_COMPOSE"
-            echo "previous release: glue $prev, oaf-api $prev_version (head pins $head_version)"
-          elif [ -n "${COMPOSE_URL:-}" ]; then
-            echo "route: the published compose file"
-            curl -fsSL --retry 3 "$COMPOSE_URL" -o "$COMPOSE"
-            # This route cannot walk the glue history, so the previous release's file and its
-            # oaf-api version are published beside the current one. Missing either fails here,
-            # by name: the previous-release install test is never skipped.
-            if [ -z "${PREV_COMPOSE_URL:-}" ] || [ -z "${PREV_API_VERSION_VAR:-}" ]; then
-              echo "::error title=no previous release's compose file::the published-file route needs vars.OAF_INSTALL_PREV_COMPOSE_URL (the compose.yaml of the newest glue commit pinning an earlier oaf-api) and vars.OAF_INSTALL_PREV_API_VERSION (that oaf-api version)."
-              exit 1
-            fi
-            curl -fsSL --retry 3 "$PREV_COMPOSE_URL" -o "$PREV_COMPOSE"
-            prev_version=$PREV_API_VERSION_VAR
-          else
-            echo "have=no" >> "$GITHUB_OUTPUT"
-            exit 0
+          done
+          if [ -z "$prev" ]; then
+            echo "::error title=no previous release::no commit of the glue repository's release.yaml pins an oaf-api version earlier than $head_version, so the previous-release install test has nothing to install."
+            exit 1
           fi
+          git -C "$tmp/glue" show "$prev:compose.yaml" > "$PREV_COMPOSE"
+          echo "previous release: glue $prev, oaf-api $prev_version (head pins $head_version)"
           # A file that is there and is not a compose document would otherwise fail later, inside
           # `docker compose`, where it reads as the install being broken.
           test -s "$COMPOSE"
@@ -256,14 +180,11 @@ jobs:
       - name: the install has a compose file
         if: always() && steps.compose.outputs.have != 'yes'
         run: |
-          echo "::error title=no compose file, so there is no install evidence::This job has no way to fetch the generated compose.yaml from the private glue repository. Configure ONE of: secrets.OAF_GLUE_DEPLOY_KEY (a read-only deploy key on OpenAgenticFramework/OpenAgenticFramework) or vars.OAF_INSTALL_COMPOSE_URL (a fetchable published copy). Until then the -m install tests have never run anywhere and oaf-api#133 stays open. This job fails rather than skipping, because a skip reads as a pass."
+          echo "::error title=no compose file, so there is no install evidence::The generated compose.yaml could not be fetched from the glue repository (OpenAgenticFramework/OpenAgenticFramework). See the step above. This job fails rather than skipping, because a skip reads as a pass."
           exit 1
 
       # ------------------------------------------------------------------ this branch's own image
 
-      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # Unconditional, and for the reason `image.yml` documents at length (#236): these runners
       # share one `~/.docker/config.json`, so a build that does not log in presents whatever
@@ -307,7 +228,6 @@ jobs:
           load: true
           tags: ${{ env.IMAGE }}
           build-args: BUILD_COMMIT=${{ github.sha }}
-          ssh: default
           cache-from: type=gha
           cache-to: type=gha,mode=max
       # The fixture substitutes this image for the pinned digest, so a job that built nothing would
