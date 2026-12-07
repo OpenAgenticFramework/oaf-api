@@ -29,13 +29,13 @@ release with the [install guide](https://openagenticframework.github.io/OpenAgen
 
 ## Quick start
 
-To work on it you need uv, Python 3.12 and an SSH key registered with GitHub: the `oaf-kernel`
-dependency is fetched over SSH.
+To work on it you need uv and Python 3.12. The `oaf-kernel` dependency is fetched over https, so
+no GitHub account or SSH key is needed.
 
 ```bash
 uv sync
 uv run pytest -q --ignore=tests/db --ignore=tests/contract --ignore=tests/m03 --ignore=tests/m01 --ignore=tests/m13 --ignore=tests/m02 --ignore=tests/m04 --ignore=tests/m17 --ignore=tests/isolation --ignore=tests/m12/test_rate_limit_db.py
-docker build --ssh default --build-arg BUILD_COMMIT=$(git rev-parse HEAD) -t oaf-api:dev .
+docker build --build-arg BUILD_COMMIT=$(git rev-parse HEAD) -t oaf-api:dev .
 ```
 
 To run the whole platform, use the glue repository's

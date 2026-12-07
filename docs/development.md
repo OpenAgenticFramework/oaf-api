@@ -29,7 +29,7 @@ pyproject.toml, uv.lock dependencies; the console scripts oaf-entrypoint and oaf
 ## Set up
 
 You need [uv](https://docs.astral.sh/uv/) and Python 3.12 (`.python-version`). The `oaf-kernel`
-dependency is fetched over SSH, so you need an SSH key registered with a GitHub account.
+dependency is fetched over https, so no GitHub account or SSH key is needed.
 
 ```bash
 uv sync            # CI uses: uv sync --frozen
@@ -135,10 +135,10 @@ installed by `scripts/install_oasdiff.sh`, pinned and checksummed.
 
 ## Build the image
 
-The build fetches `oaf-kernel` through the BuildKit SSH mount; no key is copied into a layer.
+The build fetches `oaf-kernel` over https; it needs no SSH key and no registry login.
 
 ```bash
-docker build --ssh default --build-arg BUILD_COMMIT=$(git rev-parse HEAD) -t oaf-api:dev .
+docker build --build-arg BUILD_COMMIT=$(git rev-parse HEAD) -t oaf-api:dev .
 ```
 
 The Dockerfile checks at build time that every entry point exists: the `oaf-migrate` hooks, the
