@@ -1,0 +1,30 @@
+# measurements/vault_locking.py, run on the runner host (16 cores) against postgres:16 (16.15) in
+# oaf-probe-pg-m03-lock started with -c track_commit_timestamp=on, bootstrapped and migrated with
+# oaf and m03_vault from this branch. Client on the same host (uv, psycopg). Load average after the
+# run: 2.61, 1.16, 0.87. 10 rounds per case, HOLD 600 ms, LAG 150 ms.
+
+$ vault_locking.py --dsn …/oaf
+server: 16.15 (Debian 16.15-1.pgdg13+2)  track_commit_timestamp: on
+wrap statement: SELECT active_key_id FROM m03_vault.vault_state WHERE id = 1 FOR SHARE
+case 1 (wrap holds lock, activation arrives): forced 10/10, wraps under a non-active key 0/10
+case 2 (activation holds lock, wrap arrives): forced 10/10, wraps under a non-active key 0/10
+== PASS
+exit=0
+
+$ vault_locking.py --dsn …/oaf --control no-lock
+server: 16.15 (Debian 16.15-1.pgdg13+2)  track_commit_timestamp: on
+wrap statement: SELECT active_key_id FROM m03_vault.vault_state WHERE id = 1
+case 1 (wrap holds lock, activation arrives): forced 0/10, wraps under a non-active key 10/10
+case 2 (activation holds lock, wrap arrives): forced 0/10, wraps under a non-active key 0/10
+== FAIL (control: must FAIL)
+  case 1: 10 wrap(s) under a non-active key
+exit=1
+
+# The same run from a laptop over an SSH tunnel forced 9/10 in case 2 (the watcher's poll missed one
+# short wait over the link; 0 violations either way). Hence: run it on the database host.
+
+# P, R, G and the data-key cache TTL (P1 Ruling 6: P = 365 d, R = 35 d, G = 1 h, TTL = 60 s).
+# This measures the lock pairing only. It gives no reason to revisit them: the pairing holds with
+# the product's statement, so G only has to cover the longest transaction, replica lag and the 60 s
+# cache TTL (ADR 0016 point 3b), and 1 h is far above that on one host. G across several hosts and
+# replicas, and the cache itself, are not measured here (ADR 0016 "Not measured").

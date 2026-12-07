@@ -1,0 +1,6 @@
+{
+  "keys": [
+    {"kid": "fixture-google-key-1", "kty": "RSA", "alg": "RS256", "use": "sig"},
+    {"kid": "fixture-google-key-2", "kty": "RSA", "alg": "RS256", "use": "sig"}
+  ]
+}

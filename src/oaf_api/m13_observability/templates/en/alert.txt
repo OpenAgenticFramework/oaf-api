@@ -1,0 +1,11 @@
+Subject: Alert: {condition}
+
+Hello,
+
+{condition}. An alert rule in your workspace matched it.
+
+What: {subject_kind} {subject_id}
+Alert id: {alert_id}
+
+Open the alerts page in the console to see every alert and the rule that raised it. A second
+alert for the same subject within 24 hours is recorded there and not sent again.

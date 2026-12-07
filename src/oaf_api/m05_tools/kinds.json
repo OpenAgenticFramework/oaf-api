@@ -1,0 +1,537 @@
+{
+  "kinds": [
+    {
+      "kind": "github_token",
+      "auth_method": "api_key",
+      "secret_kind": "key_value",
+      "secret_fields": [
+        "token"
+      ],
+      "settings": [
+        "repository"
+      ],
+      "secret_hosts": [
+        "api.github.com",
+        "github.com"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "github_api",
+          "base_url": "https://api.github.com",
+          "inject_header": "Authorization",
+          "inject_scheme": "Bearer",
+          "inject_encoding": "raw",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/repos/{repository}/pulls",
+              "query_keys": [
+                "head",
+                "state"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/repos/{repository}/pulls"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{repository}/pulls/{number}/files",
+              "query_keys": [
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{repository}/pulls/{number}/reviews",
+              "query_keys": [
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/repos/{repository}/pulls/{number}/reviews"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{repository}/issues/{number}"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{repository}/issues",
+              "query_keys": [
+                "state",
+                "sort",
+                "direction",
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/repos/{repository}/issues"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{repository}/issues/{number}/comments",
+              "query_keys": [
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/repos/{repository}/issues/{number}/comments"
+            },
+            {
+              "method": "GET",
+              "path": "/user"
+            }
+          ]
+        },
+        {
+          "name": "github_git",
+          "base_url": "https://github.com",
+          "inject_header": "Authorization",
+          "inject_scheme": null,
+          "inject_encoding": "basic_x_access_token",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/{repository}.git/info/refs",
+              "query_fixed": [
+                [
+                  "service",
+                  "git-upload-pack"
+                ]
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/{repository}.git/git-upload-pack"
+            },
+            {
+              "method": "GET",
+              "path": "/{repository}.git/info/refs",
+              "query_fixed": [
+                [
+                  "service",
+                  "git-receive-pack"
+                ]
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/{repository}.git/git-receive-pack"
+            }
+          ]
+        }
+      ],
+      "test": {
+        "base_url": "https://api.github.com",
+        "method": "GET",
+        "path": "/user",
+        "inject_header": "Authorization",
+        "inject_scheme": "Bearer",
+        "inject_encoding": "raw"
+      }
+    },
+    {
+      "kind": "http_api_key",
+      "auth_method": "api_key",
+      "secret_kind": "api_key",
+      "secret_fields": [
+        "api_key"
+      ],
+      "settings": [
+        "base_url",
+        "header_name"
+      ],
+      "secret_hosts": [],
+      "hosts_from": [
+        "base_url"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "http",
+          "base_url": "{base_url}",
+          "inject_header": "{header_name}",
+          "inject_scheme": null,
+          "inject_encoding": "raw",
+          "allowed": [],
+          "allowed_from": "limits"
+        }
+      ],
+      "test": {
+        "base_url": "{base_url}",
+        "method": "GET",
+        "path": "/",
+        "inject_header": "{header_name}",
+        "inject_scheme": null,
+        "inject_encoding": "raw"
+      }
+    },
+    {
+      "kind": "http_bearer",
+      "auth_method": "api_key",
+      "secret_kind": "key_value",
+      "secret_fields": [
+        "token"
+      ],
+      "settings": [
+        "base_url"
+      ],
+      "secret_hosts": [],
+      "hosts_from": [
+        "base_url"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "http",
+          "base_url": "{base_url}",
+          "inject_header": "Authorization",
+          "inject_scheme": "Bearer",
+          "inject_encoding": "raw",
+          "allowed": [],
+          "allowed_from": "limits"
+        }
+      ],
+      "test": {
+        "base_url": "{base_url}",
+        "method": "GET",
+        "path": "/",
+        "inject_header": "Authorization",
+        "inject_scheme": "Bearer",
+        "inject_encoding": "raw"
+      }
+    },
+    {
+      "kind": "http_basic",
+      "auth_method": "basic",
+      "secret_kind": "username_password",
+      "secret_fields": [
+        "username",
+        "password"
+      ],
+      "settings": [
+        "base_url"
+      ],
+      "secret_hosts": [],
+      "hosts_from": [
+        "base_url"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [],
+      "test": {
+        "base_url": "{base_url}",
+        "method": "GET",
+        "path": "/",
+        "inject_header": "Authorization",
+        "inject_scheme": "Basic",
+        "inject_encoding": "basic_pair"
+      }
+    },
+    {
+      "kind": "gmail",
+      "auth_method": "oauth",
+      "secret_kind": "oauth_token_set",
+      "secret_fields": [
+        "access_token",
+        "refresh_token"
+      ],
+      "settings": [],
+      "secret_hosts": [
+        "gmail.googleapis.com"
+      ],
+      "delivery": "brokered",
+      "mintable": true,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "gmail_api",
+          "base_url": "https://gmail.googleapis.com",
+          "inject_header": "Authorization",
+          "inject_scheme": "Bearer",
+          "inject_encoding": "raw",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/profile"
+            },
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/messages",
+              "query_keys": [
+                "q",
+                "maxResults",
+                "pageToken",
+                "labelIds",
+                "includeSpamTrash"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/messages/{id}",
+              "query_keys": [
+                "format",
+                "metadataHeaders"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/messages/{id}/attachments/{id}"
+            },
+            {
+              "method": "POST",
+              "path": "/gmail/v1/users/me/messages/send"
+            },
+            {
+              "method": "POST",
+              "path": "/gmail/v1/users/me/messages/{id}/modify"
+            },
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/threads",
+              "query_keys": [
+                "q",
+                "maxResults",
+                "pageToken",
+                "labelIds"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/threads/{id}",
+              "query_keys": [
+                "format",
+                "metadataHeaders"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/gmail/v1/users/me/labels"
+            },
+            {
+              "method": "POST",
+              "path": "/gmail/v1/users/me/drafts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "google_calendar",
+      "auth_method": "oauth",
+      "secret_kind": "oauth_token_set",
+      "secret_fields": [
+        "access_token",
+        "refresh_token"
+      ],
+      "settings": [],
+      "secret_hosts": [
+        "www.googleapis.com"
+      ],
+      "delivery": "brokered",
+      "mintable": true,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "calendar_api",
+          "base_url": "https://www.googleapis.com",
+          "inject_header": "Authorization",
+          "inject_scheme": "Bearer",
+          "inject_encoding": "raw",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/calendar/v3/users/me/calendarList",
+              "query_keys": [
+                "maxResults",
+                "pageToken"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/calendar/v3/calendars/{id}/events",
+              "query_keys": [
+                "timeMin",
+                "timeMax",
+                "q",
+                "maxResults",
+                "pageToken",
+                "singleEvents",
+                "orderBy",
+                "updatedMin"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/calendar/v3/calendars/{id}/events",
+              "query_keys": [
+                "sendUpdates"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/calendar/v3/calendars/{id}/events/{id}"
+            },
+            {
+              "method": "PATCH",
+              "path": "/calendar/v3/calendars/{id}/events/{id}",
+              "query_keys": [
+                "sendUpdates"
+              ]
+            },
+            {
+              "method": "DELETE",
+              "path": "/calendar/v3/calendars/{id}/events/{id}",
+              "query_keys": [
+                "sendUpdates"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/calendar/v3/freeBusy"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "github_oauth",
+      "auth_method": "oauth",
+      "secret_kind": "oauth_token_set",
+      "secret_fields": [
+        "access_token",
+        "refresh_token"
+      ],
+      "settings": [],
+      "secret_hosts": [
+        "api.github.com",
+        "github.com"
+      ],
+      "delivery": "brokered",
+      "mintable": true,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "github_api",
+          "base_url": "https://api.github.com",
+          "inject_header": "Authorization",
+          "inject_scheme": "Bearer",
+          "inject_encoding": "raw",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/user"
+            },
+            {
+              "method": "GET",
+              "path": "/user/repos",
+              "query_keys": [
+                "per_page",
+                "page",
+                "sort",
+                "affiliation"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}/issues",
+              "query_keys": [
+                "state",
+                "sort",
+                "direction",
+                "labels",
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/repos/{id}/{id}/issues"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}/issues/{number}"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}/issues/{number}/comments",
+              "query_keys": [
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/repos/{id}/{id}/issues/{number}/comments"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}/pulls",
+              "query_keys": [
+                "state",
+                "head",
+                "per_page",
+                "page"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}/pulls/{number}"
+            },
+            {
+              "method": "GET",
+              "path": "/repos/{id}/{id}/pulls/{number}/files",
+              "query_keys": [
+                "per_page",
+                "page"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "imap_smtp",
+      "auth_method": "basic",
+      "secret_kind": "username_password",
+      "secret_fields": [
+        "username",
+        "password"
+      ],
+      "settings": [
+        "imap_host",
+        "smtp_host"
+      ],
+      "secret_hosts": [],
+      "hosts_from": [
+        "imap_host",
+        "smtp_host"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [],
+      "mail_routes": true
+    }
+  ]
+}

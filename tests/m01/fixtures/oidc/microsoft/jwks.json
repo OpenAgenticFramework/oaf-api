@@ -1,0 +1,5 @@
+{
+  "keys": [
+    {"kid": "fixture-ms-key-1", "kty": "RSA", "use": "sig", "x5t": "fixture-ms-key-1", "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0"}
+  ]
+}

@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""Upgrades, not installs: a database left at an earlier revision, then the real migrate step.
+
+Every other database in this suite reaches head in **one** ``migrate_cli`` run, or is copied from
+the template that did (oaf-api#194, measured). That cannot see a defect whose statements are right
+but whose *order across chains* is wrong on a database that already holds the earlier objects —
+the shape of the A46 defect on oaf-api#191: correct on a fresh database, broken on an upgraded one.
+
+So each case here builds the database an operator really has at a starting point, then runs
+**the same ``migrate_cli`` a fresh install uses** — the ``oaf-migrate`` script for every shipped
+module in order, as the ``oaf_owner`` login, every statement, the guard after every module's pass.
+Nothing is filtered and nothing is run as the superuser.
+
+**The supported upgrade range: from any release of this repository that ships migrations, to
+head.** Today: ``v0.1.0``, ``v0.2.0``, ``v0.7.3``. ``v0.0.1`` shipped no migrations, so upgrading
+from it is a fresh install and is what the rest of the suite already covers. "Any release" rather
+than "the previous release" because an operator chooses when to upgrade, and a skipped release is
+ordinary; the cost is one migrate run per release (seconds), which is affordable until it is not,
+and that day the range is a product decision to make again, not a list to trim quietly. **When a
+release is cut, add its heads to ``UPGRADE_FROM``.**
+
+Unreleased states are not promised. One is covered anyway, by name: ``main`` before oaf-api#193
+(``9d8422c``), the state the A46 defect needed — A46 present, ``oaf/0009`` not yet run. It is the
+regression case for that defect, and the only start point here where the conditional grant in
+``oaf/0009`` actually runs, so it is what proves that grant is load-bearing on an upgrade.
+
+The starting database is built by running the real ``oaf-migrate`` over a copy of each module's
+package cut down to the revisions that existed then. That reproduces the earlier state only
+because a released revision is never edited afterwards (checked: no revision file has changed
+since any start point; only new ones were added). The earlier run is made with ``--no-guard``:
+that release ran **its own** guard at the time, and this checkout's guard describes this
+checkout's pins, which is exactly the mismatch the forward run must survive and the earlier one
+cannot be asked to.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg import sql
+from sqlalchemy.engine import Connection
+
+from oaf_api.db.bootstrap import apply_database_grants, ensure_extensions, roster
+from oaf_api.db.guard.check import check
+from oaf_api.db.guard.manifest import CURRENT_PHASE, MANIFEST, ROLES
+from oaf_api.db.guard.migration_text import module_scripts
+from tests.dbsupport import TEMPLATE_DB, Install, admin, migrate_cli, sa_engine, shipped_modules
+
+# Each module's heads at a start point. A module absent here had shipped no migrations then.
+UPGRADE_FROM: dict[str, dict[str, set[str]]] = {
+    "v0.1.0": {
+        "oaf": {"0009_egress_writer_grants"},
+        "m01_identity": {"0008_egress_writer_grants"},
+        "m18_files": {"0001_tombstones"},
+        "m02_tenancy": {"0010_worker_schema_usage"},
+        "m03_vault": {"0006_provider_key_purpose"},
+        "m13_observability": {"0001_audit_and_email"},
+        "m12_outside_doors": {"0001_rate_limit_counters"},
+    },
+    # Added by oaf-api#252, which replaces A78 (shipped in both releases) in place. Heads read from
+    # the v0.2.0 tag's revision graph; no revision file has changed since it, only new ones added.
+    "v0.2.0": {
+        "oaf": {"0010_profile_grants"},
+        "m01_identity": {"0010_signup_and_password_login"},
+        "m18_files": {"0002_purge_for_refuses_self"},
+        "m02_tenancy": {"0013_deletion_lock"},
+        "m03_vault": {"0008_signup_key_lock"},
+        "m13_observability": {"0001_audit_and_email"},
+        "m12_outside_doors": {"0001_rate_limit_counters"},
+    },
+    # The previous release, and the glue release gate's upgrade start (oaf-api#401). Heads read
+    # from the v0.7.3 commit's (0701666) revision graph; no revision file has changed since it.
+    "v0.7.3": {
+        "oaf": {"0020_event_job_completion"},
+        "m01_identity": {"0024_commit_safe_outbox"},
+        "m02_tenancy": {"0021_restored_buyer"},
+        "m03_vault": {"0016_installation_key_holders"},
+        "m04_providers": {"0003_delegation_read_only"},
+        "m05_tools": {"0001_connections"},
+        "m06_agents": {"0002_threads"},
+        "m12_outside_doors": {"0001_rate_limit_counters"},
+        "m13_observability": {"0003_smtp_settings"},
+        "m17_setup": {"0004_first_boot_records_step_one"},
+        "m18_files": {"0002_purge_for_refuses_self"},
+    },
+    "main-before-193": {
+        "oaf": {"0008_event_job_schema_usage"},
+        "m01_identity": {"0007_job_owner_operator_check"},
+        "m18_files": {"0001_tombstones"},
+        "m02_tenancy": {"0010_worker_schema_usage"},
+        "m03_vault": {"0006_provider_key_purpose"},
+        "m13_observability": {"0001_audit_and_email"},
+        "m12_outside_doors": {"0001_rate_limit_counters"},
+    },
+}
+
+
+def _sorted(array: str, null: str = "'{(default)}'") -> str:
+    """``array`` sorted, as SQL; a NULL one (the default privileges) kept distinct from empty."""
+    # Not coalesce: ARRAY() over no rows is '{}', never NULL, so a coalesce would never fire.
+    return (
+        f"CASE WHEN {array} IS NULL THEN {null}::text[] "
+        f"ELSE ARRAY(SELECT x::text FROM unnest({array}) x ORDER BY 1) END"
+    )
+
+
+# What has to match between an upgraded database and a fresh install. Each list is sorted: an
+# ACL's order is the order its grants were made, which an upgrade legitimately changes. Privileges
+# carry their grantor, so a grant made by a different role on the upgrade path is a difference
+# here even when the guard, which reads grantees, would not see it.
+_SNAPSHOT = {
+    "schemas": f"""
+        SELECT n.nspname, pg_get_userbyid(n.nspowner), {_sorted("n.nspacl")}
+        FROM pg_namespace n
+        WHERE n.nspname = 'oaf' OR n.nspname ~ '^m[0-9]{{2}}_'
+        ORDER BY 1""",
+    "relations": f"""
+        SELECT n.nspname, c.relname, c.relkind, pg_get_userbyid(c.relowner),
+               {_sorted("c.relacl")}, c.relrowsecurity, c.relforcerowsecurity
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE (n.nspname = 'oaf' OR n.nspname ~ '^m[0-9]{{2}}_')
+          AND c.relname <> 'alembic_version'
+        ORDER BY 1, 2""",
+    "columns": f"""
+        SELECT n.nspname, c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
+               a.attnotnull, {_sorted("a.attacl")}
+        FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE (n.nspname = 'oaf' OR n.nspname ~ '^m[0-9]{{2}}_')
+          AND a.attnum > 0 AND NOT a.attisdropped AND c.relname <> 'alembic_version'
+        ORDER BY 1, 2, 3""",
+    "functions": f"""
+        SELECT p.oid::regprocedure::text, pg_get_userbyid(p.proowner), p.prosecdef,
+               p.provolatile, {_sorted("p.proconfig", "'{}'")}, {_sorted("p.proacl")},
+               md5(p.prosrc)
+        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'oaf' OR n.nspname ~ '^m[0-9]{{2}}_'
+        ORDER BY 1""",
+    "policies": f"""
+        SELECT schemaname, tablename, policyname, permissive, {_sorted("roles", "'{}'")}, cmd,
+               coalesce(qual, ''), coalesce(with_check, '')
+        FROM pg_policies
+        WHERE schemaname = 'oaf' OR schemaname ~ '^m[0-9]{{2}}_'
+        ORDER BY 1, 2, 3""",
+}
+
+# The roles the migrate login can **use** -- a membership with SET or INHERIT -- as opposed to
+# the ADMIN OPTION it holds so it can grant them. A migration that grants itself one for a moment
+# must take it back; one left behind is a privilege that outlives the migration. Cluster-wide.
+_USABLE_BY_OWNER = """
+    SELECT r.rolname FROM pg_auth_members a
+    JOIN pg_roles r ON r.oid = a.roleid JOIN pg_roles m ON m.oid = a.member
+    WHERE m.rolname = 'oaf_owner' AND (a.set_option OR a.inherit_option)
+    ORDER BY 1"""
+OWNER_MAY_USE = next(r for r in ROLES if r.name == "oaf_owner").member_of
+
+
+def _snapshot(database: str) -> dict[str, list[tuple[object, ...]]]:
+    with admin(database) as c:
+        return {name: c.execute(query).fetchall() for name, query in _SNAPSHOT.items()}
+
+
+def _usable_by_owner() -> set[str]:
+    with admin() as c:
+        return {r[0] for r in c.execute(_USABLE_BY_OWNER).fetchall()}
+
+
+def _heads(database: str) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    with admin(database) as c:
+        for module in shipped_modules():
+            if c.execute("SELECT to_regclass(%s)", (f"{module}.alembic_version",)).fetchone()[0]:
+                out[module] = {
+                    r[0]
+                    for r in c.execute(
+                        sql.SQL("SELECT version_num FROM {}.alembic_version").format(
+                            sql.Identifier(module)
+                        )
+                    ).fetchall()
+                }
+    return out
+
+
+def _current_heads() -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for module in shipped_modules():
+        scripts = module_scripts(module)
+        assert scripts is not None
+        parents = {p for _, ps in scripts.revisions.values() for p in ps}
+        out[module] = set(scripts.revisions) - parents
+    return out
+
+
+def _ancestry(module: str, heads: set[str]) -> set[str]:
+    """``heads`` and every revision below them, from this checkout's own scripts."""
+    scripts = module_scripts(module)
+    assert scripts is not None
+    missing = heads - set(scripts.revisions)
+    assert not missing, f"{module}: start point names revisions this checkout lacks: {missing}"
+    seen: set[str] = set()
+    stack = list(heads)
+    while stack:
+        rev = stack.pop()
+        if rev not in seen:
+            seen.add(rev)
+            stack.extend(scripts.revisions[rev][1])
+    return seen
+
+
+def _cut_packages(root: Path, start: dict[str, set[str]]) -> dict[str, str]:
+    """A package per module holding only the revisions up to ``start``; module -> package name."""
+    packages: dict[str, str] = {}
+    for module, heads in start.items():
+        scripts = module_scripts(module)
+        assert scripts is not None
+        name = f"_upgrade_from_{module}"
+        versions = root / name / "versions"
+        versions.mkdir(parents=True)
+        (root / name / "__init__.py").write_text("")
+        for rev in _ancestry(module, heads):
+            path = scripts.revisions[rev][0]
+            shutil.copy(path, versions / path.name)
+        packages[module] = name
+    return packages
+
+
+def _migrate_to(install: Install, database: str, start: dict[str, set[str]], root: Path) -> None:
+    """The real ``oaf-migrate``, as ``oaf_owner``, over packages cut down to ``start``."""
+    packages = _cut_packages(root, start)
+    script = Path(sys.executable).parent / "oaf-migrate"
+    env = {k: v for k, v in os.environ.items() if k != "OAF_DATABASE_URL"}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
+    for module in shipped_modules():
+        if module not in packages:
+            continue
+        result = subprocess.run(
+            [
+                str(script),
+                "upgrade",
+                "--module",
+                module,
+                "--migrations",
+                packages[module],
+                "--database-url",
+                install.url("oaf_owner", database),
+                "--lock-wait",
+                "30s",
+                "--no-guard",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+        )
+        assert result.returncode == 0, f"building the start point at {module}:\n{result.stderr}"
+
+
+@pytest.fixture
+def empty_db(install: Install) -> Iterator[str]:
+    """A database as bootstrap leaves it, before any migration: the start of every upgrade."""
+    install.ensure()
+    name = f"t5_{uuid.uuid4().hex[:12]}"
+    with admin() as c:
+        c.execute(
+            sql.SQL("CREATE DATABASE {} TEMPLATE template0 OWNER oaf_maint").format(
+                sql.Identifier(name)
+            )
+        )
+    with admin(name) as c:
+        apply_database_grants(c, name, roster())
+        ensure_extensions(c)
+    yield name
+    with admin() as c:
+        c.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+    # Roles are cluster-wide: a failed upgrade that left a membership would fail every later test
+    # for a reason that is not theirs. Rebuild the install for the next one instead.
+    if _usable_by_owner() != OWNER_MAY_USE:
+        install.teardown()
+
+
+def test_the_start_points_are_behind_head() -> None:
+    """A start point at head would make its upgrade case a second fresh install, silently."""
+    head = _current_heads()
+    for label, start in UPGRADE_FROM.items():
+        assert any(start.get(m) != head[m] for m in head), f"{label} is already at head"
+        for module, heads in start.items():
+            _ancestry(module, heads)  # names only revisions this checkout ships
+
+
+@pytest.mark.parametrize("label", sorted(UPGRADE_FROM))
+def test_an_upgraded_database_passes_the_guard_and_matches_a_fresh_install(
+    install: Install, empty_db: str, tmp_path: Path, label: str
+) -> None:
+    start = UPGRADE_FROM[label]
+    _migrate_to(install, empty_db, start, tmp_path)
+    assert _heads(empty_db) == start, "the start point was not built where it claims"
+
+    # The forward run: exactly what a fresh install runs, the guard after every module's pass.
+    result = migrate_cli(install.url("oaf_owner", empty_db))
+    # Read before the run's own verdict, so this holds on its own and not only behind the guard's
+    # member_of pin: no momentary membership outlives the run, whether or not the run succeeded.
+    assert _usable_by_owner() == OWNER_MAY_USE, "a momentary membership was not revoked"
+    assert result.returncode == 0, f"upgrading from {label} failed:\n{result.stderr}"
+    assert _heads(empty_db) == _current_heads()
+
+    engine = sa_engine(install.url("oaf_owner", empty_db))
+    try:
+        with engine.connect() as conn:
+            assert check(conn, MANIFEST, phase=CURRENT_PHASE) == []
+    finally:
+        engine.dispose()
+
+    # And the upgraded database is the fresh one: every owner, privilege (with its grantor),
+    # function body, column and policy the same.
+    upgraded, fresh = _snapshot(empty_db), _snapshot(TEMPLATE_DB)
+    for part in _SNAPSHOT:
+        assert fresh[part], f"{part}: nothing read from the fresh install, so nothing compared"
+        assert upgraded[part] == fresh[part], f"{part} differ from a fresh install after {label}"
+
+
+A110 = "m01_identity.write_membership_events(uuid)"
+
+
+def _m01_head() -> str:
+    """M1's chain head, computed from the scripts. The stamp below moves it back past 0010 and
+    returns it here, so it has to be the revision the version table actually holds.
+
+    Computed rather than written down: as a constant this read ``0012_refresh_families`` and
+    oaf-api#16 added ``0013``, so the ``UPDATE ... WHERE version_num = '0012...'`` matched no row,
+    the stamp never moved, and the test saw no findings and asserted that against a list of one.
+    **It fails towards "the mechanism is broken" rather than "the constant is stale"**, which is
+    the expensive direction: the first suspicion is granted_later, which was fine. Every future
+    migration in this chain would have paid it again -- and one immediately did: oaf-api#239 added
+    ``0014`` and had to hand-bump this constant to match, which is the conflict this resolution
+    replaced. That is the second payment in two days, which is the argument for computing it.
+    """
+    scripts = module_scripts("m01_identity")
+    assert scripts is not None, "m01_identity ships no migrations"
+    parents = {parent for _, parents in scripts.revisions.values() for parent in parents}
+    heads = sorted(set(scripts.revisions) - parents)
+    assert len(heads) == 1, f"m01_identity has {len(heads)} heads: {heads}"
+    return heads[0]
+
+
+M01_HEAD = _m01_head()
+
+
+def _stamp_m01(superuser: psycopg.Connection, frm: str, to: str) -> None:
+    """Move M1's recorded revision, and refuse if the row it was meant to move was not there."""
+    moved = superuser.execute(
+        "UPDATE m01_identity.alembic_version SET version_num = %s WHERE version_num = %s",
+        (to, frm),
+    ).rowcount
+    assert moved == 1, (
+        f"m01_identity.alembic_version does not say {frm!r}: the stamp moved nothing, so every "
+        "finding below would be the head's (is M1's chain one head, and is it the one migrated?)"
+    )
+
+
+def _a110_findings(conn: Connection) -> list[str]:
+    try:
+        return [
+            f
+            for f in check(conn, MANIFEST, phase=CURRENT_PHASE)
+            if f.startswith(f"definer {A110}:")
+        ]
+    finally:
+        conn.rollback()
+
+
+def test_a_later_grant_is_owed_only_once_its_revision_has_run(
+    superuser: psycopg.Connection, owner_conn: Connection
+) -> None:
+    """Both directions of ``granted_later``, on M1 put back to the revision before sign-up.
+
+    Stamping the version table is a simulation, and that is deliberate here: this pins the guard's
+    reading of the state, which the upgrade test above cannot isolate. With the version at
+    ``0009``, A110's grant to ``oaf_invitation_accept`` is not owed yet -- so holding it is a
+    finding and lacking it is not. At head both are the other way round.
+    """
+    assert _a110_findings(owner_conn) == []
+    _stamp_m01(superuser, M01_HEAD, "0009_my_profile")
+    # The grant still there: present before the revision that grants it.
+    assert _a110_findings(owner_conn) == [
+        f"definer {A110}: executable by ['oaf_app', 'oaf_invitation_accept'] (pinned ['oaf_app'])"
+    ]
+    superuser.execute("SET ROLE m01_identity_membership_events")
+    superuser.execute(f"REVOKE EXECUTE ON FUNCTION {A110} FROM oaf_invitation_accept")
+    superuser.execute("RESET ROLE")
+    assert _a110_findings(owner_conn) == []  # what an upgrade's oaf pass sees
+    _stamp_m01(superuser, "0009_my_profile", M01_HEAD)
+    assert _a110_findings(owner_conn) == [
+        f"definer {A110}: executable by ['oaf_app'] (pinned ['oaf_app', 'oaf_invitation_accept'])"
+    ]

@@ -1,0 +1,14 @@
+Subject: One of your buyers has restored its workspace
+
+Hello,
+
+The owner of one of your buyers has undone the deletion of its workspace, within the grace
+period that started when you deleted it.
+
+Buyer: {buyer_name}
+Buyer id: {buyer_id}
+
+The buyer's workspace is back under your workspace. Secrets and files removed by the deletion
+are not restored, and a suspension that was in place still applies.
+
+If you did not expect this, contact the buyer's owner before you take any further action.

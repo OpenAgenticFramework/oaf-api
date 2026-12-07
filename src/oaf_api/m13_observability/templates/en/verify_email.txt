@@ -1,0 +1,10 @@
+Subject: Confirm your email address
+
+Hello,
+
+Please confirm this address so we know we can reach you. Open the link below:
+
+{link}
+
+The link works once and expires in 24 hours. If you did not ask for this, you can ignore
+this message and nothing will change.

@@ -1,0 +1,240 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""Secret assignments, release 2 (OpenAgenticFramework#671 slice 1c), through the real HTTP app
+(``create_app``): the routes a person's browser calls, over the real M1, M3, M5, M6, M8 and M13.
+
+What the kernel suite cannot reach, because its target read is planted: here the agent and the
+workflow are made through ``createAgent`` and ``createWorkflow``, the read is M6's and M8's own,
+and whether the caller may edit the target is M1's ``agent.edit`` / ``workflow.edit`` on rows M1
+recorded, widened by a real ``setResourceAccess`` share. And the key posted at create is in no
+answer, no log record and no audit row.
+"""
+
+import logging
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from datetime import timedelta
+from typing import Any
+
+import httpx2 as httpx
+import pytest
+from oaf_kernel.testing.m08_workflows import graph
+from pydantic import SecretStr
+
+from oaf_api.app import create_app
+from tests.m05.allowlist import leaked
+from tests.m05.harness import RealConnectionsHarness
+
+KEY = "wk_plantedAssignRoutesKey0123456789abcdefQZ"
+Call = Callable[..., Coroutine[Any, Any, httpx.Response]]
+
+
+@asynccontextmanager
+async def _app(
+    harness: RealConnectionsHarness, texts: list[str]
+) -> AsyncIterator[Callable[[SecretStr], Call]]:
+    """The real app, and a caller per bearer that keeps every answer's text and headers."""
+    app = create_app(harness.app_settings(), forwards=False)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://api.test") as c:
+
+            def as_(bearer: SecretStr) -> Call:
+                headers = {"Authorization": f"Bearer {bearer.get_secret_value()}"}
+
+                async def call(method: str, path: str, body: Any = None) -> httpx.Response:
+                    reply = await c.request(method, path, headers=headers, json=body)
+                    texts.append(reply.text)
+                    texts.extend(f"{k}: {v}" for k, v in reply.headers.items())
+                    return reply
+
+                return call
+
+            yield as_
+
+
+def _code(reply: httpx.Response) -> tuple[int, str]:
+    return reply.status_code, reply.json()["error"]["code"]
+
+
+def _key_body(**extra: Any) -> dict[str, Any]:
+    return {
+        "name": "Weather key",
+        "kind": "http_api_key",
+        "secret": {"api_key": KEY},
+        "settings": {"base_url": "https://api.weather.example"},
+        **extra,
+    }
+
+
+async def _agent(call: Call, name: str) -> str:
+    made = await call("POST", "/v1/agents", {"name": name, "specialisation": "coding"})
+    assert made.status_code == 201, made.text
+    return str(made.json()["id"])
+
+
+async def _workflow(call: Call, name: str) -> str:
+    body = {"name": name, "graph": graph(["trigger.workflow:entry"]).model_dump(mode="json")}
+    made = await call("POST", "/v1/workflows", body)
+    assert made.status_code == 201, made.text
+    return str(made.json()["id"])
+
+
+async def test_a_person_assigns_a_key_to_an_agent_and_a_workflow_over_http(
+    harness: RealConnectionsHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    texts: list[str] = []
+    ana_bearer = await harness.session_bearer("t1", "builder")
+    ana = (await harness.m01.resolve_bearer(ana_bearer)).actor.id
+    bo_bearer = await harness.session_bearer("t1", "builder")
+    async with _app(harness, texts) as as_:
+        ana_call, bo_call = as_(ana_bearer), as_(bo_bearer)
+        agent = await _agent(ana_call, "Forecaster")
+        flow = await _workflow(ana_call, "Morning report")
+        theirs = await _agent(bo_call, "Bo's agent")
+
+        # Created restricted, assigned in the same request, and answered through the creator's
+        # own view: they may assign it.
+        made = await ana_call(
+            "POST",
+            "/v1/connections",
+            _key_body(
+                assign_to=[
+                    {"target_kind": "agent", "target_id": agent},
+                    {"target_kind": "agent", "target_id": agent},  # a repeat is one assignment
+                ]
+            ),
+        )
+        assert made.status_code == 201, made.text
+        conn = made.json()
+        assert (conn["assignment_required"], conn["may_assign"]) == (True, True)
+        path = f"/v1/connections/{conn['id']}/assignments"
+        listed = (await ana_call("GET", path)).json()["items"]
+        assert [(a["target_kind"], a["target_id"], a["assigned_by"]) for a in listed] == [
+            ("agent", agent, ana)
+        ]
+
+        # Assign the workflow; again, idempotently: the same answer, the instance kept.
+        first = await ana_call("PUT", f"{path}/workflow/{flow}")
+        again = await ana_call("PUT", f"{path}/workflow/{flow}")
+        assert first.status_code == again.status_code == 200, first.text
+        assert first.json() == again.json()
+        assert (first.json()["target_id"], first.json()["assigned_by"]) == (flow, ana)
+        on_target = (
+            await ana_call(
+                "GET", f"/v1/connection-assignments?target_kind=workflow&target_id={flow}"
+            )
+        ).json()["items"]
+        assert [(t["connection"]["id"], t["assigned"], t["restricted"]) for t in on_target] == [
+            (conn["id"], True, True)
+        ]
+
+        # Another builder may not read the connection: it is not there for them.
+        assert _code(await bo_call("PUT", f"{path}/agent/{theirs}")) == (
+            404,
+            "connection.not_found",
+        )
+        assert _code(await bo_call("DELETE", f"{path}/agent/{agent}")) == (
+            404,
+            "connection.not_found",
+        )
+        # Their agent, which Ana may not read: not found, and the same for one that does not exist.
+        for target in (theirs, "agt_00000000000000000000000000000000"):
+            assert _code(await ana_call("PUT", f"{path}/agent/{target}")) == (
+                404,
+                "connection.assign_target_not_found",
+            )
+        # Shared to read, not to edit (M1's real share): Ana may not assign to it.
+        shared = await bo_call(
+            "PUT",
+            f"/v1/access/agent/{theirs}",
+            {"shares": [{"user_id": ana, "actions": ["agent.read"]}]},
+        )
+        assert shared.status_code == 200, shared.text
+        assert _code(await ana_call("PUT", f"{path}/agent/{theirs}")) == (
+            403,
+            "connection.assign_forbidden",
+        )
+        # And to edit: now she may.
+        await bo_call(
+            "PUT",
+            f"/v1/access/agent/{theirs}",
+            {"shares": [{"user_id": ana, "actions": ["agent.read", "agent.edit"]}]},
+        )
+        assert (await ana_call("PUT", f"{path}/agent/{theirs}")).status_code == 200
+
+        # Remove the workflow: 204, idempotent, and only it goes.
+        for _ in range(2):
+            removed = await ana_call("DELETE", f"{path}/workflow/{flow}")
+            assert removed.status_code == 204 and removed.content == b""
+        listed = (await ana_call("GET", path)).json()["items"]
+        assert sorted(a["target_id"] for a in listed) == sorted([agent, theirs])
+
+        # Bounds and kinds of the create.
+        too_many = [{"target_kind": "agent", "target_id": agent}] * 21
+        assert _code(await ana_call("POST", "/v1/connections", _key_body(assign_to=too_many))) == (
+            422,
+            "request.validation",
+        )
+        mail = {
+            "name": "Mailbox",
+            "kind": "imap_smtp",
+            "secret": {"username": "me@mail.example", "password": KEY},
+            "settings": {"imap_host": "imap.mail.example", "smtp_host": "smtp.mail.example"},
+            "assign_to": [{"target_kind": "agent", "target_id": agent}],
+        }
+        assert _code(await ana_call("POST", "/v1/connections", mail)) == (
+            409,
+            "connection.not_restricted",
+        )
+
+    # The key went in once, at create, and came back in no answer, log record or audit row.
+    assert not leaked(KEY, texts), "an answer carried the key"
+    assert not leaked(KEY, [r.getMessage() for r in caplog.records]), "a log record carried it"
+    rows = harness.all_audit_rows(harness.m01.tenant("t1"))
+    assert [a for a, _ in rows if a.startswith("connection.") and "assign" in a] == [
+        "connection.assign",
+        "connection.assign",
+        "connection.assign",
+        "connection.unassign",
+    ]
+    assert not leaked(KEY, [text for _, text in rows])
+
+
+async def test_an_api_key_may_create_a_key_but_never_assign_one_over_http(
+    harness: RealConnectionsHarness,
+) -> None:
+    """Owner decision 5 (29 Nov) and 2 (2 Dec): a key creates a restricted connection assigned to
+    nothing, may not assign at create or after, and is that connection's creator, so its own
+    person may not assign it either; an admin's session may."""
+    texts: list[str] = []
+    owner_bearer = await harness.session_bearer("t1", "admin")
+    owner = await harness.m01.resolve_bearer(owner_bearer)
+    _, key_bearer = await harness.m01.create_api_key(
+        owner, "admin", harness.m01.now() + timedelta(days=1)
+    )
+    admin_bearer = await harness.session_bearer("t1", "admin")
+    async with _app(harness, texts) as as_:
+        key_call, owner_call, admin_call = as_(key_bearer), as_(owner_bearer), as_(admin_bearer)
+        agent = await _agent(owner_call, "Forecaster")
+        target = [{"target_kind": "agent", "target_id": agent}]
+        assert _code(await key_call("POST", "/v1/connections", _key_body(assign_to=target))) == (
+            403,
+            "auth.credential_kind_not_accepted",
+        )
+        made = await key_call("POST", "/v1/connections", _key_body())
+        assert made.status_code == 201, made.text
+        conn = made.json()
+        assert (conn["assignment_required"], conn["may_assign"]) == (True, False)
+        path = f"/v1/connections/{conn['id']}/assignments/agent/{agent}"
+        assert _code(await key_call("PUT", path)) == (403, "auth.credential_kind_not_accepted")
+        assert _code(await key_call("DELETE", path)) == (403, "auth.credential_kind_not_accepted")
+        # The admin's session is the person; both are admins, and the creator is the key, so the
+        # person assigns as an admin. Neither session is the creator.
+        viewed = (await admin_call("GET", f"/v1/connections/{conn['id']}")).json()
+        assert viewed["may_assign"] is True
+        assert (await admin_call("PUT", path)).status_code == 200
+        assert (await owner_call("DELETE", path)).status_code == 204
+    assert not leaked(KEY, texts)

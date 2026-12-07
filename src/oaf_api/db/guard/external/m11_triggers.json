@@ -1,0 +1,304 @@
+{
+  "module": "m11_triggers",
+  "generated_from": "77345f93a5b80d24b996a609c5ca7876cf6335eb",
+  "normalisation": "exact-v1",
+  "revisions": {
+    "0001_triggers": {
+      "parents": [],
+      "definers": {
+        "m11_triggers.outbox_stamp_xact()": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:73b851ee9e91d9758d58c847daa3e589520343efd1d315ee25695afb4f46a5a5"
+        }
+      }
+    },
+    "0002_oaf_definers": {
+      "parents": [
+        "0001_triggers"
+      ],
+      "definers": {
+        "m11_triggers.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:9254d284078b1c4cde390aa3acd27d0f92113684923ebda507e713e964d1f19a"
+        },
+        "m11_triggers.read_outbox(bigint,integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:0e9a360a743a3e660d989eca68a5dcfc1b0e0f6793ffea66bbc62b0ce80cc0ec"
+        },
+        "oaf.enqueue_trigger_run(uuid,text)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:72618281e14164acb76a1d9553a3e36b0d33feb3e29757f04be5c6040a9aabab"
+        },
+        "oaf.enqueue_webhook_firing(uuid,text,jsonb)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:68b92895827ae76c6813432bc5492e135b078d51e63d83bf5ddea562826d531c"
+        },
+        "oaf.firing_binding(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:35eb4a5269796641f8c5a17bac2020b4737c24d01ffc97578090d15b3a7f58ef"
+        },
+        "oaf.firing_outcome(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:c551e786b70b6c68d6e00fdb18927bf8c49fb5c3975b5a48977bbcae4c9673f2"
+        },
+        "oaf.resolve_webhook_endpoint(text)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:05b843eb617c83aa64b0bccfa709301b7d6ab2d46fe6c6fe13fd180ca932375b"
+        }
+      }
+    },
+    "0003_handler_firing_tenant": {
+      "parents": [
+        "0002_oaf_definers"
+      ],
+      "definers": {}
+    },
+    "0004_watcher_alert_reader": {
+      "parents": [
+        "0003_handler_firing_tenant"
+      ],
+      "definers": {
+        "m11_triggers.enqueue_event_job(uuid,text)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:db4d68a075119dfbb76356d4a76aa5f762537b16178f22207e148b059f321e84"
+        },
+        "m11_triggers.read_outbox(bigint,integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:ad787c8f6eb413ad506bbec3205934df0dfe472ff60303cadbcf75e668578498"
+        }
+      }
+    },
+    "0005_schedules_and_lifecycle": {
+      "parents": [
+        "0004_watcher_alert_reader"
+      ],
+      "definers": {
+        "m11_triggers.count_slots(text,integer,text,text,timestamp with time zone,timestamp with time zone)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:d31201630ae3277d74a60f30ec6416356bdc60cd4d3f407e450dc9e0ffdb2da5"
+        },
+        "m11_triggers.cron_field(text,integer,integer)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "i",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:9da49c7d9de83668b08655b2b94f7a24da72c59fd390a47d4cb23976a61ccfe4"
+        },
+        "m11_triggers.last_slot(text,integer,text,text,timestamp with time zone)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:c606efeb598de1bcebfa13f9c1bf0c45f915949656a0d34557289d26f74f48ff"
+        },
+        "m11_triggers.local_instants(date,integer,integer,text)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:f7adf6ae45c7debbe891782d0fab7411da5c220997510fdd6daef369a92c19d0"
+        },
+        "m11_triggers.next_slot(text,integer,text,text,timestamp with time zone)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:e8de39cdc4dd3956b336d9d7c4767479468e3be0da2accf2acda4dda07e60dde"
+        },
+        "m11_triggers.on_tenant_lifecycle(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:548ee4cec4f3b088ebfcdd20dbb6e43c5f9fd2dc0826290bc91700f687ed5e8e"
+        },
+        "m11_triggers.schedule_slots_on(text,text,text,date)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:9aca7d38e2d1f42e65d13d732670a4a70d3ce5946757ea345ebb054f925fb9c9"
+        },
+        "m11_triggers.slots_on_date(date,text,integer[],integer[],integer[],integer[],integer[],boolean,boolean,boolean)": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:a00f4c12b1154d39f60bf5d0d446b33e133d2e1b84420f1962f050320c584b27"
+        },
+        "oaf.enqueue_due_schedules()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:c5c82bf5265bac6227017e9911d8261ebcfe738b8f5a6243098291564921d1f4"
+        },
+        "oaf.firing_binding(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:319ec391ba501c8d0d9f5c8e2f7ea6bb4e0a4dac876ac8cb047205b69d5249de"
+        }
+      }
+    },
+    "0006_watchers": {
+      "parents": [
+        "0005_schedules_and_lifecycle"
+      ],
+      "definers": {
+        "m11_triggers.record_watcher_firing(uuid,text,jsonb)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:c9a797aecadc3a7f60cddeadf694e5b759e6ff14b0099cc11a581295ac9392de"
+        },
+        "oaf.enqueue_watcher_polls()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:ad639a4d4243a5522808e9e6764ded0cc75d45c007da01c0c3371f0c358bab8e"
+        }
+      }
+    },
+    "0007_triggers_logins": {
+      "parents": [
+        "0006_watchers"
+      ],
+      "definers": {
+        "m11_triggers.on_tenant_lifecycle(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:74226bb6fe3072e71d42fa45aae9145381a2857a2971d710f7dde004292f81ce"
+        }
+      }
+    },
+    "0008_outbox_api_reach": {
+      "parents": [
+        "0007_triggers_logins"
+      ],
+      "definers": {}
+    },
+    "0009_bound_trigger_target": {
+      "parents": [
+        "0008_outbox_api_reach"
+      ],
+      "definers": {
+        "oaf.bound_trigger_target()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:290f61e520b6eee367480ede4bf71c295fa3a83bf648868c183cca206e57f57a"
+        }
+      }
+    },
+    "0010_bound_trigger_source_node": {
+      "parents": [
+        "0009_bound_trigger_target"
+      ],
+      "definers": {
+        "oaf.bound_trigger_target()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:14bfca9f31f0148476640cdfb5e49dca56168b0088ae83aa753219324117d797"
+        }
+      }
+    },
+    "0011_inbound_email": {
+      "parents": [
+        "0010_bound_trigger_source_node"
+      ],
+      "definers": {
+        "m11_triggers.inbound_email_operator_only()": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:93dfb52ce26bf666c1af3e554e207691c631050ff55e797a03f8b38b8902787e"
+        },
+        "oaf.enqueue_email_intake(text,text,text,bytea)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:62214cff10e0a2d09963264831f91e37014936adf266d13d217d9eff1d84a38a"
+        },
+        "oaf.resolve_email_address(text,text)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:d725f8e1451da6bf8f9b12438033db015dfa9cd47b2814d45a0f24a104311373"
+        }
+      }
+    },
+    "0012_connector_watchers": {
+      "parents": [
+        "0011_inbound_email"
+      ],
+      "definers": {
+        "oaf.enqueue_watcher_polls()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:29fa9d46bf50cc9e546e0d570f34aa7fd98b1fdc915f09585c8363b107a1c61e"
+        }
+      }
+    },
+    "0013_run_now_stopped_trigger": {
+      "parents": [
+        "0012_connector_watchers"
+      ],
+      "definers": {
+        "oaf.enqueue_trigger_run(uuid,text)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:df51e7213207c46d014569555f54b72bea1cbaa2901453ed3848037b8a38fb7b"
+        }
+      }
+    }
+  }
+}

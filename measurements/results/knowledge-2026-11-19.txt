@@ -1,0 +1,11 @@
+# measurements/knowledge_latency.py --sizes 1e3,1e4,1e5 --dims 768,1536 (30 queries each, top_k 8)
+# host: the runner host (16 cores), shared: 1-min load 20.8 at start, 22.2 at end; Postgres in a container, tmpfs data
+# commit cd53fde
+postgres 16.10 (Debian 16.10-1.pgdg12+1), pgvector 0.8.0, exact search (no vector index)
+size=   1000 dim=  768  text p50=    5.0 p95=    7.3 ms  hybrid p50=   10.9 p95=   13.9 ms
+size=  10000 dim=  768  text p50=    3.2 p95=    4.2 ms  hybrid p50=   47.8 p95=   54.2 ms
+size= 100000 dim=  768  text p50=   14.6 p95=   19.4 ms  hybrid p50=  264.3 p95=  352.9 ms
+size=   1000 dim= 1536  text p50=    5.1 p95=    8.2 ms  hybrid p50=   12.5 p95=   15.9 ms
+size=  10000 dim= 1536  text p50=    2.8 p95=    4.0 ms  hybrid p50=   63.5 p95=   68.0 ms
+size= 100000 dim= 1536  text p50=   13.4 p95=   17.1 ms  hybrid p50=  321.8 p95=  383.2 ms
+verdict: hybrid p95 383.2 ms > 200 ms at 100000 chunks: add the HNSW partial expression index (ADR 0005 rule 5)

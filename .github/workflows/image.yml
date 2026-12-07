@@ -1,0 +1,237 @@
+name: Image
+
+on:
+  pull_request:
+    branches: [ main ]
+    # Drafts: a required job fails at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+# No workflow_dispatch: this workflow publishes, and a dispatch key must not be able to publish
+# (ADR 0021 point 9). Images go only to the private GHCR. A push to main publishes too, tagged with
+# the commit, the way oaf-orchestrator and oaf-runner already do, so a downstream
+# `ci/oaf-api-image` pin can name any merged commit by digest without a version bump and a tag.
+
+concurrency:
+  group: image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether the heavy jobs can say anything about this change (OpenAgenticFramework#698, #700).
+  # The gated job below reads the answer and skips on a PULL REQUEST that is either documentation
+  # only (#698) or confined to workflow files this pull request cannot reach (#700, read from the
+  # base revision); on a push to main and on a dispatch it runs whatever the answer says. The light
+  # jobs do not read it and always run. The output is still called `docs_only`, which is narrower
+  # than what it decides: it means *the heavy jobs may skip*, and it keeps that name because it is
+  # the wire protocol five gated jobs in four workflows read.
+  #
+  # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. Every way
+  # of not knowing -- no range, a failed diff, an empty diff, an error -- answers `false`, and a
+  # failure of this job does not skip anything either: each gated job's `if:` starts with
+  # `!cancelled()`, so a failed `changes` still lets it run, and an empty output is not `'true'`.
+  # Without that guard a failed `changes` would SKIP the required `image`, and GitHub counts a
+  # skipped required check as passing.
+  changes:
+    name: Documentation-only change
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the merge base of the range must be reachable
+
+      # Pull request: the PR base against its head. Push: the push range. Dispatch: no range, so
+      # the answer is `false`. Values pass through env, never into the script text.
+      #
+      # The classifier is taken from the BASE revision, never from the checkout: the checkout is
+      # the pull request's own tree, and a pull request that could edit the classifier could skip
+      # its own heavy jobs. On a push the base is the before-sha. A base without the script (no
+      # range, an all-zero before-sha, or a base older than #698) answers `false`, so they run.
+      - name: Decide
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
+      IMAGE: ghcr.io/openagenticframework/oaf-api
+    steps:
+      # A required check: a skip would count as passing, so on a draft it fails here, before any
+      # work. Marking the pull request ready starts the run that counts.
+      - name: a draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error title=draft::This pull request is a draft. image runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # The running version is read from pyproject.toml (Settings.version), so a tag that
+      # disagrees with it publishes an image that reports the wrong release: v0.7.0 to v0.7.2 all
+      # reported 0.2.0.
+      - name: The tag matches pyproject.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          declared=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "v$declared" != "$GITHUB_REF_NAME" ]; then
+            echo "::error title=tag and version disagree::tag $GITHUB_REF_NAME, pyproject.toml says $declared"
+            exit 1
+          fi
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # No `if:` here, deliberately. This step authenticates; `push:` on the build step below is
+      # what decides whether anything is published, and that is where the publish decision belongs.
+      #
+      # Gating the LOGIN on PUSH meant every pull request built without running it, and `Dockerfile`
+      # resolves `COPY --from=ghcr.io/astral-sh/uv:...`, which the builder pulls. That pull was not
+      # anonymous: these runners run as the same user with the same `HOME`, so they share one
+      # `~/.docker/config.json`, and an earlier run's `docker/login-action` had written its
+      # job-scoped `GITHUB_TOKEN` into it. A `GITHUB_TOKEN` dies with its job, and `logout` is a
+      # post-step, which `cancel-in-progress` above skips -- so the dead token stayed and every
+      # later build presented it. ghcr answers a dead credential with `denied`, which surfaces at
+      # that `COPY --from=` line and reads as a broken Dockerfile (#236).
+      #
+      # Measured on the runner host: the token endpoint returns **200 anonymously** and **403** with
+      # that stored credential. So the fix is not "authenticate instead of being anonymous", it is
+      # "never present a credential this run did not obtain" -- which running the login every time
+      # guarantees, because it overwrites the shared entry before the build reads it.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        id: ghcr_login
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # A skipped or failed login is the defect this change fixes, so it fails here by name rather
+      # than later inside the build, where it is indistinguishable from the Dockerfile being wrong.
+      # `always()` is load-bearing: an `if:` with no status function carries an implicit
+      # `success()`, so without it this guard is SKIPPED exactly when the login fails -- it could
+      # not fire in the one case it exists for.
+      - name: the ghcr login ran
+        if: ${{ always() && steps.ghcr_login.outcome != 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+        run: |
+          echo "::error title=ghcr login did not run::The ghcr login step was '${{ steps.ghcr_login.outcome }}', so this build would present whatever credential the shared ~/.docker/config.json already held, which may belong to a finished job. This is a workflow fault, not a Dockerfile fault (#236)."
+          exit 1
+      # Authenticating is one step from publishing, so the rule is asserted rather than trusted.
+      # The rule is "only a tag or main may publish" (ADR 0021 point 9: never a dispatch), so that
+      # is what is checked -- not the pull_request case of it, which would pass a push to some
+      # other branch somebody adds later.
+      - name: only a tag or main may publish
+        if: >-
+          always() && env.PUSH == 'true'
+          && !startsWith(github.ref, 'refs/tags/') && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error title=this run would publish::PUSH is 'true' and the ref is \
+          '${{ github.ref }}', which is neither a tag nor main, so the build step would push to \
+          ghcr. Only a tag or main may publish (ADR 0021 point 9)."
+          exit 1
+      # What makes a registry refusal distinguishable from a broken Dockerfile: resolve what the
+      # build is going to pull, here, in a step with a name. A refusal fails at this step and says
+      # which reference was refused; a failure in the build step after it is about the build. An
+      # earlier attempt printed a message on build failure naming both possibilities, which told
+      # the operator to go and read the log -- the ambiguity restated, not removed.
+      #
+      # The reference is read out of the Dockerfile rather than written here, and the count is
+      # asserted, so a Dockerfile that grows a second registry pull fails this step loudly instead
+      # of leaving it checking less than it appears to. The pattern requires a dotted host before
+      # the path, because `COPY --from=build` names a build stage and not an image.
+      #
+      # Limit: it covers `COPY --from=<registry>/...`, which is the construct that failed. A `FROM`
+      # on an implicit Docker Hub reference is a different registry with a different limit, and a
+      # ghcr login does not change it.
+      - name: the registry this build pulls from answers us
+        run: |
+          set -euo pipefail
+          pattern='COPY --from=[a-z0-9.-]+\.[a-z]+/[^[:space:]]+'
+          refs=$(grep -oE "$pattern" Dockerfile | sed 's/COPY --from=//' | sort -u || true)
+          n=$(printf '%s' "$refs" | grep -c . || true)
+          if [ "$n" -ne 1 ]; then
+            found=$(printf '%s' "$refs" | tr '\n' ' ')
+            echo "::error title=this check needs updating::expected exactly one registry reference in a COPY --from= and found $n ($found). It refuses rather than check less than it looks like."
+            exit 1
+          fi
+          if ! out=$(docker buildx imagetools inspect "$refs" 2>&1); then
+            said=$(printf '%s' "$out" | tr '\n' ' ' | tail -c 200)
+            echo "::error title=a registry refused this build's pull::$refs could not be resolved, so the build would fail at that line and look like a Dockerfile fault. The ghcr login step was '${{ steps.ghcr_login.outcome }}'. Registry said: $said"
+            exit 1
+          fi
+          echo "$refs resolves, so a later failure is about the build and not the registry"
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ghcr.io/openagenticframework/oaf-api
+          tags: |
+            type=ref,event=tag
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: BUILD_COMMIT=${{ github.sha }}
+          ssh: default
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # What a downstream pin needs: the digest and the commit it was built from. A pin names the
+      # digest, never the mutable `main` tag.
+      - name: Print the digest and smoke-test it
+        if: env.PUSH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$DIGEST" || { echo "no digest from the build" >&2; exit 1; }
+          ref="${IMAGE}@${DIGEST}"
+          echo "containerimage.digest: $DIGEST"
+          echo "image:  $ref"
+          echo "commit: ${{ github.sha }}"
+          {
+            echo "### oaf-api image"
+            echo "- digest: \`$DIGEST\`"
+            echo "- pin: \`$ref\`"
+            echo "- commit: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          docker image rm "$ref" >/dev/null 2>&1 || true
+          docker pull "$ref"
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$ref")
+          if [ "$revision" != "${{ github.sha }}" ]; then
+            echo "::error title=revision label is wrong::the image says $revision, the commit is ${{ github.sha }}"
+            exit 1
+          fi
+          docker run --rm --entrypoint python "$ref" -c \
+            "import os, oaf_api.app; print('commit', os.environ['OAF_BUILD_COMMIT'])"
+          if docker history --no-trunc "$ref" | grep -qiE 'BEGIN [A-Z ]*PRIVATE KEY|ghp_|github_pat_'; then
+            echo "key material in docker history" >&2
+            exit 1
+          fi

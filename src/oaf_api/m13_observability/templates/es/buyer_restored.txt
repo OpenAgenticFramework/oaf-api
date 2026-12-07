@@ -1,0 +1,15 @@
+Subject: Uno de tus compradores restauró su espacio de trabajo
+
+Hola:
+
+Una persona propietaria de uno de tus compradores deshizo la eliminación de su espacio de
+trabajo, dentro del periodo de gracia que empezó cuando lo eliminaste.
+
+Comprador: {buyer_name}
+Identificador del comprador: {buyer_id}
+
+El espacio de trabajo del comprador vuelve a depender del tuyo. Los secretos y archivos que se
+borraron con la eliminación no se recuperan, y si estaba suspendido, sigue suspendido.
+
+Si no esperabas este cambio, comunícate con una persona propietaria del comprador antes de
+hacer nada más.

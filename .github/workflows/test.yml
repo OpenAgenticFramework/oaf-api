@@ -1,0 +1,418 @@
+name: Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+    # Drafts: a required job fails at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether the heavy jobs can say anything about this change (OpenAgenticFramework#698, #700).
+  # The gated jobs below read the answer and skip on a PULL REQUEST that is either documentation
+  # only (#698) or confined to workflow files this pull request cannot reach (#700, read from the
+  # base revision); on a push to main and on a dispatch they run whatever the answer says. The
+  # light jobs do not read it and always run. The output is still called `docs_only`, which is
+  # narrower than what it decides: it means *the heavy jobs may skip*, and it keeps that name
+  # because it is the wire protocol five gated jobs in four workflows read.
+  #
+  # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. Every way
+  # of not knowing -- no range, a failed diff, an empty diff, an error -- answers `false`, and a
+  # failure of this job does not skip anything either: each gated job's `if:` starts with
+  # `!cancelled()`, so a failed `changes` still lets it run, and an empty output is not `'true'`.
+  # Without that guard a failed `changes` would SKIP the required `db-tests` and `isolation`, and
+  # GitHub counts a skipped required check as passing.
+  changes:
+    name: Documentation-only change
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+      mode: ${{ steps.select.outputs.mode }}
+      db_shards: ${{ steps.select.outputs.db_shards }}
+      db_none: ${{ steps.select.outputs.db_none }}
+      isolation: ${{ steps.select.outputs.isolation }}
+      isolation_none: ${{ steps.select.outputs.isolation_none }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the merge base of the range must be reachable
+
+      # Pull request: the PR base against its head. Push: the push range. Dispatch: no range, so
+      # the answer is `false`. Values pass through env, never into the script text.
+      #
+      # The classifier is taken from the BASE revision, never from the checkout: the checkout is
+      # the pull request's own tree, and a pull request that could edit the classifier could skip
+      # its own heavy jobs. On a push the base is the before-sha. A base without the script (no
+      # range, an all-zero before-sha, or a base older than #698) answers `false`, so they run.
+      - name: Decide
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+      # Which database and isolation test files this change can affect (scripts/ci_select.py). The
+      # selector is the BASE revision's, for the reason above; it reads the import graph of the
+      # checkout, which for a pull request is its merge with main. Only a pull request is selected
+      # for: on a push to main and on a dispatch, and whenever the base selector answers anything
+      # but `selected`, the checkout's own copy lists the WHOLE suite in shards, so a suite this
+      # change adds runs. If this step fails its outputs are empty, and empty is the whole suite:
+      # see `matrix` and `paths` in the two jobs that read them.
+      - name: Select
+        id: select
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          # Shards shorten a wait and cost about two minutes each; nobody waits on a push to main.
+          FULL_SHARDS: ${{ github.event_name == 'push' && '1' || '3' }}
+        run: |
+          set -euo pipefail
+          sel="$RUNNER_TEMP/ci_select.py"
+          out="$RUNNER_TEMP/ci_select.out"
+          rm -f "$sel" "$out"
+          if [ -n "$BASE" ] && git show "$BASE:scripts/ci_select.py" > "$sel" 2>/dev/null; then
+            GITHUB_OUTPUT="$out" python3 -I "$sel" "$BASE" "$HEAD" || rm -f "$out"
+          fi
+          if ! grep -qx "mode=selected" "$out" 2>/dev/null; then
+            rm -f "$out"
+            GITHUB_OUTPUT="$out" python3 -I scripts/ci_select.py --full "$FULL_SHARDS"
+          fi
+          cat "$out" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      # A required check: a skip would count as passing, so on a draft it fails here, before any
+      # work. Marking the pull request ready starts the run that counts.
+      - name: a draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error title=draft::This pull request is a draft. test runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: scripts/install_oasdiff.sh "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy src
+      - run: uv run oaf-lint src
+      # The database tests run in db-tests, against their own Postgres.
+      - run: uv run pytest -q -rA --ignore=tests/db --ignore=tests/contract --ignore=tests/m03 --ignore=tests/m01 --ignore=tests/m13 --ignore=tests/m02 --ignore=tests/m04 --ignore=tests/m05 --ignore=tests/m06 --ignore=tests/m08 --ignore=tests/m15 --ignore=tests/m17 --ignore=tests/isolation --ignore=tests/events --ignore=tests/m18 --ignore=tests/m12/test_rate_limit_db.py
+
+  # The tests of the roles, the authority schema, the guard and the module edges, on Postgres 16,
+  # in shards. Not a required check itself: `db-tests` below is, and it fails unless every shard
+  # passed. On a pull request the shards hold only the files the change can affect (`changes`).
+  db-shard:
+    name: db-shard (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    needs: changes
+    # Skipped only on the base selector's own word that no database test is reachable; an empty
+    # output is not that word.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') && (github.event_name != 'pull_request' || needs.changes.outputs.db_none != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The default is every database suite in one job: the same list as DB_SUITES in
+        # scripts/ci_select.py (tests/test_ci_select.py compares them).
+        include: ${{ fromJSON(needs.changes.outputs.db_shards || '[{"shard":"all","paths":"tests/db tests/contract tests/m01 tests/m02 tests/m03 tests/m04 tests/m05 tests/m06 tests/m08 tests/m13 tests/m15 tests/m17 tests/m18 tests/events tests/m12/test_rate_limit_db.py"}]') }}
+    # One throwaway Postgres 16 PER PYTEST WORKER. Roles are cluster-wide and the fixtures drop and
+    # rebuild the roster, so workers cannot share a cluster (tests/dbsupport.py, `_admin_url`). The
+    # data directory is a tmpfs: every test copies a migrated template into a database of its own,
+    # and on disk that copy is what the suite spent its time waiting on. Nothing here outlives the
+    # job, so durability buys nothing. The runner creates and removes these containers. The image
+    # is Postgres 16 with pgvector 0.8.0, pinned by digest: bootstrap creates the `vector`
+    # extension and M6's knowledge chunks use `halfvec` (oaf-api#45; phase 3 plan Gaps 14).
+    services:
+      pg0:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      pg1:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      pg2:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      pg3:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Instrumentation, not a gate: how many of these jobs a host can run at once needs the
+      # PEAK memory under real load, and nothing here recorded it. The script's docstring says
+      # why the reset is held by a process and why the postgres container is read separately.
+      - name: reset the memory high-water mark
+        run: python3 -I scripts/ci_memory_peak.py start --state-dir "$RUNNER_TEMP/oaf-memory-peak" || echo "peak_reset=no (python3 could not run)"
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: scripts/install_oasdiff.sh "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # The job context (the service's published port) is only available at step level.
+      # `-n 4`, one worker per cluster above; a fifth worker would refuse to start rather than share.
+      - run: uv run python -m pytest -p tests.ci_reach -q -rA -n 4 $PATHS
+        env:
+          PATHS: ${{ matrix.paths }}
+          OAF_TEST_DATABASE_URLS: postgresql://postgres:postgres@localhost:${{ job.services.pg0.ports['5432'] }}/postgres,postgresql://postgres:postgres@localhost:${{ job.services.pg1.ports['5432'] }}/postgres,postgresql://postgres:postgres@localhost:${{ job.services.pg2.ports['5432'] }}/postgres,postgresql://postgres:postgres@localhost:${{ job.services.pg3.ports['5432'] }}/postgres
+      # Every figure prints `unavailable` when it cannot be read, never `0.00 GiB`.
+      - name: memory high-water mark
+        if: always()
+        run: |
+          for c in ${{ job.services.pg0.id }} ${{ job.services.pg1.id }} ${{ job.services.pg2.id }} ${{ job.services.pg3.id }}; do
+            python3 -I scripts/ci_memory_peak.py report --state-dir "$RUNNER_TEMP/oaf-memory-peak" --postgres-container "$c" || echo "job_memory_peak=unavailable (python3 could not run)"
+          done
+
+  # The required check for the shards. It ALWAYS runs and always reports: GitHub counts a skipped
+  # required check as passing, so a skip must never be able to stand in for this verdict. The shards
+  # may be skipped only on a pull request whose `changes` job succeeded and said why.
+  db-tests:
+    name: db-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [ changes, db-shard ]
+    if: ${{ always() }}
+    steps:
+      # A required check: a skip would count as passing, so on a draft it fails here, before any
+      # work. Marking the pull request ready starts the run that counts.
+      - name: a draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error title=draft::This pull request is a draft. db-tests runs when it is marked ready for review."
+          exit 1
+      - name: every shard passed, or none was needed
+        env:
+          EVENT: ${{ github.event_name }}
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          DB_NONE: ${{ needs.changes.outputs.db_none }}
+          SHARDS: ${{ needs.db-shard.result }}
+        run: |
+          echo "shards=$SHARDS changes=$CHANGES docs_only=$DOCS_ONLY db_none=$DB_NONE event=$EVENT"
+          if [ "$SHARDS" = success ]; then exit 0; fi
+          if [ "$SHARDS" = skipped ] && [ "$EVENT" = pull_request ] && [ "$CHANGES" = success ]; then
+            if [ "$DOCS_ONLY" = true ] || [ "$DB_NONE" = true ]; then
+              echo "no database test can be affected by this change"
+              exit 0
+            fi
+          fi
+          echo "::error title=db-tests::the database shards ended '$SHARDS'"
+          exit 1
+
+  # The tenant isolation suite (ADR 0014's phase 1 gate): two tenants with rows in every tenant
+  # table, and nothing either one can reach through the API or under its own scoped transaction
+  # that belongs to the other. Its own job because it is the gate, so a failure here names itself
+  # rather than arriving as one line of the database suite.
+  isolation:
+    name: isolation
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') && (github.event_name != 'pull_request' || needs.changes.outputs.isolation_none != 'true') }}
+    # One throwaway Postgres 16 PER PYTEST WORKER. Roles are cluster-wide and the fixtures drop and
+    # rebuild the roster, so workers cannot share a cluster (tests/dbsupport.py, `_admin_url`). The
+    # data directory is a tmpfs: every test copies a migrated template into a database of its own,
+    # and on disk that copy is what the suite spent its time waiting on. Nothing here outlives the
+    # job, so durability buys nothing. The runner creates and removes these containers.
+    services:
+      pg0:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      pg1:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      pg2:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      pg3:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CI: "true"
+    steps:
+      # A required check: a skip would count as passing, so on a draft it fails here, before any
+      # work. Marking the pull request ready starts the run that counts.
+      - name: a draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error title=draft::This pull request is a draft. isolation runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      # ``CI`` is set for the job, so a database this suite cannot reach fails it rather than
+      # skipping every assertion in it.
+      - run: uv run python -m pytest -p tests.ci_reach -q -rA -n 4 $PATHS
+        env:
+          PATHS: ${{ needs.changes.outputs.isolation || 'tests/isolation' }}
+          OAF_TEST_DATABASE_URLS: postgresql://postgres:postgres@localhost:${{ job.services.pg0.ports['5432'] }}/postgres,postgresql://postgres:postgres@localhost:${{ job.services.pg1.ports['5432'] }}/postgres,postgresql://postgres:postgres@localhost:${{ job.services.pg2.ports['5432'] }}/postgres,postgresql://postgres:postgres@localhost:${{ job.services.pg3.ports['5432'] }}/postgres
+
+  # The real first boot and migrate step on an empty Postgres 16: bootstrap, then oaf-migrate,
+  # whose post-upgrade guard hook fails the job on any finding (ADR 0010 point 6).
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      # A required check: a skip would count as passing, so on a draft it fails here, before any
+      # work. Marking the pull request ready starts the run that counts.
+      - name: a draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error title=draft::This pull request is a draft. guard runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Instrumentation, not a gate: how many of these jobs a host can run at once needs the
+      # PEAK memory under real load, and nothing here recorded it. The script's docstring says
+      # why the reset is held by a process and why the postgres container is read separately.
+      - name: reset the memory high-water mark
+        run: python3 -I scripts/ci_memory_peak.py start --state-dir "$RUNNER_TEMP/oaf-memory-peak" || echo "peak_reset=no (python3 could not run)"
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: bootstrap
+        env:
+          OAF_BOOTSTRAP_ADMIN_URL: postgresql://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
+        run: uv run oaf-migrate bootstrap --secrets-dir "$RUNNER_TEMP/oaf-secrets" > /dev/null
+      - name: migrate, then the guard
+        env:
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          OWNER_PW=$(cat "$RUNNER_TEMP/oaf-secrets/oaf_owner.password")
+          URL="postgresql://oaf_owner:${OWNER_PW}@localhost:${PGPORT}/oaf"
+          # Every shipped module of MIGRATION_ORDER, discovered not listed: the command refuses a
+          # migration chain or pinned module that the order does not name, names each module it
+          # upgrades in this log, and refuses a database in which any is not at its head.
+          uv run python -m oaf_api.db.guard.coverage migrate --database-url "$URL"
+      - if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+        run: rm -rf "$RUNNER_TEMP/oaf-secrets"
+      # Every figure prints `unavailable` when it cannot be read, never `0.00 GiB`.
+      - name: memory high-water mark
+        if: always()
+        run: python3 -I scripts/ci_memory_peak.py report --state-dir "$RUNNER_TEMP/oaf-memory-peak" --postgres-container ${{ job.services.postgres.id }} || echo "job_memory_peak=unavailable (python3 could not run)"

@@ -1,0 +1,8 @@
+PASS 1 create-buyer-tenant-writes-child-under-force
+PASS 2 kind-check-refuses-delegation-run-job-approval-link
+PASS 3 target-equal-to-caller-refused
+PASS 4 earlier-transaction-lifecycle-row-refused
+PASS 5 grant-delegation-minted-from-approved-unexpired-grant-only
+PASS 6 grant-clause-reads-definitions-until-revoked-or-expired
+PASS 7 grant-delegation-reads-no-secrets
+PASS 8 guard-pins-stand-ins-and-sees-kind-check-removed

@@ -1,0 +1,129 @@
+{
+  "module": "m10_runner",
+  "generated_from": "4c5f66f47c89e4b4efe555e78175de3439b86dd2",
+  "normalisation": "exact-v1",
+  "revisions": {
+    "0001_egress_allowlist": {
+      "parents": [],
+      "definers": {}
+    },
+    "0002_allowlist_grant_oaf_worker": {
+      "parents": [
+        "0001_egress_allowlist"
+      ],
+      "definers": {
+        "m10_runner.egress_allowlist_entries()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:709c7f73e2ab8e584159e51db9cf69c158be09000702d9961d4ee0f80fddd73f"
+        },
+        "m10_runner.replace_egress_allowlist(jsonb)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:cbeace6a4da5fbb40ba4dd97f99733833ae8762e562933a226298a7c8851d048"
+        }
+      }
+    },
+    "0003_boxes": {
+      "parents": [
+        "0002_allowlist_grant_oaf_worker"
+      ],
+      "definers": {
+        "m10_runner.claim_box_check(integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:e20641a87d3f5d4be2269f27a0c161040984f75af82c63ead11657d7700c7d8c"
+        },
+        "m10_runner.claim_box_sweep(integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:764ada89c86743f4a83d5467913f3e556f41425e72aeb6f775e4d90c90e0d34a"
+        },
+        "m10_runner.complete_box_sweep(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:14576612b84f01dfbccee5273cacbd186ab9560361c95baaf550187d4bbec096"
+        },
+        "m10_runner.on_tenant_lifecycle(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:a519e402428ca5ed558d9eada288686e5485933b88c8fb0d8510798c62d86efa"
+        },
+        "m10_runner.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:0c81d85e185ae7aae1d9f87844735e46d864e3319493141c1ce2df51a222a340"
+        }
+      }
+    },
+    "0004_maintenance_login": {
+      "parents": [
+        "0003_boxes"
+      ],
+      "definers": {
+        "m10_runner.claim_box_check(integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:862f78e19a6cbd583d7975ffa38b4e04e1f91a5086efefb250d0d5e84c9a49ea"
+        },
+        "m10_runner.claim_box_sweep(integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:17351506c874cc13c33852935b9a42f7d84c54380b63acdc062989705c90f1e0"
+        },
+        "m10_runner.complete_box_sweep(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:ca03740d4cfc9859f68d0b6963e04b9d915c611489a7d060b0288d54d4e4b6fb"
+        },
+        "m10_runner.on_tenant_lifecycle(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:5d3ce1ed27f98abee670e41b5f9ce046843e0f057ffc879ec677a793333a6527"
+        }
+      }
+    },
+    "0005_no_file_link_walls": {
+      "parents": [
+        "0004_maintenance_login"
+      ],
+      "definers": {}
+    },
+    "0006_chat_delivery_route_kind": {
+      "parents": [
+        "0005_no_file_link_walls"
+      ],
+      "definers": {
+        "m10_runner.replace_egress_allowlist(jsonb)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:b0235782a267e1afc70271720087d99a356cff48c3165847243835ad3f9cee01"
+        }
+      }
+    }
+  }
+}

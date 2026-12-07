@@ -1,0 +1,12 @@
+{
+  "iss": "https://accounts.google.com",
+  "azp": "fixture-client-id.apps.googleusercontent.com",
+  "aud": "fixture-client-id.apps.googleusercontent.com",
+  "sub": "100000000000000000001",
+  "email": "ana@example.com",
+  "email_verified": true,
+  "at_hash": "fixture-at-hash",
+  "name": "Ana Example",
+  "given_name": "Ana",
+  "family_name": "Example"
+}

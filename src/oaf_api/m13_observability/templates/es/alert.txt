@@ -1,0 +1,11 @@
+Subject: Alerta: {condition}
+
+Hola:
+
+{condition}. Una regla de alertas de tu espacio de trabajo lo detectó.
+
+Qué: {subject_kind} {subject_id}
+Identificador de la alerta: {alert_id}
+
+Abre la página de alertas en la consola para ver cada alerta y la regla que la generó. Si se
+repite para el mismo elemento dentro de 24 horas, queda registrada allí y no se vuelve a enviar.

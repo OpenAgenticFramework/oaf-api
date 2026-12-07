@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "_note": [
+    "The capability-and-price table for the contract suite's fixture models, in the same shape",
+    "as the shipped model_table.json and read through the same loader.",
+    "",
+    "Written out by hand to match oaf_kernel.fakes.m04_providers.FIXTURE_MODELS, which is what",
+    "the suite's expectations are taken from. Deriving this file from that tuple would make",
+    "every assertion over capabilities and prices compare the service's output with its own",
+    "input; written out, a disagreement between the two fails the suite.",
+    "",
+    "The kernel's _model() sets embedding_dimensions to 8 for an embedding model and leaves",
+    "context_window unset, so those are the values here."
+  ],
+  "kinds": {
+    "openai": {
+      "fallback": {},
+      "models": [
+        {
+          "prefix": "fixture-gpt-large",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "reasoning_modes": ["low", "medium", "high"],
+            "structured_output_native": true
+          },
+          "price_per_input_token": "0.000003",
+          "price_per_output_token": "0.000015",
+          "price_per_cached_token": "0.0000003"
+        },
+        { "prefix": "fixture-gpt-small", "capabilities": { "tools": true } },
+        {
+          "prefix": "fixture-embed",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 8,
+          "price_per_input_token": "0.0000001"
+        }
+      ]
+    },
+    "anthropic": {
+      "fallback": {},
+      "models": [
+        {
+          "prefix": "fixture-anthropic-large",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "reasoning_modes": ["low", "high"]
+          },
+          "price_per_input_token": "0.000003",
+          "price_per_output_token": "0.000015",
+          "price_per_cached_token": "0.0000003"
+        },
+        { "prefix": "fixture-anthropic-small", "capabilities": { "tools": true } }
+      ]
+    },
+    "openrouter": {
+      "fallback": {},
+      "models": [{ "prefix": "fixture-router-chat", "capabilities": { "tools": true } }]
+    },
+    "gemini": {
+      "fallback": {},
+      "models": [
+        {
+          "prefix": "fixture-gemini-chat",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "structured_output_native": true
+          }
+        }
+      ]
+    },
+    "ollama": {
+      "fallback": {},
+      "models": [
+        { "prefix": "fixture-local-chat", "capabilities": {} },
+        {
+          "prefix": "fixture-local-embed",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 8
+        }
+      ]
+    },
+    "openai_compatible": {
+      "fallback": {},
+      "models": [{ "prefix": "fixture-compatible-chat", "capabilities": { "tools": true } }]
+    },
+    "bedrock": {
+      "fallback": {},
+      "models": [
+        {
+          "prefix": "fixture-bedrock-chat",
+          "capabilities": { "tools": true },
+          "price_per_input_token": "0.000003",
+          "price_per_output_token": "0.000015",
+          "price_per_cached_token": "0.0000003"
+        },
+        {
+          "prefix": "fixture-bedrock-embed",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 8
+        }
+      ]
+    }
+  }
+}

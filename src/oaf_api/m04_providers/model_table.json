@@ -1,0 +1,224 @@
+{
+  "version": 1,
+  "_note": [
+    "What a provider's model listing cannot tell us: what a model can do and what it costs.",
+    "Matched on the longest prefix, so a dated snapshot (gpt-4o-2024-08-06) needs no new line.",
+    "Prices are per token in USD, written as strings so no float rounds a per-token rate, and",
+    "are the published list prices at this release. A price we do not have is null and stays",
+    "null: estimated_cost is then null rather than wrong (ADR 0001 rule 7). A model the table",
+    "does not know keeps its kind's fallback capabilities and no prices."
+  ],
+  "kinds": {
+    "openai": {
+      "fallback": { "tools": true },
+      "models": [
+        {
+          "prefix": "gpt-4o-mini",
+          "capabilities": { "tools": true, "images": true, "long_context": true, "structured_output_native": true },
+          "context_window": 128000,
+          "price_per_input_token": "0.00000015",
+          "price_per_output_token": "0.0000006",
+          "price_per_cached_token": "0.000000075"
+        },
+        {
+          "prefix": "gpt-4o",
+          "capabilities": { "tools": true, "images": true, "long_context": true, "structured_output_native": true },
+          "context_window": 128000,
+          "price_per_input_token": "0.0000025",
+          "price_per_output_token": "0.00001",
+          "price_per_cached_token": "0.00000125"
+        },
+        {
+          "prefix": "gpt-4.1",
+          "capabilities": { "tools": true, "images": true, "long_context": true, "structured_output_native": true },
+          "context_window": 1047576
+        },
+        {
+          "prefix": "gpt-5",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "structured_output_native": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          }
+        },
+        {
+          "prefix": "o3",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "structured_output_native": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          },
+          "context_window": 200000
+        },
+        {
+          "prefix": "o4-mini",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "structured_output_native": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          },
+          "context_window": 200000
+        },
+        {
+          "prefix": "text-embedding-3-small",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 1536,
+          "price_per_input_token": "0.00000002"
+        },
+        {
+          "prefix": "text-embedding-3-large",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 3072,
+          "price_per_input_token": "0.00000013"
+        }
+      ]
+    },
+    "anthropic": {
+      "fallback": { "tools": true, "images": true },
+      "models": [
+        {
+          "prefix": "claude-opus-4",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          },
+          "context_window": 200000,
+          "price_per_input_token": "0.000015",
+          "price_per_output_token": "0.000075",
+          "price_per_cached_token": "0.0000015"
+        },
+        {
+          "prefix": "claude-sonnet-4",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          },
+          "context_window": 200000,
+          "price_per_input_token": "0.000003",
+          "price_per_output_token": "0.000015",
+          "price_per_cached_token": "0.0000003"
+        },
+        {
+          "prefix": "claude-3-5-haiku",
+          "capabilities": { "tools": true, "images": true, "long_context": true },
+          "context_window": 200000,
+          "price_per_input_token": "0.0000008",
+          "price_per_output_token": "0.000004",
+          "price_per_cached_token": "0.00000008"
+        },
+        {
+          "prefix": "claude-opus-5",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          }
+        },
+        {
+          "prefix": "claude-sonnet-5",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          }
+        },
+        {
+          "prefix": "claude-haiku-5",
+          "capabilities": { "tools": true, "images": true, "long_context": true }
+        },
+        {
+          "prefix": "claude-fable-5",
+          "capabilities": { "tools": true, "images": true, "long_context": true }
+        }
+      ]
+    },
+    "gemini": {
+      "fallback": { "tools": true, "images": true },
+      "models": [
+        {
+          "prefix": "gemini-2.5-pro",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "structured_output_native": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          },
+          "context_window": 1048576,
+          "price_per_input_token": "0.00000125",
+          "price_per_output_token": "0.00001"
+        },
+        {
+          "prefix": "gemini-2.5-flash",
+          "capabilities": {
+            "tools": true,
+            "images": true,
+            "long_context": true,
+            "structured_output_native": true,
+            "reasoning_modes": ["low", "medium", "high"]
+          },
+          "context_window": 1048576,
+          "price_per_input_token": "0.0000003",
+          "price_per_output_token": "0.0000025"
+        },
+        {
+          "prefix": "text-embedding-004",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 768
+        },
+        {
+          "prefix": "gemini-embedding",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 3072
+        }
+      ]
+    },
+    "openrouter": {
+      "fallback": { "tools": true },
+      "models": []
+    },
+    "openai_compatible": {
+      "fallback": { "tools": true },
+      "models": []
+    },
+    "ollama": {
+      "fallback": {},
+      "models": [
+        {
+          "prefix": "nomic-embed-text",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 768
+        },
+        {
+          "prefix": "mxbai-embed-large",
+          "capabilities": { "embeddings": true },
+          "embedding_dimensions": 1024
+        },
+        {
+          "prefix": "llama3",
+          "capabilities": { "tools": true, "long_context": true }
+        },
+        {
+          "prefix": "qwen",
+          "capabilities": { "tools": true, "long_context": true }
+        }
+      ]
+    },
+    "bedrock": {
+      "fallback": { "tools": true },
+      "models": []
+    }
+  }
+}

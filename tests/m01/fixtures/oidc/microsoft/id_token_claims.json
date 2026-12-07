@@ -1,0 +1,11 @@
+{
+  "ver": "2.0",
+  "iss": "https://login.microsoftonline.com/00000000-0000-4000-8000-0000000000aa/v2.0",
+  "sub": "AAAAAAAAAAAAAAAAAAAAAFixturePairwiseSubject",
+  "aud": "00000000-0000-4000-8000-0000000000cc",
+  "tid": "00000000-0000-4000-8000-0000000000aa",
+  "oid": "00000000-0000-4000-8000-0000000000bb",
+  "preferred_username": "ana@example.com",
+  "name": "Ana Example",
+  "aio": "fixture-aio"
+}

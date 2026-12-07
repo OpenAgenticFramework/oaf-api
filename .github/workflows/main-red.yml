@@ -1,0 +1,260 @@
+# The alarm for a red `main` (oaf-api#249, second done-when).
+#
+# The failure this exists for is not that `main` breaks. It is that nothing announces it. On
+# 2026-11-05 `main` sat with `isolation` failing and was found by a lane debugging its own branch,
+# which had to run a clean-`main` control to establish the failure was not its own.
+#
+# It keeps ONE issue, labelled `main-red`, open while `main` is not green, and closes it when `main`
+# is green again. Over a red/green/red cycle it REOPENS that same issue rather than filing another,
+# so the label is a switch and not a pile.
+#
+# ---------------------------------------------------------------------------------------------
+# THREE STATES, NOT TWO, and the third is the whole point:
+#
+#   green    every check on the head concluded acceptably, and there is at least one.
+#   red      a check concluded anything else.
+#   unknown  nothing has reported on this commit yet. **This is not green.** After a grace period
+#            it becomes `absent` and alarms, because an absent gate is worse than a red one: a red
+#            gate is loud, while an absent one leaves the run list quietly describing an older
+#            tree, so every later reading of "the newest run on main" is wrong in the direction
+#            that looks fine. Below the grace period it is `pending` -- still not green, and it
+#            never closes the issue.
+#
+# A report that cannot tell "nothing is wrong" from "I could not see" must refuse to answer, so
+# every path that cannot see refuses rather than reporting green.
+#
+# IT FAILS CLOSED ON PURPOSE. The acceptable conclusions are an ALLOW-list (`success`, `skipped`,
+# `neutral`). An earlier draft deny-listed the bad ones, which means a conclusion GitHub adds later,
+# or a completed row with a null conclusion, would have counted as fine -- a check whose failure mode
+# is silence. Anything not on the allow-list is treated as red and named in the issue.
+#
+# IT READS BOTH SURFACES. Check Runs AND the combined commit status, paginated. The required
+# contexts here are Check Runs today, but a classic status (a CLA app, anything posting through the
+# statuses API) would otherwise be invisible -- and `merge-result` from this ticket is itself a
+# commit status, so without this the alarm would be blind to the very check the other half of #249
+# adds.
+#
+# IT DOES NOT read the required-contexts list from branch protection: that needs admin, which this
+# token does not have, and a hardcoded copy goes stale silently, which is the worse failure. So it
+# reports EVERY check on the head. The cost is that a non-required check going red also alarms --
+# over-reporting in the safe direction, stated here so nobody reads an alarm as proof that a
+# REQUIRED check failed. The issue names the contexts, so that distinction is one click away.
+#
+# TRIGGERS. `workflow_run` is the fast path: it fires as each workflow finishes on `main`. Its
+# `branches:` filter matches the branch of the TRIGGERING run, so pull-request runs do not qualify.
+# The schedule is the one that catches absence, because a gate that never started emits no
+# `workflow_run` to react to -- the case the fast path is structurally blind to.
+name: main is red
+
+on:
+  workflow_run:
+    workflows: [ "Test", "Repository Checks", "OpenAPI", "Image" ]
+    types: [ completed ]
+    branches: [ main ]
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read
+  statuses: read
+  issues: write
+
+concurrency:
+  # One at a time, and do NOT cancel in progress: a cancelled run here is a missed alarm, which is
+  # the exact failure this workflow exists to remove.
+  group: main-red
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: main-red
+    runs-on: ubuntu-latest
+    steps:
+      - name: read main's head and judge it
+        id: judge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # A head with no checks is only suspicious once CI has had time to start.
+          GRACE_MINUTES: "25"
+        run: |
+          set -euo pipefail
+
+          sha=$(gh api "repos/$REPO/commits/main" --cache 0 --jq '.sha')
+          commit=$(gh api "repos/$REPO/commits/$sha" --cache 0)
+          committed=$(printf '%s' "$commit" | jq -r '.commit.committer.date')
+          # The first line is taken inside jq: piped to `head -1`, a long message left jq writing to
+          # a closed pipe, and `pipefail` failed the alarm itself.
+          subject=$(printf '%s' "$commit" | jq -r '.commit.message | split("\n")[0]')
+          echo "main is at $sha (committer date $committed)"
+
+          # This job's own check run (`main-red`, the job name above) is on the same commit, so it is
+          # left out: still running it reads as pending, and one failed run would keep `main` red.
+          # Both surfaces, both paginated. `--paginate` because a capped page reads as a complete
+          # answer, and a check beyond page one would otherwise be invisible.
+          runs=$(gh api --paginate "repos/$REPO/commits/$sha/check-runs?per_page=100" --cache 0 \
+                   --jq '.check_runs[] | {name: .name, status: .status, conclusion: .conclusion}' \
+                 | jq -sc '[ .[] | select(.name != "main-red") ]')
+          sts=$(gh api --paginate "repos/$REPO/commits/$sha/statuses?per_page=100" --cache 0 \
+                  --jq '.[] | {context: .context, state: .state}' | jq -sc '.')
+
+          # An ALLOW-list: anything not named here is red, including a null conclusion on a
+          # completed row and any state GitHub adds later.
+          bad_runs=$(printf '%s' "$runs" | jq -r '
+            [ .[] | select(.status == "completed")
+                  | select((.conclusion // "null") | IN("success","skipped","neutral") | not)
+                  | .name ] | unique | join(", ")')
+          pending_runs=$(printf '%s' "$runs" | jq '[.[] | select(.status != "completed")] | length')
+          run_rows=$(printf '%s' "$runs" | jq 'length')
+
+          # For statuses, the newest state per context is the one that counts.
+          bad_sts=$(printf '%s' "$sts" | jq -r '
+            [ group_by(.context)[] | .[0] ]
+            | [ .[] | select(.state | IN("success") | not)
+                    | select(.state != "pending")
+                    | .context ] | unique | join(", ")')
+          pending_sts=$(printf '%s' "$sts" | jq '[ group_by(.context)[] | .[0] ] | [ .[] | select(.state == "pending") ] | length')
+          st_rows=$(printf '%s' "$sts" | jq '[ group_by(.context)[] | .[0] ] | length')
+
+          rows=$(( run_rows + st_rows ))
+          pending=$(( pending_runs + pending_sts ))
+          bad=$(printf '%s\n%s' "$bad_runs" "$bad_sts" | grep -v '^$' | paste -sd', ' - || true)
+
+          # Age from the committer date, which is the only timestamp available here. It can predate
+          # a fast-forward or sit in the future, so it is clamped: a negative age means "just now"
+          # and must never let `absent` fire, and an unreadable date must not abort the whole run
+          # and lose the alarm.
+          now=$(date -u +%s)
+          then_=$(date -u -d "$committed" +%s 2>/dev/null || echo "$now")
+          age=$(( (now - then_) / 60 ))
+          [ "$age" -lt 0 ] && age=0
+          echo "rows=$rows (runs=$run_rows statuses=$st_rows) pending=$pending bad=[$bad] age=${age}m"
+
+          if [ -n "$bad" ]; then
+            state=red;   why="checks failing on \`main\`: **$bad**"
+          elif [ "$rows" -eq 0 ] && [ "$age" -ge "$GRACE_MINUTES" ]; then
+            state=absent; why="**no checks have reported on \`main\` at all**, ${age} minutes after it landed. An absent gate is not a green one: the newest run in the list describes an older tree."
+          elif [ "$rows" -eq 0 ]; then
+            # Nothing has reported yet. NOT green -- this must not close the issue.
+            state=unknown; why="no checks have reported on \`main\` yet (${age}m old, grace ${GRACE_MINUTES}m)"
+          elif [ "$pending" -gt 0 ]; then
+            state=unknown; why="$pending check(s) still running"
+          else
+            state=green;  why="$rows check(s) reported, none failing"
+          fi
+
+          {
+            echo "sha=$sha"
+            echo "short=${sha:0:8}"
+            echo "state=$state"
+            echo "rows=$rows"
+            echo "subject=$subject"
+            echo "why=$why"
+          } >> "$GITHUB_OUTPUT"
+          echo "verdict: $state -- $why"
+
+      - name: open, reopen, update or close the alarm issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          STATE: ${{ steps.judge.outputs.state }}
+          SHA: ${{ steps.judge.outputs.sha }}
+          SHORT: ${{ steps.judge.outputs.short }}
+          ROWS: ${{ steps.judge.outputs.rows }}
+          SUBJECT: ${{ steps.judge.outputs.subject }}
+          WHY: ${{ steps.judge.outputs.why }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # The alarm issue, open OR closed, newest first: over a red/green/red cycle the same
+          # issue is reopened instead of a second one being filed.
+          open_n=$(gh api "repos/$REPO/issues?state=open&labels=main-red&per_page=20" \
+                     --cache 0 --jq '[.[] | select(.pull_request == null)] | .[0].number // empty')
+          any_n=$(gh api "repos/$REPO/issues?state=all&labels=main-red&sort=created&direction=desc&per_page=20" \
+                     --cache 0 --jq '[.[] | select(.pull_request == null)] | .[0].number // empty')
+
+          # `unknown` is not a verdict: it neither alarms nor clears. Leaving the issue exactly as
+          # it is, is the whole point of having a third state.
+          if [ "$STATE" = "unknown" ]; then
+            echo "nothing concluded ($WHY); leaving any existing alarm untouched"
+            exit 0
+          fi
+
+          if [ "$STATE" = "green" ]; then
+            if [ -n "$open_n" ]; then
+              # Re-read the head before closing. If `main` moved between the judgement and now,
+              # the green was about an older tree and closing on it would clear an alarm for a
+              # commit nobody measured.
+              still=$(gh api "repos/$REPO/commits/main" --cache 0 --jq '.sha')
+              if [ "$still" != "$SHA" ]; then
+                gh api --method POST "repos/$REPO/issues/$open_n/comments" \
+                  -F body="Not closing: \`main\` was green at \`$SHORT\` but has already moved to \`${still:0:8}\`, which nothing has judged yet. The next run decides." >/dev/null
+                echo "main moved $SHORT -> ${still:0:8} while judging; left #$open_n open"
+                exit 0
+              fi
+              gh api --method POST "repos/$REPO/issues/$open_n/comments" \
+                -F body="\`main\` is green again at \`$SHORT\` ($ROWS check(s) reported, none failing). Closing; this same issue is reopened if \`main\` goes red again." >/dev/null
+              gh api --method PATCH "repos/$REPO/issues/$open_n" -f state=closed >/dev/null
+              echo "closed #$open_n -- main is green at $SHORT"
+            else
+              echo "main is green at $SHORT and no alarm is open"
+            fi
+            exit 0
+          fi
+
+          # red or absent
+          body=$(cat <<EOF
+          <!-- main-red -->
+          **\`main\` is not green, and the point of this issue is that nobody has to notice by accident.**
+
+          - commit: \`$SHA\`
+          - subject: $SUBJECT
+          - $WHY
+          - checks reported on this commit: $ROWS
+          - this run: $RUN_URL
+
+          **A worker arriving at a red \`main\`:** see \`docs/development.md\`, *When \`main\` is red*.
+          In short — do not assume it is your branch, and do not weaken anything to get green. Take a
+          clean-\`main\` control first, then either stop or carry on quoting the inherited failure.
+
+          Maintained by \`.github/workflows/main-red.yml\`: updated while \`main\` stays red, closed when
+          \`main\` is green again, and reopened rather than duplicated if it goes red once more. It reports
+          **every** check on the head, not only the required ones, so read the list above before calling
+          this a required-check failure.
+          EOF
+          )
+          body=$(printf '%s\n' "$body" | sed 's/^          //')
+
+          if [ -n "$open_n" ]; then
+            gh api --method PATCH "repos/$REPO/issues/$open_n" -F body="$body" >/dev/null
+            gh api --method POST "repos/$REPO/issues/$open_n/comments" \
+              -F body="Still not green: \`$SHORT\` — $WHY" >/dev/null
+            echo "updated #$open_n"
+            target=$open_n
+          elif [ -n "$any_n" ]; then
+            gh api --method PATCH "repos/$REPO/issues/$any_n" -f state=open -F body="$body" >/dev/null
+            gh api --method POST "repos/$REPO/issues/$any_n/comments" \
+              -F body="Reopened: \`main\` is not green again at \`$SHORT\` — $WHY" >/dev/null
+            echo "reopened #$any_n"
+            target=$any_n
+          else
+            target=$(gh api --method POST "repos/$REPO/issues" \
+                  -f title="main is not green" \
+                  -F body="$body" \
+                  -f "labels[]=bug" -f "labels[]=P1" -f "labels[]=area:infra" -f "labels[]=main-red" \
+                  --jq '.number')
+            echo "opened #$target"
+          fi
+
+          # Read it back: a write that exits clean and stores nothing is exactly the failure mode
+          # an alarm must not have.
+          state_now=$(gh api "repos/$REPO/issues/$target" --cache 0 --jq '.state')
+          has_marker=$(gh api "repos/$REPO/issues/$target" --cache 0 --jq '.body | contains("<!-- main-red -->")')
+          echo "read back: #$target state=$state_now marker=$has_marker"
+          if [ "$state_now" != "open" ] || [ "$has_marker" != "true" ]; then
+            echo "THE ALARM DID NOT STORE: #$target is state=$state_now marker=$has_marker" >&2
+            exit 1
+          fi

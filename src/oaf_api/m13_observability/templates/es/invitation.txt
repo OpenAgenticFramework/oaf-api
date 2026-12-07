@@ -1,0 +1,10 @@
+Subject: Te invitaron a un espacio de trabajo
+
+Hola:
+
+Te invitaron a un espacio de trabajo. Abre este enlace para aceptar:
+
+{link}
+
+La invitación expira en 7 días. Si no la esperabas, puedes ignorar este mensaje y no se
+creará ninguna cuenta a tu nombre.

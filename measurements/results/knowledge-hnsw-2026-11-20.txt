@@ -1,0 +1,20 @@
+# measurements/knowledge_latency.py --sizes 1e3,1e4,1e5 --dims 768,1536 (30 queries each, top_k 8), then --data uniform at 1e5
+# host: the runner host (16 cores, also hosting CI runners), Postgres in a container on tmpfs, shared_buffers 2GB
+# 1-min load 39.0 at start, 22.7 at end (peaked above 70 during the run)
+# commit ee1de73
+# lowrank is the gate (text embeddings have few degrees of freedom); uniform is the worst case, reported, not gated
+postgres 16.10 (Debian 16.10-1.pgdg12+1), pgvector 0.8.0, HNSW per dimension (384, 512, 768, 1024, 1536, 3072), exact below 10000 chunks, ef_search 200, vectors lowrank (rank 32, noise 0.05)
+size=   1000 dim=  768  text p50=   5.6 p95=   8.6  hybrid p50=  14.6 p95=  26.7  exact-hybrid p50=  12.9 p95=  19.6 ms  recall@10=1.000 (min 1.00, control max 0.00)  index build 1 s
+size=  10000 dim=  768  text p50=   1.2 p95=   4.2  hybrid p50=  15.2 p95=  20.5  exact-hybrid p50=  53.4 p95=  61.7 ms  recall@10=1.000 (min 1.00, control max 0.00)  index build 10 s
+size= 100000 dim=  768  text p50=  15.0 p95=  28.2  hybrid p50=  33.3 p95=  62.7  exact-hybrid p50= 341.4 p95= 435.5 ms  recall@10=0.990 (min 0.90, control max 0.00)  index build 183 s
+size=   1000 dim= 1536  text p50=   6.3 p95=   9.7  hybrid p50=  17.2 p95=  23.8  exact-hybrid p50=  14.6 p95=  36.8 ms  recall@10=1.000 (min 1.00, control max 0.00)  index build 2 s
+size=  10000 dim= 1536  text p50=   4.3 p95=  51.3  hybrid p50=  20.2 p95=  31.1  exact-hybrid p50=  66.3 p95=  78.0 ms  recall@10=1.000 (min 1.00, control max 0.00)  index build 22 s
+size= 100000 dim= 1536  text p50=   3.3 p95=  21.4  hybrid p50=  21.9 p95=  38.5  exact-hybrid p50= 336.6 p95= 444.4 ms  recall@10=0.997 (min 0.90, control max 0.00)  index build 274 s
+verdict: PASS: hybrid p95 62.7 ms (<= 200), recall@10 0.990 (>= 0.95) at 100000 chunks
+exit=0
+postgres 16.10 (Debian 16.10-1.pgdg12+1), pgvector 0.8.0, HNSW per dimension (384, 512, 768, 1024, 1536, 3072), exact below 10000 chunks, ef_search 200, vectors uniform
+size= 100000 dim=  768  text p50=  14.3 p95=  30.0  hybrid p50=  34.8 p95=  63.8  exact-hybrid p50= 336.2 p95= 457.0 ms  recall@10=0.117 (min 0.00, control max 0.00)  index build 225 s
+size= 100000 dim= 1536  text p50=   3.0 p95=   4.8  hybrid p50=  18.5 p95=  29.0  exact-hybrid p50= 196.3 p95= 259.7 ms  recall@10=0.093 (min 0.00, control max 0.00)  index build 184 s
+verdict: FAIL: hybrid p95 63.8 ms (<= 200), recall@10 0.093 (>= 0.95) at 100000 chunks
+exit=1
+

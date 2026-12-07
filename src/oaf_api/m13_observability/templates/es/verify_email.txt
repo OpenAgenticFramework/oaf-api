@@ -1,0 +1,10 @@
+Subject: Confirma tu dirección de correo
+
+Hola:
+
+Confirma esta dirección para que sepamos que podemos escribirte. Abre este enlace:
+
+{link}
+
+El enlace sirve una sola vez y expira en 24 horas. Si no lo pediste tú, puedes
+ignorar este mensaje y no cambiará nada.

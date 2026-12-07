@@ -1,0 +1,433 @@
+{
+  "module": "m09_orchestrator",
+  "generated_from": "00b4a49f19a8555f6f4eb878d03ae0e2ebe1351e",
+  "normalisation": "exact-v1",
+  "revisions": {
+    "0001_runs_and_events": {
+      "parents": [],
+      "definers": {}
+    },
+    "0002_run_engine_definers": {
+      "parents": [
+        "0001_runs_and_events"
+      ],
+      "definers": {
+        "oaf.claim_expired_runs()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:69b73df72067b292f1e94e10d684ad846a95ee36471e4910c723bd34854c7a03"
+        },
+        "oaf.claim_is_current(uuid,bigint)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:c10657aa60c6716a692e409a8ba947d49c3ae9caa8c720bcae94f55807715d74"
+        },
+        "oaf.claim_run()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:4d34243af16521c593b6c87a90f23e5ce7d8388dcfe91cb60b2fcd0ab126af89"
+        },
+        "oaf.renew_run_lease(uuid,bigint)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:8d3d0bd6c6f2ec60d5ac9c2aadde8bc3a01536901a0681ec185968506382c228"
+        }
+      }
+    },
+    "0003_run_threads_and_idempotency": {
+      "parents": [
+        "0002_run_engine_definers"
+      ],
+      "definers": {}
+    },
+    "0003b_lease_bound_credentials": {
+      "parents": [
+        "0003_run_threads_and_idempotency"
+      ],
+      "definers": {
+        "oaf.claim_run()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:de4990031b8a2134a3bc1e2c1b559399bc60dcc53e96e144f03c4fca8309011e"
+        },
+        "oaf.renew_run_lease(uuid,bigint)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:6df85a90eb437764d60322fb037addef2f2eac5b3afef39ea5c375ce1f080a10"
+        }
+      }
+    },
+    "0003c_lifecycle_purge_queue": {
+      "parents": [
+        "0003b_lease_bound_credentials"
+      ],
+      "definers": {
+        "m09_orchestrator.on_tenant_lifecycle(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:fcee4d677ecff1a461c14e0bd8ce4416fb4d4cd9e785f1ed636f03f7ef787b6d"
+        },
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:01ad37a4f140f55d8994101e8e8e86f74f87c514f76c03155c3b6d754bdcc12a"
+        },
+        "oaf.queue_depth()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:53fbfdab16ea4a0d06020a122a44889e70ac1268799982ce189d2f98a9cdee57"
+        }
+      }
+    },
+    "0003d_pending_actions": {
+      "parents": [
+        "0003c_lifecycle_purge_queue"
+      ],
+      "definers": {
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:fb1febb1379c6e2801843becd0b036c86c280eed9a315e2520a89909127891a6"
+        },
+        "oaf.enqueue_due_waits()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:7dcb7285103dae6127f49af632557e77e32386c31674dca0b86cdcf48bbd9667"
+        }
+      }
+    },
+    "0003e_ledger_and_child_waits": {
+      "parents": [
+        "0003d_pending_actions"
+      ],
+      "definers": {
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:9022c0ae1c654329ec745a296f2f95a13b4ef81a32156ca27f8c19693f0e701b"
+        },
+        "oaf.enqueue_due_waits()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:a80e488e46f2c92ec70ccf002844b2d91b8cf000968b286dcccd0286ecf1ee13"
+        }
+      }
+    },
+    "0003f_consumers_login": {
+      "parents": [
+        "0003e_ledger_and_child_waits"
+      ],
+      "definers": {
+        "m09_orchestrator.on_tenant_lifecycle(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:f62bdd92f133b1196f7829d391d0c48f6ef9f64361251f5183fb19b22ac8102b"
+        }
+      }
+    },
+    "0003g_no_file_link_walls": {
+      "parents": [
+        "0003f_consumers_login"
+      ],
+      "definers": {}
+    },
+    "0003h_triggered_starts": {
+      "parents": [
+        "0003g_no_file_link_walls"
+      ],
+      "definers": {
+        "m09_orchestrator.run_committed(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:0f3f1810dd5f8a2ae237dfadf31b4482246f09b57fef79c5a57da15c47b65533"
+        }
+      }
+    },
+    "0003i_run_events_reader": {
+      "parents": [
+        "0003h_triggered_starts"
+      ],
+      "definers": {
+        "m09_orchestrator.enqueue_event_job(uuid,text)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:94ae3b2d723f781c51909d9f7d777118e360cd085f90e743c7af256eb857d66e"
+        },
+        "m09_orchestrator.read_run_events(bigint,integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:ba9b4b11ca34115e7c10d1d6525cb9ad134a42a20d054b07549b2952e4c31fe4"
+        },
+        "m09_orchestrator.run_events_stamp_xact()": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:d5b17eb9365156cee105d96774391977becd5e1631bfe16129864066a80555fa"
+        }
+      }
+    },
+    "0003j_reaper_on_worker": {
+      "parents": [
+        "0003i_run_events_reader"
+      ],
+      "definers": {
+        "oaf.claim_expired_runs()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:e7483613ab602261ba8e9571b97cc96d87dd9f51f8479d6d1191674e09a31ea0"
+        }
+      }
+    },
+    "0003k_pending_created_by_user": {
+      "parents": [
+        "0003j_reaper_on_worker"
+      ],
+      "definers": {}
+    },
+    "0003l_run_settings_and_caps": {
+      "parents": [
+        "0003k_pending_created_by_user"
+      ],
+      "definers": {
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:a645fd7f903b1fcc6a591b77431fdbc67e0fcd14e280cc9a9c7e31ea2f212ba4"
+        },
+        "m09_orchestrator.run_caps_operator_only()": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:aa28c88a71e09e578a60f54dcccc7bc5c4c986bd097b7684a4e9eaf8837e715f"
+        }
+      }
+    },
+    "0003m_run_caps_at_claim": {
+      "parents": [
+        "0003l_run_settings_and_caps"
+      ],
+      "definers": {
+        "m09_orchestrator.runs_retain_until()": {
+          "security_definer": false,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:bd95dba873845a16b443d83d0194af948edd97dd6b21b6edba0e22b59693fd75"
+        },
+        "oaf.claim_run()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:08ad3f918f6d3e56c1c8996d9a02bd472b3a11fe85e7f8e7bde8d5d4d91f1744"
+        }
+      }
+    },
+    "0003n_long_lived_runs": {
+      "parents": [
+        "0003m_run_caps_at_claim"
+      ],
+      "definers": {
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:cb9cdd35b3d13e2239668ae36721d4749bc39162b0a55f94e7528dcb474b4a93"
+        },
+        "oaf.claim_is_current(uuid,bigint)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:de28cd072217560fbc52a66aa6cd1431dc720d326e2dc685dcd9d07327abf030"
+        },
+        "oaf.renew_run_lease(uuid,bigint)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:dc20d7cf91b2ed7e8a64593fc9900104ae0d5224314898b457bc1c85e9ac48e3"
+        }
+      }
+    },
+    "0003o_paused_workspace_snapshot": {
+      "parents": [
+        "0003n_long_lived_runs"
+      ],
+      "definers": {}
+    },
+    "0003p_workflow_frontier": {
+      "parents": [
+        "0003o_paused_workspace_snapshot"
+      ],
+      "definers": {}
+    },
+    "0003r_steps": {
+      "parents": [
+        "0003p_workflow_frontier"
+      ],
+      "definers": {
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:f0fa891f266642c3bb09bfd523153677fa3c9ee9475145b574b81af08443482b"
+        }
+      }
+    },
+    "0003s_workflow_timer_waits": {
+      "parents": [
+        "0003r_steps"
+      ],
+      "definers": {
+        "oaf.enqueue_due_waits()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:a5a06d1ab0ff3da8a9ab73dc8bdf5c2eb33b2f86606842d863d68bed68b9cece"
+        }
+      }
+    },
+    "0003t_pending_action_binding": {
+      "parents": [
+        "0003s_workflow_timer_waits"
+      ],
+      "definers": {
+        "oaf.pending_action_binding(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:159af55d1a4931506fdb7ef75a26b6400cbc74abf275578590e5e34fc8306797"
+        }
+      }
+    },
+    "0003u_run_events_run_id": {
+      "parents": [
+        "0003t_pending_action_binding"
+      ],
+      "definers": {
+        "m09_orchestrator.read_run_events(bigint,integer)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:f31cacdf7983953d2c3533a90d3b37c8d31b4ddde2451e4ad239260d5f767f3e"
+        }
+      }
+    },
+    "0003v_workflow_human_asks": {
+      "parents": [
+        "0003u_run_events_run_id"
+      ],
+      "definers": {}
+    },
+    "0003w_workflow_children_events": {
+      "parents": [
+        "0003v_workflow_human_asks"
+      ],
+      "definers": {
+        "oaf.enqueue_due_waits()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:62e9ee908df8dc5c7a0f3549a3515022bd76d6c95441af9e089bc1d4e6507561"
+        }
+      }
+    },
+    "0003x_pending_action_run_id": {
+      "parents": [
+        "0003w_workflow_children_events"
+      ],
+      "definers": {
+        "oaf.pending_action_binding(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:7a66837c78dcc014191e2dc6a0d403b91b4b7dffdd10617852e7049a16f51fd4"
+        }
+      }
+    },
+    "0003y_step_seq": {
+      "parents": [
+        "0003x_pending_action_run_id"
+      ],
+      "definers": {}
+    },
+    "0003z_spend_cap_conversation": {
+      "parents": [
+        "0003y_step_seq"
+      ],
+      "definers": {}
+    },
+    "0004a_proposed_call": {
+      "parents": [
+        "0003z_spend_cap_conversation"
+      ],
+      "definers": {}
+    },
+    "0004b_queue_depth_for_worker": {
+      "parents": [
+        "0004a_proposed_call"
+      ],
+      "definers": {}
+    },
+    "0004c_setting_answer": {
+      "parents": [
+        "0004b_queue_depth_for_worker"
+      ],
+      "definers": {}
+    },
+    "0004d_change_risk": {
+      "parents": [
+        "0004c_setting_answer"
+      ],
+      "definers": {}
+    }
+  }
+}

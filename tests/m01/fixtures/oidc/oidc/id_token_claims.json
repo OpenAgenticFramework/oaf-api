@@ -1,0 +1,11 @@
+{
+  "iss": "https://idp.example.org/realms/acme",
+  "aud": "fixture-acme-client",
+  "sub": "f1x7ure0-0000-4000-8000-000000000001",
+  "typ": "ID",
+  "azp": "fixture-acme-client",
+  "email_verified": true,
+  "name": "Ana Example",
+  "preferred_username": "ana",
+  "email": "ana@example.com"
+}

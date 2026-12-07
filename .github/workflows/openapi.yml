@@ -1,0 +1,49 @@
+name: OpenAPI
+
+# ADR 0011 points 1 and 5: the checked-in document matches the code, names no tenant outside the
+# allowlist, and breaks no released API version. Fails closed when a released document cannot be read.
+
+on:
+  pull_request:
+    branches: [ main ]
+    # Drafts: a required job fails at once and the rest skip; `ready_for_review` starts the run
+    # that counts, and `converted_to_draft` stops an earlier green result standing for the head.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openapi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openapi:
+    name: openapi
+    runs-on: ubuntu-latest
+    steps:
+      # A required check: a skip would count as passing, so on a draft it fails here, before any
+      # work. Marking the pull request ready starts the run that counts.
+      - name: a draft runs this check when it is marked ready
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+        run: |
+          echo "::error title=draft::This pull request is a draft. openapi runs when it is marked ready for review."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: scripts/install_oasdiff.sh "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: drift check, tenant naming, schema names
+        run: uv run python scripts/export_openapi.py --check
+      - name: breaking changes against every released version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run python scripts/openapi_gate.py

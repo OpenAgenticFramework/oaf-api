@@ -1,0 +1,270 @@
+# The ADR 0009 cross-site session gate (oaf-api#132).
+#
+# **Why this job exists at all, and why not on the runner host.** The ticket said to run this suite on
+# the runner host. It cannot run there, and that was never checked when the ticket was written: serving
+# the published `oaf-ui` image needs a credential carrying `read:packages`, and no token in this
+# fleet has one. Measured 2026-11-13 -- the build host's stored ghcr credential answers 403 for `oaf-ui`
+# and `oaf-api` alike, the runner host has no `ghcr.io` entry at all, and `gh auth status` reports
+# scopes `admin:public_key, gist, read:org, repo`.
+#
+# oaf-api#247 hit the same wall for the install suite and answered it this way: a workflow, where
+# `GITHUB_TOKEN` is scoped to the run. A credential on a machine is a standing grant that outlives
+# the ticket; this one dies with the job. `install.yml` is the precedent, and this is a separate
+# file rather than another job inside it because the two suites share no setup -- and because
+# `install.yml` has several open pull requests against it.
+#
+# **The pin is resolved here, not hoped for.** The ticket requires the UI image by sha. A tag is
+# resolved at pull time, so a job that pulled `:main` would report a digest it did not necessarily
+# test. The digest is read from the registry first, the pull is BY that digest, and the pulled
+# image's own `RepoDigests` is compared against it -- the same shape as install.yml's "the image
+# this job tests is the one it built", which exists because a tag existing is not provenance.
+# **`workflow_dispatch` only, deliberately, and this is the note that says why** -- the same
+# warning `install.yml` carries, because a dispatch-only job with no explanation reads as an
+# oversight and the next person adds `pull_request:` back.
+#
+# Two things measured on run 43423994042 and run 43424177693 (2026-11-13) have to be true before
+# this can gate a pull request, and neither is today:
+#
+#   1. **The `oaf-ui` package does not admit this repository.** The ghcr login SUCCEEDS and then
+#      `ghcr.io/v2/openagenticframework/oaf-ui/manifests/main` answers **403**. `GITHUB_TOKEN` is
+#      scoped to `oaf-api`, and a package grants Actions access per repository. Proved by pointing
+#      `ui_ref` at this repository's own image in the second run: `oaf-api:main` resolved to
+#      `sha256:95d67e95...` and was pulled and digest-verified, on the same token, in the same job.
+#      So the workflow route is sound and the gap is one package setting on `oaf-ui`
+#      (Package -> Manage Actions access -> add `oaf-api`, read). Tracked on oaf-api#132.
+#   2. **The deployment fixture is not implemented** (see tests/e2e/conftest.py), so the suite
+#      refuses rather than running.
+#
+# Until both land this would be red on every pull request in the repository, for reasons that have
+# nothing to do with the change under review. **Restore the `pull_request:` trigger when they do**,
+# with paths `tests/e2e/**`, `pyproject.toml` and this file.
+name: Session gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      ui_ref:
+        description: "oaf-ui image reference to resolve to a digest (tag or sha256)"
+        required: false
+        default: "ghcr.io/openagenticframework/oaf-ui:main"
+      api_ref:
+        description: "oaf-api image reference to resolve to a digest (tag or sha256)"
+        required: false
+        default: "ghcr.io/openagenticframework/oaf-api:main"
+
+permissions:
+  contents: read
+
+env:
+  UI_REF: ${{ inputs.ui_ref || 'ghcr.io/openagenticframework/oaf-ui:main' }}
+  API_REF: ${{ inputs.api_ref || 'ghcr.io/openagenticframework/oaf-api:main' }}
+
+jobs:
+  # Whether the heavy jobs can say anything about this change (OpenAgenticFramework#698, #700).
+  # The gated job below reads the answer and skips on a PULL REQUEST that is either documentation
+  # only (#698) or confined to workflow files this pull request cannot reach (#700, read from the
+  # base revision); on a push to main and on a dispatch it runs whatever the answer says. The light
+  # jobs do not read it and always run. The output is still called `docs_only`, which is narrower
+  # than what it decides: it means *the heavy jobs may skip*, and it keeps that name because it is
+  # the wire protocol five gated jobs in four workflows read.
+  #
+  # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. Every way
+  # of not knowing -- no range, a failed diff, an empty diff, an error -- answers `false`, and a
+  # failure of this job does not skip anything either: each gated job's `if:` starts with
+  # `!cancelled()`, so a failed `changes` still lets it run, and an empty output is not `'true'`.
+  # Nothing in this workflow is a required status check today, so a skip here cannot be counted as
+  # a pass by branch protection. The `!cancelled()` rule is carried anyway: this workflow is to get
+  # `pull_request:` back (see the note above `on:`) and the rule has to be right before that lands.
+  changes:
+    name: Documentation-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the merge base of the range must be reachable
+
+      # Pull request: the PR base against its head. Push: the push range. Dispatch: no range, so
+      # the answer is `false`. Values pass through env, never into the script text.
+      #
+      # The classifier is taken from the BASE revision, never from the checkout: the checkout is
+      # the pull request's own tree, and a pull request that could edit the classifier could skip
+      # its own heavy jobs. On a push the base is the before-sha. A base without the script (no
+      # range, an all-zero before-sha, or a base older than #698) answers `false`, so they run.
+      - name: Decide
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+  session-gate:
+    name: Session gate
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    permissions:
+      contents: read
+      # The whole reason this suite is here rather than on a developer host. Read only: this job
+      # consumes published images and publishes nothing.
+      #
+      # `contents: read` beside it is not a widening: `actions/checkout` cannot run without it, and
+      # a job that cannot check the repository out cannot run the suite that lives in it. A review
+      # round read "only `packages: read`" literally and flagged the pair; the two together are
+      # the least privilege this job can hold, and dropping `contents` would simply break it.
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      # `uv sync` resolves the private `oaf-kernel` over SSH. Without this the install step fails
+      # with `git@github.com: Permission denied (publickey)` -- measured on run 43424177693, which
+      # had already resolved and digest-verified its image by then. install.yml and image.yml both
+      # carry this step for the same reason.
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        id: ghcr_login
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Copied from install.yml (#236) and for its reason: a login that did not run leaves the
+      # shared ~/.docker/config.json holding whatever credential was already there, and the pull
+      # below would then either fail confusingly or succeed with somebody else's rights.
+      # `always()` so a skipped or cancelled login fires it too, not only a failed one.
+      - name: the ghcr login ran
+        if: always() && steps.ghcr_login.outcome != 'success'
+        run: |
+          echo "::error title=ghcr login did not run::The ghcr login step was '${{ steps.ghcr_login.outcome }}', so this job would present whatever credential the shared ~/.docker/config.json already held. This is a workflow fault, not a test fault."
+          exit 1
+
+      # Both images are resolved the same way, and the api one is resolved at all because it was
+      # `${{ github.sha }}` first -- a commit sha passed where an image reference goes. Nothing
+      # would have pulled it; the fixture would have been handed a string that names no image.
+      # Found in review.
+      - name: resolve the image digests
+        id: ui
+        run: |
+          set -euo pipefail
+          # Strip a tag without eating a registry port. `${ref%%:*}` took everything before the
+          # FIRST colon, so `registry.example:5000/team/api:tag` became `registry.example` and the
+          # job would have pinned a digest onto the wrong repository. Our refs carry no port, so
+          # it was not reachable today -- but both refs are workflow_dispatch inputs, so it was
+          # one hand-run away. A colon is only a tag separator when it is in the LAST path
+          # segment. Found in review round 2.
+          repo_of() {
+            case "$1" in
+              *@sha256:*) printf '%s' "${1%@sha256:*}"; return ;;
+            esac
+            case "${1##*/}" in
+              *:*) printf '%s' "${1%:*}" ;;
+              *)   printf '%s' "$1" ;;
+            esac
+          }
+          digest=$(docker buildx imagetools inspect "$UI_REF" --format '{{.Manifest.Digest}}')
+          if [ -z "$digest" ]; then
+            echo "::error title=no digest::'$UI_REF' resolved to no manifest digest, so there is nothing to pin and the suite would run against a moving tag."
+            exit 1
+          fi
+          repo=$(repo_of "$UI_REF")
+          echo "image=${repo}@${digest}" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "Resolved $UI_REF -> ${repo}@${digest}"
+
+          api_digest=$(docker buildx imagetools inspect "$API_REF" --format '{{.Manifest.Digest}}')
+          if [ -z "$api_digest" ]; then
+            echo "::error title=no api digest::'$API_REF' resolved to no manifest digest."
+            exit 1
+          fi
+          api_repo=$(repo_of "$API_REF")
+          echo "api_image=${api_repo}@${api_digest}" >> "$GITHUB_OUTPUT"
+          echo "api_digest=${api_digest}" >> "$GITHUB_OUTPUT"
+          echo "Resolved $API_REF -> ${api_repo}@${api_digest}"
+
+      - name: pull by digest, and check that is what arrived
+        run: |
+          set -euo pipefail
+          image='${{ steps.ui.outputs.image }}'
+          docker pull -q "$image"
+          docker pull -q '${{ steps.ui.outputs.api_image }}'
+          # The pulled image states its own digests. Comparing them against the one we asked for is
+          # what makes "pinned by sha" a measurement rather than a promise about the command line.
+          got=$(docker image inspect "$image" --format '{{join .RepoDigests ","}}')
+          case "$got" in
+            *'${{ steps.ui.outputs.digest }}'*) ;;
+            *)
+              echo "::error title=the image is not the pinned digest::asked for ${{ steps.ui.outputs.digest }}, the pulled image reports RepoDigests=$got."
+              exit 1
+              ;;
+          esac
+          echo "oaf-ui pinned at ${{ steps.ui.outputs.digest }}"
+
+      - name: install the suite and its browsers
+        run: |
+          set -euo pipefail
+          uv sync --group e2e
+          # `--with-deps`: the runner has none of WebKit's shared libraries, and WebKit is the
+          # engine this gate exists for. Installing only the browser binaries would leave it
+          # failing to launch, which reads as an engine result rather than a missing package.
+          uv run playwright install --with-deps chromium firefox webkit
+
+      - name: the session gate
+        env:
+          OAF_E2E_UI_IMAGE: ${{ steps.ui.outputs.image }}
+          OAF_E2E_API_IMAGE: ${{ steps.ui.outputs.api_image }}
+          OAF_E2E_PROJECT_PREFIX: oaf-smoke-${{ github.run_id }}-
+        run: |
+          # **`set -u` and `pipefail`, deliberately NOT `-e`.** With errexit on, the command
+          # substitution below is itself a failing command, so the step died at the assignment and
+          # never reached the printf: a red gate printed its environment and not one line of the
+          # suite's output, which is the one thing this step exists to show. Measured on run
+          # 43424437634 -- the counts this job reports were being swallowed by the shell flag
+          # meant to make it strict. `rc` carries the status instead, and the step still exits on
+          # it at the end.
+          set -uo pipefail
+          out=$(uv run pytest tests/e2e/test_cross_site_session.py --e2e -v 2>&1) || rc=$?
+          rc=${rc:-0}
+          printf '%s\n' "$out"
+          echo "EXIT=$rc"
+          # The count is the claim. `-rfs` reaches this run from `addopts` in pyproject.toml, not
+          # from this command line, so skip reasons are printed here without being asked for.
+          #
+          # **Three words, not one.** The conftest refuses `skip`, `skipif` and `xfail` MARKERS at
+          # collection, but a RUNTIME `pytest.xfail()` carries no marker: it is invisible to that
+          # check, reports `xfailed`, and exits 0. `xpassed` is the same hole from the other side.
+          # Grepping only for `skipped` left both open -- which matters because this gate's whole
+          # value is that no engine silently stops being measured. Found in review.
+          if printf '%s' "$out" | grep -qE '[0-9]+ (skipped|xfailed|xpassed)'; then
+            echo "::error title=a case did not execute::This gate reports 0 skipped, 0 xfailed and 0 xpassed by design: each leaves a case selected, its body unexecuted or its failure swallowed, and the run exiting 0. See tests/e2e/conftest.py."
+            exit 1
+          fi
+          exit $rc
+
+      - name: the result, for the ADR
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: session-gate-results
+          path: /tmp/pytest-of-runner/**/e2e-session-gate-results.json
+          if-no-files-found: warn

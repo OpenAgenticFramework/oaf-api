@@ -1,0 +1,12 @@
+Subject: An action is waiting for your answer
+
+Hello,
+
+{summary}
+
+Open the link below to approve or reject it. The link is yours alone: it answers as you, works once,
+and stops working when anyone answers the action or when it expires.
+
+{link}
+
+If you were not expecting this, you can ignore it; nothing happens until someone answers.

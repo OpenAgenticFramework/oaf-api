@@ -1,0 +1,148 @@
+{
+ "connection_kinds": [
+  "github_token"
+ ],
+ "default_enabled": true,
+ "description": "Public repositories, organisations, users, releases, issues and pull requests on GitHub, with their stars, languages and contributors.",
+ "document_digest": "sha256:89f5179331dc2d3013bcf2eae8273c980be77272a0eb9eed12b1aeb257b2bbe9",
+ "keywords": [
+  "github",
+  "repository",
+  "repo",
+  "organization",
+  "organisation",
+  "org",
+  "star",
+  "stargazer",
+  "release",
+  "issue",
+  "pull",
+  "user",
+  "contributor",
+  "language",
+  "tag",
+  "git"
+ ],
+ "operations": [
+  {
+   "effect": "read",
+   "key": "orgs/get",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/orgs/{org}",
+   "summary": "Get an organization"
+  },
+  {
+   "effect": "read",
+   "key": "repos/list-for-org",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/orgs/{org}/repos",
+   "summary": "List organization repositories"
+  },
+  {
+   "effect": "read",
+   "key": "repos/list-for-user",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/users/{username}/repos",
+   "summary": "List repositories for a user"
+  },
+  {
+   "effect": "read",
+   "key": "repos/get",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}",
+   "summary": "Get a repository"
+  },
+  {
+   "effect": "read",
+   "key": "repos/list-languages",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/languages",
+   "summary": "List repository languages"
+  },
+  {
+   "effect": "read",
+   "key": "repos/list-contributors",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/contributors",
+   "summary": "List repository contributors"
+  },
+  {
+   "effect": "read",
+   "key": "repos/list-tags",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/tags",
+   "summary": "List repository tags"
+  },
+  {
+   "effect": "read",
+   "key": "repos/list-releases",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/releases",
+   "summary": "List releases"
+  },
+  {
+   "effect": "read",
+   "key": "repos/get-latest-release",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/releases/latest",
+   "summary": "Get the latest release"
+  },
+  {
+   "effect": "read",
+   "key": "search/repos",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/search/repositories",
+   "summary": "Search repositories"
+  },
+  {
+   "effect": "read",
+   "key": "issues/list-for-repo",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/issues",
+   "summary": "List repository issues"
+  },
+  {
+   "effect": "read",
+   "key": "pulls/list",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/pulls",
+   "summary": "List pull requests"
+  },
+  {
+   "effect": "read",
+   "key": "users/get-by-username",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/users/{username}",
+   "summary": "Get a user"
+  },
+  {
+   "effect": "read",
+   "key": "activity/list-stargazers-for-repo",
+   "method": "GET",
+   "needs_connection": false,
+   "path": "/repos/{owner}/{repo}/stargazers",
+   "summary": "List stargazers"
+  }
+ ],
+ "server_host": "api.github.com",
+ "slug": "github",
+ "title": "GitHub",
+ "upstream": {
+  "commit": "869757e24bdc58c7170ae45b2f8910823d8e371f",
+  "source": "https://github.com/github/rest-api-description",
+  "version": "1.1.4"
+ }
+}

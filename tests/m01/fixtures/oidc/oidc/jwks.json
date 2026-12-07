@@ -1,0 +1,6 @@
+{
+  "keys": [
+    {"kid": "fixture-oidc-enc", "kty": "RSA", "alg": "RSA-OAEP", "use": "enc"},
+    {"kid": "fixture-oidc-sig", "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig"}
+  ]
+}

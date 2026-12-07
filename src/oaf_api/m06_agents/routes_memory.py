@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""M6's memory routes (contract M06 section 3, *Memory (6.6)*; oaf-api#50): threads, their
+messages and an agent's notes. The paths, methods and operationIds are that table's.
+
+``createThread`` opens a new UI chat; an API caller's thread is opened by ``startRun`` with a
+``thread_key`` (M09). ``appendThreadMessages`` and ``saveAgentNote`` are a run's, called from its
+box with its own credential: they reach only that run's own thread and its own agent. Who may read
+what is ``PostgresMemory``'s, from the credential alone.
+"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Response
+from oaf_kernel.context import TenantContext, current_context
+from oaf_kernel.contracts.m06_agents import Note, Thread
+from oaf_kernel.pagination import PageParams, page_params
+from pydantic import Field
+
+from oaf_api.m06_agents.memory import PostgresMemory
+from oaf_api.m06_agents.types import (
+    AppendThreadMessagesRequest,
+    NotePage,
+    SaveAgentNoteRequest,
+    ThreadMessagePage,
+    ThreadPage,
+)
+
+__all__ = ["memory_router"]
+
+Ctx = Annotated[TenantContext, Depends(current_context)]
+Params = Annotated[PageParams, Depends(page_params)]
+AgentIdPath = Annotated[str, Field(max_length=80)]
+ThreadIdPath = Annotated[str, Field(max_length=80)]
+NoteIdPath = Annotated[str, Field(max_length=80)]
+
+
+def memory_router(memory: PostgresMemory) -> APIRouter:
+    """The seven memory operations, mounted under ``/v1``."""
+    router = APIRouter(tags=["agents"])
+
+    @router.post(
+        "/agents/{agent_id}/threads",
+        operation_id="createThread",
+        response_model=Thread,
+        status_code=201,
+    )
+    async def create_thread(ctx: Ctx, agent_id: AgentIdPath) -> Thread:
+        """A new UI chat of the caller's with this agent; ``agent.memory_off`` when its current
+        published version keeps no conversation."""
+        return await memory.create_thread(ctx, agent_id)
+
+    @router.get(
+        "/agents/{agent_id}/threads",
+        operation_id="listThreads",
+        response_model=ThreadPage,
+    )
+    async def list_threads(ctx: Ctx, agent_id: AgentIdPath, params: Params) -> ThreadPage:
+        """One agent's threads, newest first: the caller's own UI threads and the threads its API
+        key created, or all of them for a workspace admin."""
+        return await memory.list_threads(ctx, agent_id, params)
+
+    @router.get(
+        "/threads/{thread_id}/messages",
+        operation_id="listThreadMessages",
+        response_model=ThreadMessagePage,
+    )
+    async def list_thread_messages(
+        ctx: Ctx, thread_id: ThreadIdPath, params: Params
+    ) -> ThreadMessagePage:
+        """One thread's messages, oldest first by ``seq``, tool work included: for its owner,
+        read-only for a workspace admin, and for the run whose own thread it is. Anyone else gets
+        ``thread.not_found``."""
+        return await memory.list_thread_messages(ctx, thread_id, params)
+
+    @router.post(
+        "/threads/{thread_id}/messages",
+        operation_id="appendThreadMessages",
+        status_code=204,
+    )
+    async def append_thread_messages(
+        ctx: Ctx, thread_id: ThreadIdPath, body: AppendThreadMessagesRequest
+    ) -> Response:
+        """A run's turns, tool calls and results included, appended to its own thread."""
+        await memory.append_thread_messages(ctx, thread_id, body.messages)
+        return Response(status_code=204)
+
+    @router.get(
+        "/agents/{agent_id}/notes",
+        operation_id="listAgentNotes",
+        response_model=NotePage,
+    )
+    async def list_agent_notes(
+        ctx: Ctx,
+        agent_id: AgentIdPath,
+        params: Params,
+        thread_id: Annotated[str | None, Query(max_length=80)] = None,
+    ) -> NotePage:
+        """An agent's notes, newest first, for whoever can see the agent; ``thread_id`` narrows
+        them to one thread's."""
+        return await memory.list_agent_notes(ctx, agent_id, thread_id, params)
+
+    @router.post(
+        "/agents/{agent_id}/notes",
+        operation_id="saveAgentNote",
+        response_model=Note,
+        status_code=201,
+    )
+    async def save_agent_note(ctx: Ctx, agent_id: AgentIdPath, body: SaveAgentNoteRequest) -> Note:
+        """A fact the run chose to keep; ``agent.notes_off`` when its agent keeps no notes."""
+        return await memory.save_agent_note(ctx, agent_id, body.thread_id, body.text)
+
+    @router.delete(
+        "/agents/{agent_id}/notes/{note_id}",
+        operation_id="deleteAgentNote",
+        status_code=204,
+    )
+    async def delete_agent_note(ctx: Ctx, agent_id: AgentIdPath, note_id: NoteIdPath) -> Response:
+        await memory.delete_agent_note(ctx, agent_id, note_id)
+        return Response(status_code=204)
+
+    return router

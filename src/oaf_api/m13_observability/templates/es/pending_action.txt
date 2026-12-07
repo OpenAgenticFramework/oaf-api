@@ -1,0 +1,12 @@
+Subject: Una acción espera tu respuesta
+
+Hola:
+
+{summary}
+
+Abre este enlace para aprobarla o rechazarla. El enlace es solo tuyo: responde en tu nombre, sirve
+una vez y deja de funcionar cuando alguien responde la acción o cuando expira.
+
+{link}
+
+Si no lo esperabas, puedes ignorarlo; no pasa nada hasta que alguien responda.

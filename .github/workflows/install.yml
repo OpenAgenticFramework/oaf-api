@@ -1,0 +1,525 @@
+name: Install
+
+# The one place the `-m install` tests run. They bring up a whole disposable install with
+# `docker compose` (contract M17 section 7 *Commands*), which needs three things no development
+# host has together: the private `oaf-kernel` fetch to build this branch's image, a ghcr credential
+# for the images the install pins, and the generated `compose.yaml`. The runner has the first two
+# and `image.yml` proves it -- run 41976300882, a pull-request run, ssh-agent and ghcr login both
+# success. `docs/operations/install-evidence.md` says what a green run here does and does not
+# claim.
+# **`workflow_dispatch` only, deliberately, and this is the note that says why** -- a
+# dispatch-only job with no explanation reads as an oversight, and the next person will add
+# `pull_request:` back without knowing what it costs.
+#
+# **What this job needed, and what it has now.** It needs the generated `compose.yaml`, which lives
+# in the private glue repository, and a `first-boot` service in it -- five of the six tests name
+# that service. Both arrived on 2026-11-12: `secrets.OAF_GLUE_DEPLOY_KEY` is set (a read-only
+# deploy key on the glue repository), and OpenAgenticFramework#212 added the service -- read out of
+# the generated file at `ref=main`, `first-boot:` at line 170 with seven services depending on it.
+#
+# Run 43135218076 is the first run anywhere in which all six executed: `6 failed in 205.73s`, every
+# one of them on `Bind for 0.0.0.0:8000 failed: port is already allocated`, before a single
+# assertion. That was this job publishing a disposable install on **fixed** host ports on a shared
+# runner. The step *two free host ports for the disposable install* below is the fix, and the reason
+# a unique project name could not have helped is with it.
+#
+# On `pull_request` this job would therefore be **red on every pull request in this repository**,
+# across every lane, for as long as that takes. oaf-api#245 is open about exactly that harm in this
+# repository: *a permanently red signal is one nobody reads, so the next real failure arrives in a
+# set everyone has learned to ignore.* And the red would buy no enforcement, because a job that
+# cannot pass must not be a required check -- so the trade was noise with no teeth against quiet
+# with a tracked gap.
+#
+# **The gap is tracked, which is the only reason quiet is acceptable here.** oaf-api#133 is held
+# **open** explicitly until these six run green, and oaf-api#247 records the gate. The absence is
+# carried by an open issue rather than by silence.
+#
+# **Put `pull_request: branches: [ main ]` back once these six are green.** That is now the only
+# remaining condition: this note used to wait on two things -- a configured compose route and
+# OpenAgenticFramework#212 -- and **both are done**. Only then can it be made a required check,
+# which is branch protection and goes with oaf-api#249.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: install-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Whether the heavy jobs can say anything about this change (OpenAgenticFramework#698, #700).
+  # The gated job below reads the answer and skips on a PULL REQUEST that is either documentation
+  # only (#698) or confined to workflow files this pull request cannot reach (#700, read from the
+  # base revision); on a push to main and on a dispatch it runs whatever the answer says. The light
+  # jobs do not read it and always run. The output is still called `docs_only`, which is narrower
+  # than what it decides: it means *the heavy jobs may skip*, and it keeps that name because it is
+  # the wire protocol five gated jobs in four workflows read.
+  #
+  # The rules are in scripts/ci_docs_only.py, unit-tested in tests/test_ci_docs_only.py. Every way
+  # of not knowing -- no range, a failed diff, an empty diff, an error -- answers `false`, and a
+  # failure of this job does not skip anything either: each gated job's `if:` starts with
+  # `!cancelled()`, so a failed `changes` still lets it run, and an empty output is not `'true'`.
+  # Nothing in this workflow is a required status check today, so a skip here cannot be counted as
+  # a pass by branch protection. The `!cancelled()` rule is carried anyway: this workflow is to get
+  # `pull_request:` back (see the note above `on:`) and the rule has to be right before that lands.
+  changes:
+    name: Documentation-only change
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.decide.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0   # the merge base of the range must be reachable
+
+      # Pull request: the PR base against its head. Push: the push range. Dispatch: no range, so
+      # the answer is `false`. Values pass through env, never into the script text.
+      #
+      # The classifier is taken from the BASE revision, never from the checkout: the checkout is
+      # the pull request's own tree, and a pull request that could edit the classifier could skip
+      # its own heavy jobs. On a push the base is the before-sha. A base without the script (no
+      # range, an all-zero before-sha, or a base older than #698) answers `false`, so they run.
+      - name: Decide
+        id: decide
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || '' }}
+        run: |
+          cls="$RUNNER_TEMP/ci_docs_only.py"
+          rm -f "$cls"
+          if [ -z "$BASE" ] || ! git show "$BASE:scripts/ci_docs_only.py" > "$cls" 2>/dev/null; then
+            echo "heavy  <no classifier at the base revision '$BASE': cannot tell, so run>"
+            echo "docs_only=false"
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 -I "$cls" "$BASE" "$HEAD"
+
+  install:
+    name: install
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    permissions:
+      contents: read
+      packages: read
+    env:
+      # Per RUN AND ATTEMPT, not per commit: a rerun of the same sha would otherwise share the tag
+      # with the run it is replacing, and this job's own teardown removes the tag it built -- so a
+      # cancelled run's cleanup could delete the image a live run is testing.
+      IMAGE: oaf-api:install-${{ github.run_id }}-${{ github.run_attempt }}
+      # The compose project prefix for this run's disposable installs, which is also what the
+      # teardown below is allowed to delete. Unique per run because **this runner is shared**: a
+      # prefix of plain `oaf-smoke-` matches another session's live install.
+      SMOKE_PREFIX: oaf-smoke-${{ github.run_id }}-${{ github.run_attempt }}-
+      # Where the generated compose file is expected to land.
+      COMPOSE: ${{ github.workspace }}/.install/compose.yaml
+      # The previous release's compose file, for `test_upgrade_check_on_the_previous_release`:
+      # the same rule as the glue release gate (ruled on glue#36) -- the newest commit on the glue
+      # repository's main whose release.yaml pins an EARLIER oaf-api version than its head does --
+      # read whole from that commit, so the install it brings up runs that release's own published
+      # images. Its oaf-api version goes to the test as well (OAF_SMOKE_PREV_API_VERSION).
+      PREV_COMPOSE: ${{ github.workspace }}/.install/compose-previous.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/github-host-keys
+
+      # ---------------------------------------------------------------- the install's own inputs
+
+      # **The open question of oaf-api#247, and it is left explicit rather than guessed.** The
+      # generated `compose.yaml` lives in the PRIVATE glue repository, and the tests take it by
+      # path (`OAF_SMOKE_COMPOSE`) on purpose: a copy committed here would be a 190-line generated
+      # file that drifts from the install silently, and the whole point of these tests is the
+      # install as it ships.
+      #
+      # Measured 2026-11-05: `OpenAgenticFramework/OpenAgenticFramework` is private; this
+      # repository's secrets are exactly `OAF_KERNEL_DEPLOY_KEY`; there are no organisation
+      # secrets. `GITHUB_TOKEN` is scoped to this repository and a deploy key is scoped to one
+      # repository by design, so **no credential available here can fetch that file today.**
+      #
+      # Two routes are wired, so whichever is chosen needs no further code here:
+      #
+      # * `vars.OAF_INSTALL_COMPOSE_URL` -- a URL this job can fetch: a release asset, or a job
+      #   artefact the glue repository publishes. **Preferred**, because it needs no credential at
+      #   all, and a credential is the thing we keep refusing for good reasons.
+      # * `secrets.OAF_GLUE_DEPLOY_KEY` -- a read-only deploy key on the glue repository.
+      #   Available, and a credential decision, so the maintainer's. Escalates **only if** the artefact
+      #   route proves infeasible.
+      #
+      # A third option was considered and **rejected on merit**: running this job in the glue
+      # repository, which already holds the compose file. It would have to pull a *published* api
+      # image, and the whole reason the six tests exist is to exercise `first-boot` **as built
+      # from this branch**. A job that can only ever test a published image cannot be the gate on
+      # a branch.
+      #
+      # **That choice was deferred to OpenAgenticFramework#212, and it is now settled: the deploy
+      # key.** #212 has landed, so the premise of the deferral is gone -- the glue repository's
+      # committed `compose.yaml` now carries `first-boot:` at line 170 with seven dependants, where
+      # on 2026-11-05 it contained **zero** occurrences of it.
+      #
+      # Measured when the choice was made, 2026-11-12: the glue repository has **no releases at
+      # all** and its `ci.yml` has **no `upload-artifact` step**, so the artefact route needed
+      # publishing machinery that has never existed there -- while the deploy-key path was already
+      # written here and the same pattern is already in use twice in this organisation (the glue
+      # repository's own `ci.yml` checks out `oaf-kernel` with one, and this repository holds
+      # `OAF_KERNEL_DEPLOY_KEY`). The artefact route was marked *preferred* for needing no
+      # credential, which was sound when written but assumed publishing would prove natural. Its
+      # tempting cheap version -- parking the file at an address nobody is expected to guess -- is
+      # refused outright by our own rule that an unguessable URL is not access control, so doing it
+      # honestly would have meant deciding that file is public: a larger decision, not a smaller
+      # one.
+      #
+      # When neither is configured the job FAILS, by name, below. It does not skip: a job that
+      # skips when its inputs are missing is indistinguishable from one that passed, which is the
+      # fault this whole ticket exists to remove.
+      - name: the generated compose file
+        id: compose
+        env:
+          GLUE_KEY: ${{ secrets.OAF_GLUE_DEPLOY_KEY }}
+          COMPOSE_URL: ${{ vars.OAF_INSTALL_COMPOSE_URL }}
+          PREV_COMPOSE_URL: ${{ vars.OAF_INSTALL_PREV_COMPOSE_URL }}
+          PREV_API_VERSION_VAR: ${{ vars.OAF_INSTALL_PREV_API_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$COMPOSE")"
+          if [ -n "${GLUE_KEY:-}" ]; then
+            echo "route: the glue deploy key"
+            tmp=$(mktemp -d)
+            # The trap is set BEFORE the key is written and covers every exit, including a failed
+            # clone under `set -e` and a cancellation: otherwise a private key stays on a shared
+            # runner's disk, readable by every later job running as the same user.
+            trap 'rm -rf "$tmp"' EXIT INT TERM
+            printf '%s\n' "$GLUE_KEY" > "$tmp/key"
+            chmod 600 "$tmp/key"
+            # `--sparse` checks out the root level only, which is where `compose.yaml` is. No
+            # `sparse-checkout set`: in the default cone mode its arguments are DIRECTORIES, so
+            # naming a regular file leaves the pattern matching nothing -- the route would stay
+            # red with a working credential, which is the worst way for this to fail.
+            export GIT_SSH_COMMAND="ssh -i $tmp/key -o IdentitiesOnly=yes -o 'UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/github_known_hosts\"' -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
+            # Whole history, no blobs: the previous release is found by walking release.yaml's
+            # commits, and each `git show` fetches only the blob it reads, over the same key.
+            git clone --filter=blob:none --sparse \
+              git@github.com:OpenAgenticFramework/OpenAgenticFramework.git "$tmp/glue"
+            cp "$tmp/glue/compose.yaml" "$COMPOSE"
+            api_version() {
+              git -C "$tmp/glue" show "$1:release.yaml" 2>/dev/null \
+                | awk '/^  api:/ {f=1; next} f && /^    version:/ {print $2; exit} /^  [a-z]/ {f=0}'
+            }
+            head_version=$(api_version HEAD)
+            test -n "$head_version"
+            prev=""
+            for c in $(git -C "$tmp/glue" log --format=%H HEAD -- release.yaml); do
+              v=$(api_version "$c")
+              # Earlier, not merely different: sort -V puts the smaller first.
+              if [ -n "$v" ] && [ "$v" != "$head_version" ] \
+                 && [ "$(printf '%s\n%s\n' "$v" "$head_version" | sort -V | head -1)" = "$v" ]; then
+                prev=$c; prev_version=$v; break
+              fi
+            done
+            if [ -z "$prev" ]; then
+              echo "::error title=no previous release::no commit of the glue repository's release.yaml pins an oaf-api version earlier than $head_version, so the previous-release install test has nothing to install."
+              exit 1
+            fi
+            git -C "$tmp/glue" show "$prev:compose.yaml" > "$PREV_COMPOSE"
+            echo "previous release: glue $prev, oaf-api $prev_version (head pins $head_version)"
+          elif [ -n "${COMPOSE_URL:-}" ]; then
+            echo "route: the published compose file"
+            curl -fsSL --retry 3 "$COMPOSE_URL" -o "$COMPOSE"
+            # This route cannot walk the glue history, so the previous release's file and its
+            # oaf-api version are published beside the current one. Missing either fails here,
+            # by name: the previous-release install test is never skipped.
+            if [ -z "${PREV_COMPOSE_URL:-}" ] || [ -z "${PREV_API_VERSION_VAR:-}" ]; then
+              echo "::error title=no previous release's compose file::the published-file route needs vars.OAF_INSTALL_PREV_COMPOSE_URL (the compose.yaml of the newest glue commit pinning an earlier oaf-api) and vars.OAF_INSTALL_PREV_API_VERSION (that oaf-api version)."
+              exit 1
+            fi
+            curl -fsSL --retry 3 "$PREV_COMPOSE_URL" -o "$PREV_COMPOSE"
+            prev_version=$PREV_API_VERSION_VAR
+          else
+            echo "have=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A file that is there and is not a compose document would otherwise fail later, inside
+          # `docker compose`, where it reads as the install being broken.
+          test -s "$COMPOSE"
+          grep -q '^services:' "$COMPOSE"
+          test -s "$PREV_COMPOSE"
+          grep -q '^services:' "$PREV_COMPOSE"
+          echo "prev_api_version=$prev_version" >> "$GITHUB_OUTPUT"
+          echo "have=yes" >> "$GITHUB_OUTPUT"
+          echo "compose file: $(wc -c < "$COMPOSE") bytes, $(grep -c '^  [a-z]' "$COMPOSE") services"
+
+      # `always()` is load-bearing, as in `image.yml`: an `if:` with no status function carries an
+      # implicit `success()`, so without it this guard is SKIPPED exactly when the step above fails
+      # -- it could not fire in one of the two cases it exists for.
+      - name: the install has a compose file
+        if: always() && steps.compose.outputs.have != 'yes'
+        run: |
+          echo "::error title=no compose file, so there is no install evidence::This job has no way to fetch the generated compose.yaml from the private glue repository. Configure ONE of: secrets.OAF_GLUE_DEPLOY_KEY (a read-only deploy key on OpenAgenticFramework/OpenAgenticFramework) or vars.OAF_INSTALL_COMPOSE_URL (a fetchable published copy). Until then the -m install tests have never run anywhere and oaf-api#133 stays open. This job fails rather than skipping, because a skip reads as a pass."
+          exit 1
+
+      # ------------------------------------------------------------------ this branch's own image
+
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Unconditional, and for the reason `image.yml` documents at length (#236): these runners
+      # share one `~/.docker/config.json`, so a build that does not log in presents whatever
+      # credential an earlier job left there -- and ghcr answers a dead token with `denied`, which
+      # surfaces at a `COPY --from=` line and reads as a broken Dockerfile.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        id: ghcr_login
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # **`always()` is necessary and not sufficient**, which run 41981109020 showed by failing
+      # this guard for the wrong reason. `always()` is load-bearing -- an `if:` with no status
+      # function carries an implicit `success()`, so without it the guard is skipped exactly when
+      # the login fails (#236). But `always()` alone also makes it fire when the login was
+      # **skipped because an earlier step failed**: that run had no compose file, step 4 failed,
+      # the login never ran, and this printed "ghcr login did not run" on top of it -- a confident
+      # error about a credential, on a job whose real fault was a missing input, with the true
+      # message two errors further up.
+      #
+      # So the condition is `always()` **plus this guard's own precondition**: we only reach the
+      # login when there is a compose file to test against. The four cases:
+      #
+      #   compose missing  -> skipped, and step 4 says the one true thing
+      #   login success    -> no fire
+      #   login failure    -> FIRES, which is the case it exists for (#236)
+      #   login skipped by a condition somebody adds -> FIRES, also #236's case
+      - name: the ghcr login ran
+        if: always() && steps.compose.outputs.have == 'yes' && steps.ghcr_login.outcome != 'success'
+        run: |
+          echo "::error title=ghcr login did not run::The ghcr login step was '${{ steps.ghcr_login.outcome }}', so this build would present whatever credential the shared ~/.docker/config.json already held (#236)."
+          exit 1
+      # Built from the branch and LOADED, never pushed: the command under test is new code, so no
+      # published image contains it, and publishing is `image.yml`'s job and a tag's privilege
+      # (ADR 0021 point 9).
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+          build-args: BUILD_COMMIT=${{ github.sha }}
+          ssh: default
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # The fixture substitutes this image for the pinned digest, so a job that built nothing would
+      # otherwise run the whole suite against the PUBLISHED image -- green, and about other code.
+      # **A tag existing is not provenance.** `docker image inspect` succeeds on a tag an earlier
+      # run left behind, and `oaf-admin --help` succeeds in any image that has the command -- so a
+      # build that silently produced nothing would pass both and the suite would then run against
+      # whatever that tag points at. Two things are compared instead: the image id the build step
+      # reported, and the commit the image itself carries.
+      - name: the image this job tests is the one it built
+        run: |
+          set -euo pipefail
+          reported='${{ steps.build.outputs.imageid }}'
+          if [ -z "$reported" ]; then
+            echo "::error title=the build reported no image::build-push-action produced no imageid, so this job has nothing of its own to test and would otherwise run the suite against whatever '$IMAGE' already pointed at."
+            exit 1
+          fi
+          loaded=$(docker image inspect "$IMAGE" --format '{{.Id}}')
+          if [ "$loaded" != "$reported" ]; then
+            echo "::error title=the tag is not this build::'$IMAGE' is $loaded and this job's build produced $reported, so the tag points at an image this run did not build."
+            exit 1
+          fi
+          # The Dockerfile puts the commit in the image as OAF_BUILD_COMMIT (not an OCI label), so
+          # this is the image stating which tree it came from, independently of the tag.
+          in_image=$(docker run --rm --entrypoint sh "$IMAGE" -c 'printf %s "$OAF_BUILD_COMMIT"')
+          if [ "$in_image" != "${{ github.sha }}" ]; then
+            echo "::error title=the image is not this commit::the image reports OAF_BUILD_COMMIT='$in_image' and this run is '${{ github.sha }}'."
+            exit 1
+          fi
+          docker run --rm --entrypoint oaf-admin "$IMAGE" --help > /dev/null
+          echo "$IMAGE is $loaded, built here, reports commit $in_image, and runs oaf-admin"
+
+      # ------------------------------------------------------------------------------ the suite
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      # The install publishes exactly two host ports, and both are parameterised in the generated
+      # file -- `${OAF_BIND_ADDR:-0.0.0.0}:${OAF_API_PORT:-8000}:8000` on `api` and
+      # `${OAF_BIND_ADDR:-0.0.0.0}:${OAF_UI_PORT:-8080}:80` on `ui`. This job set none of the three
+      # variables, so it took those defaults, and run 43135218076 failed all six on
+      # `Bind for 0.0.0.0:8000 failed: port is already allocated`: a long-running container
+      # belonging to an unrelated product holds `0.0.0.0:8000` on this runner, and 8080 is taken
+      # there too. **Fixing only the api port would move the failure one line down** and read as a
+      # new problem.
+      #
+      # **A unique project name could not have helped, and the run says so precisely.** The
+      # networks and volumes are namespaced per project and did not collide. The two things that
+      # are not namespaced are the two host ports -- and those are exactly the two that failed.
+      #
+      # **Why free ports, and not `0`, and not a number derived from the run id.** `0` would let
+      # the kernel choose, and it is wrong here, because the port is not only a port: it
+      # interpolates into `OAF_UI_ORIGIN`, `OAF_API_PUBLIC_ORIGIN` and `OAF_ALLOWED_ORIGINS`, and
+      # the UI origin is what `first_boot.ui_origin()` validates with `is_origin()` and then prints
+      # as the operator's **setup link**. `http://localhost:0` is a link nobody can paste, and
+      # `test_compose_up_starts_everything_with_no_edits_and_prints_link` asserts only that the
+      # origin starts with a scheme -- so a nonsense origin would pass the very test whose comment
+      # warns that an operator pastes this into a browser. A number derived from the run id keeps
+      # the origin coherent but is still a **guess** at a free port, on a host where 8000, 8080,
+      # 5432 and 9000 are already taken. Asking the kernel for two free ports gives a real port
+      # that **was free at the moment it was chosen** -- which is not the same as one nothing else
+      # holds, and the difference is a race this job does not close.
+      #
+      # **That window, stated rather than implied.** The sockets are closed before `docker compose`
+      # binds, so another process on this shared runner can take either port in between, and
+      # nothing here prevents it. It is accepted, and not because it cannot happen:
+      #
+      #   * a lost race **fails at `up`**, so it cannot pass falsely, which is the property that
+      #     matters. The exact diagnostic is not named here on purpose: it is the daemon's, it
+      #     varies by backend and version -- `port is already allocated`, `bind: address already
+      #     in use`, `failed to bind host port` -- and an earlier version of this comment asserted
+      #     one of them as though it were the only one. What is claimed is that the bind fails,
+      #     not what it says;
+      #   * the remedy is one re-dispatch;
+      #   * and closing it properly would mean handing `docker` an already-bound socket, which
+      #     compose cannot accept, or publishing on port `0` and giving up the coherent origin
+      #     that the paragraph above exists to protect.
+      #
+      # An earlier version of this comment claimed the ports were ones "nothing else holds". The
+      # code was unchanged by this correction; the sentence was wrong.
+      #
+      # `127.0.0.1` because there is no reason to expose a disposable test install on every
+      # interface of a shared runner for the length of a run. Checked before setting it:
+      # `OAF_BIND_ADDR` appears in the generated file **only** in those two `ports:` lines. The
+      # `OAF_BIND_ADDRESS` on `runner` and `broker` is a different variable, fed by
+      # `OAF_RUNNER_ADDRESS` and `OAF_BROKER_ADDRESS`, and is untouched.
+      - name: two free host ports for the disposable install
+        id: ports
+        run: |
+          set -euo pipefail
+          # Both sockets are held open at once, so the two ports cannot come back as the same port
+          # twice -- which two sequential bind-and-close calls can do. One line on purpose: a
+          # multi-line `-c` script cannot be indented to stay inside this block scalar without
+          # giving Python an IndentationError on its own first continuation line.
+          ports=$(python3 -I -c 'import socket; a=socket.socket(); b=socket.socket(); a.bind(("127.0.0.1",0)); b.bind(("127.0.0.1",0)); print(a.getsockname()[1], b.getsockname()[1]); a.close(); b.close()')
+          api=${ports% *}
+          ui=${ports#* }
+          # A guard, not decoration: an interpreter that printed one number, or the same number
+          # twice, would otherwise reach `docker compose` as an empty or colliding port and fail
+          # back inside the install, where it reads as the install being broken.
+          if [ -z "$api" ] || [ -z "$ui" ] || [ "$api" = "$ui" ]; then
+            echo "::error title=port allocation did not return two distinct ports::got api='$api' ui='$ui'"
+            exit 1
+          fi
+          echo "api=$api" >> "$GITHUB_OUTPUT"
+          echo "ui=$ui" >> "$GITHUB_OUTPUT"
+          echo "api $api, ui $ui"
+
+      - name: the install tests
+        id: suite
+        env:
+          OAF_SMOKE_COMPOSE: ${{ env.COMPOSE }}
+          OAF_SMOKE_PREV_COMPOSE: ${{ env.PREV_COMPOSE }}
+          OAF_SMOKE_PREV_API_VERSION: ${{ steps.compose.outputs.prev_api_version }}
+          OAF_SMOKE_IMAGE: ${{ env.IMAGE }}
+          OAF_SMOKE_PROJECT_PREFIX: ${{ env.SMOKE_PREFIX }}
+          # The fixture runs `docker compose --env-file /dev/null`, so no `.env` reaches the
+          # install -- but compose still interpolates from this process's environment, which is
+          # how these three arrive. Setting them explicitly also CLOSES a hole: an `OAF_API_PORT`
+          # left in a shared runner's environment by anything else would otherwise interpolate
+          # straight into the install under test.
+          OAF_BIND_ADDR: 127.0.0.1
+          OAF_API_PORT: ${{ steps.ports.outputs.api }}
+          OAF_UI_PORT: ${{ steps.ports.outputs.ui }}
+        run: |
+          set -euo pipefail
+          # `--install` is the only thing that turns these on; `-m install` is belt and braces so
+          # the command says what it is doing. Zero selected exits 5 (`no tests ran`); a SHORT
+          # selection, or one carrying a skip/skipif/xfail marker, is refused by
+          # `tests/commands/conftest.py` before any container starts -- each of those exits 0 and
+          # reads exactly like a passing install suite.
+          #
+          # `pipefail` is set, so `| tee` cannot hide a failing pytest: without it this step would
+          # read `tee`'s status and a red suite would pass.
+          uv run pytest -v --install -m install tests/commands | tee "$RUNNER_TEMP/install.log"
+      # Read back from the run's own output rather than trusted: the count is the thing this job
+      # exists to produce, and a step that reads it cannot be satisfied by an empty answer sheet.
+      # Same shape as the guard above, and the same run showed the same fault: with a bare
+      # `always()` this reported "no suite output" on a job that had already failed for a stated
+      # reason, because the suite step was skipped and so wrote no log. A step that reports a
+      # second, misleading error is worse than one that stays quiet -- the operator reads the last
+      # error first. It fires when the suite was **attempted**, which is when there is a count to
+      # check; `outcome` is 'skipped' only when something earlier already failed and said why.
+      - name: how many install tests ran
+        if: always() && steps.suite.outcome != 'skipped'
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/install.log"
+          if [ ! -s "$log" ]; then
+            echo "::error title=no suite output::The install step ran and produced no log, so nothing can be said about how many tests ran."
+            exit 1
+          fi
+          line=$(grep -E "install tests selected: [0-9]+ of [0-9]+" "$log" | tail -1 || true)
+          if [ -z "$line" ]; then
+            echo "::error title=the selection was never reported::tests/commands/conftest.py prints the selected count on every install run and this log has no such line, so this job cannot say what it ran."
+            exit 1
+          fi
+          echo "$line"
+          ran=$(printf '%s' "$line" | sed -E 's/.*selected: ([0-9]+) of ([0-9]+).*/\1/')
+          want=$(printf '%s' "$line" | sed -E 's/.*selected: ([0-9]+) of ([0-9]+).*/\2/')
+          if [ "$ran" -eq 0 ] || [ "$ran" -ne "$want" ]; then
+            echo "::error title=the install suite did not run what it claims::$ran of $want install tests were selected. Zero is a failure and so is a short count."
+            exit 1
+          fi
+          # **Every expected test must have PASSED**, which is a different claim from "none was
+          # skipped" and the only one worth making. `skip`, `skipif` and `xfail` are refused at
+          # collection; a `pytest.skip()` or a `pytest.xfail()` called from INSIDE a body is not --
+          # it happens at run time, the name was selected, the body stopped, and the run exits 0
+          # with `skipped` or `xfailed` in the summary. So the summary's own `N passed` is compared
+          # with the expected count, and any other outcome word in it is refused by name.
+          summary=$(grep -E '=+ .*(passed|failed|error|no tests ran).* =+' "$log" | tail -1)
+          if [ -z "$summary" ]; then
+            summary=$(tail -1 "$log")
+          fi
+          echo "summary: $summary"
+          passed=$(printf '%s' "$summary" | sed -nE 's/.*[^0-9]([0-9]+) passed.*/\1/p')
+          if [ -z "$passed" ] || [ "$passed" -ne "$want" ]; then
+            echo "::error title=not every install test passed::the run's summary says '$summary', and $want install tests were selected. An install suite is evidence only when every one of them executed and passed."
+            exit 1
+          fi
+          for word in skipped xfailed xpassed error errors warnings_as_errors; do
+            if printf '%s' "$summary" | grep -qE "[0-9]+ $word"; then
+              echo "::error title=an install test did not run::the summary reports '$word': $summary. skipped, xfailed and xpassed all leave a body unexecuted or its failure tolerated, and the run still exits 0 -- so each reads as a suite that passed. See docs/operations/install-evidence.md."
+              exit 1
+            fi
+          done
+
+      # ------------------------------------------------------------------------------- tidy up
+
+      # **Scoped to this run's own prefix, never to `oaf-smoke-`.** By name is not by ownership:
+      # this runner is shared, another session's install is called `oaf-smoke-...` too, and
+      # `docker rm -f` on a filter that matches it destroys a live suite somebody else is running.
+      # The prefix carries the run id and attempt, and the fixture builds its project names from
+      # the same variable, so this can only reach containers this job created. Never a prune.
+      #
+      # The fixture removes its own project on the way out; this is for a cancelled or killed run,
+      # which skips that.
+      - name: remove anything this job left behind
+        if: always()
+        run: |
+          set -uo pipefail
+          case "$SMOKE_PREFIX" in
+            oaf-smoke-[0-9]*-[0-9]*-) : ;;
+            *)
+              echo "::error title=refusing to clean up::SMOKE_PREFIX is '$SMOKE_PREFIX', which is not this run's unique prefix, so a cleanup with it could reach another session's install."
+              exit 1 ;;
+          esac
+          left=$(docker ps -aq --filter "name=^${SMOKE_PREFIX}" || true)
+          if [ -n "$left" ]; then
+            echo "containers left by a cancelled run: $(printf '%s\n' "$left" | wc -l)"
+            docker rm -f $left || true
+          fi
+          vols=$(docker volume ls -q --filter "name=^${SMOKE_PREFIX}" || true)
+          if [ -n "$vols" ]; then docker volume rm -f $vols || true; fi
+          docker image rm -f "$IMAGE" || true

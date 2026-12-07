@@ -1,0 +1,542 @@
+# The merge-result check (oaf-api#249).
+#
+# `main`'s protection has `required_status_checks.strict: false`, so a branch need not be up to date
+# to merge. Branch CI measures a branch against the `main` it was cut from, so two pull requests can
+# each be green against their own base, merge in either order, and leave a REQUIRED check failing on
+# `main` with neither branch wrong on its own. It has happened twice.
+#
+# This measures the tree that would actually land: the branch head merged with `origin/main` as read
+# at job start. It is the automation of the trial merge, so the evidence stops depending on whoever
+# merges remembering to take it.
+#
+# WHY NOT `strict: true`: it buys the guarantee by forcing every open branch up to date, costing a
+# rebase per merge per open branch, and marks a branch stale whether or not merging would break
+# anything. This goes red only when the merged tree actually fails.
+#
+# ---------------------------------------------------------------------------------------------
+# THE SHAPE, and why it is three jobs rather than one.
+#
+# Measuring means running the branch's own code -- its `conftest.py`, its dependencies, its tests.
+# Reporting means holding a token that can write a commit status. **Those two must not be in one
+# job.** If they are, branch-controlled code runs with the status-writing credential in its
+# environment and can post a green status for a tree that failed, or prepend a fake `gh` to
+# `$GITHUB_PATH`. So:
+#
+#   announce  -- statuses: write, checks out NOTHING. Marks the commit pending.
+#   measure   -- contents: read only, NO status token. Checks out the branch and runs everything.
+#   report    -- statuses: write, checks out NOTHING. Posts the verdict from `needs.measure.result`.
+#
+# `measure` also passes `persist-credentials: false` so the checkout token is not left in
+# `.git/config` for the branch's own code to read.
+#
+# For the same reason **the push-to-`main` fan-out never runs branch code.** A push to `main` is a
+# privileged trigger; checking out another branch's content under it and running its tests would be
+# the textbook dangerous pattern. The `invalidate` job therefore only marks every open pull request
+# pending and asks that pull request's own run to run again -- so every measurement always happens
+# under `pull_request`, with no more privilege than ordinary branch CI already has.
+#
+# ---------------------------------------------------------------------------------------------
+# WHAT IT COVERS. Everything the required checks cover that does not need a live Postgres:
+#
+#   * the route-registry walks from `tests/isolation/test_write_isolation.py` -- the tripwire whose
+#     breakage was instance 1 of #249. Measured 2026-11-11: catches exactly that fault in 0.25 s,
+#     naming the route, with no database;
+#   * the whole unit suite -- the same selection the `test` job runs. Measured 2026-11-11: 28 s for
+#     336 tests. An earlier draft of this workflow ran only the two registry tests, which a review
+#     round correctly called insufficient: any required DB-free test can break on a merged tree, not
+#     only a registry walk;
+#   * `ruff`, `ruff format`, `mypy src`, `oaf-lint src` -- these catch the other half of the class,
+#     where `main` moves a signature or a rule while a branch adds a caller satisfying the old one.
+#
+# WHAT IT DOES NOT COVER, and this is a limit, not an oversight: anything needing a live Postgres.
+# That is instance 2 of #249 -- a migration granting EXECUTE to nobody, surfacing only when a later
+# definer owner read those tables -- reachable only by `guard` or `db-tests` on the merged tree.
+# Running those per open pull request per merge costs a Postgres service each time. So a green
+# `merge-result` means the DB-free half of the class is clear, NOT that the merge is safe; before
+# merging anything touching migrations, policies or grants, take the trial merge by hand and run
+# `guard` and `db-tests` on it. `docs/development.md` says how.
+#
+# AND THE WINDOWS THAT ARE NOT CLOSED, because no non-strict design can close them. Stated exactly,
+# because a first draft of this comment claimed the exposure was "one job's start-up" and a review
+# round showed that was false in two ways:
+#
+#   1. `invalidate` has to start, list the open pull requests, and reach its first status write.
+#      Until then an earlier success is still current. Pass one of its loop does nothing but write
+#      pending -- one call per pull request, no lookups -- so the last pull request in the list
+#      waits on N status writes and not on N re-run lookups. Shorter than it was; not zero.
+#   2. A measurement already in flight when `main` moves finishes AFTER the pending is posted.
+#      `report` therefore re-reads `main` and refuses to post success if it has moved, posting
+#      pending instead. That closes the overwrite; it does not make the sequence instantaneous.
+#
+# The only ways to remove these entirely are the two options #249 rejected: `strict: true`, or a
+# merge queue. What is claimed here is that a stale success is never *published*, not that the
+# status is correct at every instant.
+name: Merge result
+
+on:
+  pull_request:
+    branches: [ main ]
+    # `ready_for_review` matters: the fan-out below skips drafts, so without this a draft that
+    # becomes ready would never acquire the status and, once required, could never merge.
+    # A draft measures nothing and posts nothing; `converted_to_draft` is here to cancel (by the
+    # concurrency group) a measurement already running.
+    types: [ opened, synchronize, reopened, ready_for_review, converted_to_draft ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+# Nothing by default; each job takes only what it needs.
+permissions: {}
+
+# A new push to a pull request cancels that pull request's older measurement, which is about a head
+# nobody will merge and was holding a runner. `report` still posts on the old head (`cancelled` ->
+# pending, "re-run it"), and the new run announces and measures the new head. Pushes to `main` key
+# on the run id, so one `invalidate` never cancels another.
+concurrency:
+  group: merge-result-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # ------------------------------------------------------------------ the pull-request path
+  announce:
+    name: merge-result announce
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: mark this commit pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method POST \
+            "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state=pending -f context=merge-result \
+            -f description="measuring the merge with current main" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            >/dev/null
+
+  measure:
+    name: merge-result
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    needs: announce
+    runs-on: ubuntu-latest
+    # Read-only, and deliberately NO `statuses: write`: this job runs the branch's own code.
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.merge.outputs.base }}
+      conflict: ${{ steps.merge.outputs.conflict }}
+      setup: ${{ steps.setup_done.outputs.setup }}
+      # Non-empty when the unit run failed ONLY because tests it cannot run need a database, and it
+      # says which tests. Set by a step with `if: always()`, so it survives the job failing (#343).
+      unmeasurable: ${{ steps.unit.outputs.unmeasurable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          # Do not leave a usable token in .git/config while this job runs branch code.
+          persist-credentials: false
+
+      # The merge is computed here, now, against `origin/main` as it is at this moment -- not
+      # against the base recorded when the pull request was opened.
+      - name: merge current main into the head
+        id: merge
+        env:
+          # The repository is private and the checkout kept no credential, so this one fetch
+          # carries the read-only job token in a header. `-c` is per command: nothing reaches
+          # .git/config, and no branch code has run yet.
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags https://github.com/${{ github.repository }}.git main
+          unset FETCH_TOKEN auth
+          base=$(git rev-parse FETCH_HEAD)
+          head=$(git rev-parse HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "measuring head $head merged with main $base"
+          if [ "$head" = "$base" ] || git merge-base --is-ancestor "$base" "$head"; then
+            echo "this head already contains that main; the merge is the head itself"
+            echo "conflict=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git -c user.name=ci -c user.email=ci@local merge --no-commit --no-ff "$base"; then
+            echo "conflict=no" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort || true
+            echo "conflict=yes" >> "$GITHUB_OUTPUT"
+            echo "this branch does not merge cleanly with main $base"
+            exit 1
+          fi
+
+      # oaf-kernel is private; a read-only deploy key on it is stored here as a secret.
+      - uses: webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555 # v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.OAF_KERNEL_DEPLOY_KEY }}
+      - uses: ./.github/actions/github-host-keys
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      # Without it, nine `tests/m12/test_oasdiff_gate.py` tests fail and blame the branch.
+      - run: scripts/install_oasdiff.sh "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      # Everything above is setup. Past this marker a failure is the merged TREE failing; before it,
+      # a failure is the measurement not having run -- a dead registry, a download, a key. Without
+      # this, `uv sync` timing out reported as "merged with main X and fails", which blames a branch
+      # for an infrastructure fault and sends its author looking for a defect that is not there.
+      - name: setup finished
+        id: setup_done
+        run: echo "setup=done" >> "$GITHUB_OUTPUT"
+
+      - name: static analysis, on the merged tree
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src
+          uv run oaf-lint src
+
+      # The registry walks. No database: `production_app()` opens no connection.
+      - name: the route registry, on the merged tree
+        run: |
+          uv run pytest -q \
+            "tests/isolation/test_write_isolation.py::test_every_id_taking_write_route_has_a_case" \
+            "tests/isolation/test_write_isolation.py::test_the_walk_sees_every_id_taking_write_of_the_document"
+
+      # The same selection the `test` job runs. The database suites are excluded because they need
+      # a Postgres service, which is the documented limit of this check.
+      # The `--ignore` list below is a COPY of test.yml's, and that copy is the defect #343 exists
+      # for. It is not removed here: one list instead of two touches `tests/` and is its own ticket,
+      # whose done-when is "there is one list", never "the two lists match" — an equality assertion
+      # passes today and permits the same failure the moment one copy is edited.
+      #
+      # What this step does about it is refuse to call its own blindness a verdict. See the
+      # classifier below.
+      #
+      # The copy drifted again on 2026-11-19 (oaf-api#497): `tests/m15` arrived with its own
+      # `--ignore` in test.yml and without one here, so this step collected its 16 database tests
+      # and every open pull request reported 16 `OAF_TEST_DATABASE_URL is not set` errors against
+      # branches that had not touched M15. The classifier below held -- it called that blindness
+      # rather than a failure -- and the context was still red, which is what the state means. A
+      # list that must be edited in two files will be edited in one of them; that is #343.
+      - name: the unit suite, on the merged tree
+        run: |
+          uv run pytest -q --junitxml="$RUNNER_TEMP/unit.xml" \
+            --ignore=tests/db --ignore=tests/contract --ignore=tests/m03 \
+            --ignore=tests/m01 --ignore=tests/m13 --ignore=tests/m02 --ignore=tests/m04 \
+            --ignore=tests/m05 --ignore=tests/m06 --ignore=tests/m08 --ignore=tests/m15 \
+            --ignore=tests/m17 --ignore=tests/isolation --ignore=tests/events --ignore=tests/m18 \
+            --ignore=tests/m12/test_rate_limit_db.py
+
+      # Tell a VERDICT from BLINDNESS (#343).
+      #
+      # Measured on oaf-api#324, 2026-11-14: this job reported `failure` — "merged with main … and
+      # fails" — on a branch whose own `test` was green and whose merge with `main` had no conflict.
+      # All 11 errors were one line, `OAF_TEST_DATABASE_URL is not set (required under CI)`, from
+      # tests in `tests/events/`, which IS excluded on current `main`. The run was attempt 8 of a
+      # run created two days earlier, restarted by this workflow's own `invalidate` job fifteen
+      # seconds after `01220d1` added both those tests and their exclusion. **A re-run replays the
+      # workflow definition from the run's creation against the CURRENT tree**, so the stale
+      # selector was a certainty, not a possibility, and the job blamed a correct branch.
+      #
+      # So: a unit run whose only errors are "this test needs a database" has measured nothing about
+      # the branch, and must not be reported as the branch failing. It is still not a pass — see the
+      # `report` job, which turns this into `error`, which GitHub treats as a failed context.
+      #
+      # This step is not meant to change whether the job succeeded -- it only says what the failure
+      # was. Both ways it could have is guarded: an unreadable or invalid report, and an unwritable
+      # `$GITHUB_OUTPUT`. Two review rounds were needed to get that sentence true: the first version
+      # claimed it absolutely while `ET.parse` could raise, and the second still left the write
+      # unguarded. Both would have failed CLOSED, which is the safe direction, but the claim was
+      # false twice and the handlers cost two lines.
+      #
+      # THE LIMIT, stated rather than papered over. The discriminator is "an <error> carrying this
+      # message". A `<failure>` can never be excused, which is what stops a test that ran and failed
+      # being called blindness. But pytest also emits `<error>` for a teardown or collection
+      # failure, so an <error> is not *proof* of this job's blindness -- only strong evidence, since
+      # that message comes from exactly one place, `require_database()` in tests/dbsupport.py, which
+      # raises only when the variable is unset.
+      #
+      # The reachable case is a branch adding a database-needing test OUTSIDE the ignore list. Then
+      # this job reports "could not measure" -- and that is not a hole, because `test.yml`'s own
+      # `test` job runs the same selector with no database either, so the branch's own required
+      # check is red for the same reason. A second instrument covers what this one cannot prove.
+      # Narrowing further would mean matching on the fixture's file or an exception type, which is
+      # more brittle than the thing it would guard.
+      - name: did it measure, or was it blind
+        id: unit
+        if: always()
+        env:
+          JUNIT: ${{ runner.temp }}/unit.xml
+        run: |
+          python3 -I - "$JUNIT" "$GITHUB_OUTPUT" <<'PY'
+          import pathlib, sys, re, xml.etree.ElementTree as ET
+
+          junit, out = pathlib.Path(sys.argv[1]), sys.argv[2]
+
+          def emit(line):
+              # One line, no newlines in the value: $GITHUB_OUTPUT is line-oriented, so a newline
+              # inside a value ends the assignment and whatever follows is read as another output.
+              # The value here is built from JUnit `file`/`classname` attributes, which are test
+              # metadata and not ours to trust.
+              #
+              # The write is guarded for the same reason the parse is: this step must not be able to
+              # turn a green unit run into a failed job. If the output file cannot be written the
+              # classification simply does not reach `report`, which then treats the run as it would
+              # have before this step existed.
+              try:
+                  with open(out, "a") as fh:
+                      fh.write(line.replace("\n", " ").replace("\r", " ")[:400] + "\n")
+              except OSError as exc:
+                  print(f"could not write $GITHUB_OUTPUT: {exc.__class__.__name__}: {exc}")
+
+          # The one message that means "this job cannot run this test", not "this test fails".
+          BLIND = "OAF_TEST_DATABASE_URL is not set"
+
+          if not junit.exists():
+              # No report at all: the suite did not get far enough to write one. That is a real
+              # failure of the run, not a known blindness, so say nothing and let it stand.
+              print("no JUnit report: not classifying")
+              emit("unmeasurable=")
+              raise SystemExit(0)
+
+          try:
+              root = ET.parse(junit).getroot()
+          except (OSError, ET.ParseError) as exc:   # unreadable, or not valid XML
+              # Named, not a bare `except`: an unexpected exception here is a defect in this step
+              # and should surface as one, not be presented as an expected unreadable report.
+              print(f"could not read {junit}: {exc.__class__.__name__}: {exc}")
+              emit("unmeasurable=")
+              raise SystemExit(0)
+
+          suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
+          bad, blind, files = 0, 0, set()
+          for s in suites:
+              for case in s.iter("testcase"):
+                  # A <failure> is a test that RAN and failed. It is never excused, and it counts
+                  # towards `bad`, so its presence alone stops the whole run being called blind.
+                  for node in case.findall("failure"):
+                      bad += 1
+                  # Only an <error> -- a test that could not run at all -- may be blind, and only
+                  # when it carries the one message. The real incident was entirely <error>s.
+                  for node in case.findall("error"):
+                      bad += 1
+                      text = (node.get("message") or "") + (node.text or "")
+                      if BLIND in text:
+                          blind += 1
+                          f = case.get("file") or case.get("classname") or "?"
+                          # Keep only what a test path can legitimately contain. These attributes
+                          # are test metadata, and the result is read by a person in a commit
+                          # status -- so an unreadable name is a cost even when it is harmless.
+                          f = re.sub(r"[^A-Za-z0-9._/-]", "", f)[:120]
+                          files.add(re.sub(r"\.py$", "", f).replace(".", "/") or "?")
+
+          print(f"failures+errors={bad} of which 'needs a database'={blind}")
+          # Only when EVERY bad outcome is the database one. A single genuine failure alongside
+          # them is still a failure of the merged tree, and must report as one -- otherwise this
+          # step would be a way to launder a real defect into an amber.
+          if bad and blind == bad:
+              where = ", ".join(sorted(files)[:4]) or "unknown tests"
+              if len(files) > 4:
+                  where += f" and {len(files) - 4} more"
+              print(f"BLIND: {blind} test(s) in {where} need a database this job does not provide")
+              emit(f"unmeasurable={blind} test(s) in {where} need a database this job has none of")
+          else:
+              emit("unmeasurable=")
+          PY
+
+  report:
+    name: merge-result report
+    if: always() && github.event_name == 'pull_request' && !github.event.pull_request.draft
+    needs: measure
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      # `contents: read` is needed to re-read `main`'s head before publishing a pass. Without it
+      # that read is forbidden and `gh api --jq` emits the error body instead of a sha -- measured
+      # on this pull request's own first green run, which posted
+      # `but main is now {"messa` and held the status at pending. It failed in the safe direction,
+      # which is the design working, but the cause was a missing permission here.
+      contents: read
+    steps:
+      # No checkout. This job never sees branch content, so nothing the branch ships can reach
+      # this token or shadow this `gh`.
+      - name: post the verdict on the head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RESULT: ${{ needs.measure.result }}
+          CONFLICT: ${{ needs.measure.outputs.conflict }}
+          BASE: ${{ needs.measure.outputs.base }}
+          SETUP: ${{ needs.measure.outputs.setup }}
+          UNMEASURABLE: ${{ needs.measure.outputs.unmeasurable }}
+        run: |
+          set -euo pipefail
+          case "$RESULT" in
+            success)
+              # A pass is only a pass about the main it was measured against. If `main` moved while
+              # this was measuring, posting success here would overwrite the pending that the push
+              # to `main` just set -- publishing green for a tree nobody has measured, which is
+              # precisely the defect this whole workflow exists to prevent. So re-read `main` and
+              # refuse to claim more than was measured.
+              now_main=$(gh api "repos/$REPO/commits/main" --cache 0 --jq '.sha' 2>/dev/null || echo "")
+              # Validate the SHAPE before using it. `gh api --jq` emits the error body on a failed
+              # request, so an unreadable answer arrives as a plausible-looking string -- and
+              # interpolating it into the description published `main is now {"messa`. A value that
+              # is not 40 hex characters is not a sha, and must read as "could not confirm" rather
+              # than as "main moved".
+              if ! printf '%s' "$now_main" | grep -qE '^[0-9a-f]{40}$'; then
+                state=error; desc="measured against main ${BASE:0:7} but could not confirm main has not moved"
+              elif [ "$now_main" != "$BASE" ]; then
+                state=pending
+                desc="measured against main ${BASE:0:7}, but main is now ${now_main:0:7} -- re-measuring"
+              else
+                state=success; desc="merges with main ${BASE:0:7} and passes"
+              fi
+              ;;
+            # A cancelled measurement measured nothing, so it must not post failure. It must also
+            # not fall silent: `announce` already set this commit pending, and a bare pending with
+            # no explanation is indistinguishable from a run still in flight.
+            cancelled)
+              state=pending; desc="the measurement was cancelled -- re-run it" ;;
+            skipped)
+              # `measure` did not run at all. This must not read as a pass.
+              state=error; desc="the measurement did not run -- see the run" ;;
+            *)
+              if [ "$CONFLICT" = "yes" ]; then
+                state=failure; desc="does not merge cleanly with main ${BASE:0:7}"
+              elif [ -z "${BASE:-}" ]; then
+                state=error; desc="could not measure the merge -- see the run"
+              elif [ "$SETUP" != "done" ]; then
+                # It failed before the setup marker, so this is the measurement failing to run,
+                # not the merged tree failing. Blaming the branch here sends its author hunting a
+                # defect that is not in their change.
+                state=error; desc="could not measure: setup failed before any check ran -- see the run"
+              elif [ -n "${UNMEASURABLE:-}" ]; then
+                # #343. The unit run failed only because it reached tests it cannot run -- they
+                # need a database this job does not provide. That is this gate being blind, not the
+                # merged tree failing, and the two must not share a word: on oaf-api#324 this
+                # reported "merged with main ... and fails" about a branch whose own `test` was
+                # green and whose merge had no conflict.
+                #
+                # `error`, not `failure`, because GitHub treats `error` as a failed context -- so
+                # this still cannot be read as a pass -- while the text says WHICH tests were
+                # unreachable rather than only that something was. An amber a reviewer shrugs at is
+                # the same defect one step milder.
+                state=error
+                desc="COULD NOT MEASURE: ${UNMEASURABLE}"
+              else
+                state=failure; desc="merged with main ${BASE:0:7} and fails"
+              fi
+              ;;
+          esac
+          # GitHub refuses a status description over 140 characters, and a refused POST would lose
+          # the status altogether -- leaving the `pending` from `announce` as the last word, which
+          # reads as a run still in flight. Truncate rather than risk that, and keep the prefix,
+          # which is the part that must not be mistaken for a pass.
+          if [ "${#desc}" -gt 140 ]; then desc="${desc:0:137}..."; fi
+          echo "posting $state: $desc"
+          gh api --method POST \
+            "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state="$state" -f context=merge-result -f description="$desc" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            >/dev/null
+
+  # ------------------------------------------------------------------ the main-moved path
+  #
+  # Runs from `main`, so it must never check out or execute another branch's code. It marks every
+  # open pull request pending -- which is what invalidates an earlier success -- and then asks each
+  # one's own `pull_request` run to run again, where the measurement properly belongs.
+  #
+  # KNOWN LIMIT, and the cause of #343: `gh api .../rerun` replays the workflow definition **from
+  # the run's creation** against the **current** tree. So a re-run here carries whatever this file
+  # said when that run was first created -- two days earlier on oaf-api#324 -- while the tree it
+  # measures is today's. Any selector, pin or step changed on `main` since is simply not in the
+  # replay.
+  #
+  # **The classifier in `measure` does not reach those replays.** A run created before it landed
+  # replays a definition that contains neither the classifier nor the reporting branch, so it will
+  # still report `failure`. The classifier only helps runs created after it — which is most of them,
+  # and not the ones already open on the day it lands. Nor does one-list-not-two remove the whole
+  # class: it removes the *selector* case, while a stale pin or a stale step in a replay is the same
+  # hazard by a different route.
+  #
+  # And when reading such a run afterwards: **a single timestamp on a re-runnable workflow names
+  # one of two moments and does not say which.** `created_at`, `run_started_at` and `run_attempt`
+  # are three different questions, and any one alone supports a confident wrong story -- #343 was
+  # diagnosed only because two lanes had read two different ones and the mechanism was in the gap.
+  invalidate:
+    name: merge-result invalidate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      pull-requests: read
+      actions: write
+    steps:
+      - name: mark every open pull request pending, then ask it to measure again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NEW_MAIN: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # `--paginate`, because a `per_page=100` page is a cap and a capped listing reads as a
+          # complete one. A pull request missing from this list keeps a stale success.
+          prs=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --cache 0 \
+                  --jq '.[] | select(.draft == false) | "\(.number) \(.head.sha)"')
+          count=$(printf '%s' "$prs" | grep -c . || true)
+          echo "main is now ${NEW_MAIN:0:8}; invalidating $count open pull request(s)"
+          if [ "$count" -eq 0 ]; then
+            echo "no open pull requests to invalidate"
+            exit 0
+          fi
+
+          # TWO PASSES, and the order is the whole point. Pass one does nothing but mark every
+          # pull request pending -- one API call each, no lookups, nothing that can fail slowly.
+          # Only when every open pull request has been invalidated does pass two go and ask for
+          # re-measurements, which involves a lookup and a dispatch per pull request.
+          #
+          # A single pass that invalidated and re-ran each pull request in turn would leave the
+          # LAST pull request in the list holding a stale success for as long as all the earlier
+          # lookups took. A review round caught exactly that, against a comment of mine claiming
+          # the exposure was one job's start-up.
+          echo "--- pass 1: invalidate every open pull request"
+          printf '%s\n' "$prs" | while read -r n sha; do
+            [ -z "${n:-}" ] && continue
+            gh api --method POST "repos/$REPO/statuses/$sha" \
+              -f state=pending -f context=merge-result \
+              -f description="main moved to ${NEW_MAIN:0:7}; re-measuring" \
+              -f target_url="${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}" \
+              >/dev/null
+            echo "#$n ${sha:0:8}: pending"
+          done
+
+          echo "--- pass 2: ask each one to measure again"
+          printf '%s\n' "$prs" | while read -r n sha; do
+            [ -z "${n:-}" ] && continue
+            # Its event stays `pull_request`, so the measurement keeps ordinary branch-CI
+            # privileges and this job never runs branch code.
+            run_id=$(gh api "repos/$REPO/actions/workflows/merge-result.yml/runs?event=pull_request&head_sha=$sha&per_page=1" \
+                       --cache 0 --jq '.workflow_runs[0].id // empty' 2>/dev/null || true)
+            if [ -n "$run_id" ]; then
+              if gh api --method POST "repos/$REPO/actions/runs/$run_id/rerun" >/dev/null 2>&1; then
+                echo "#$n: asked run $run_id to run again"
+              else
+                echo "#$n: could not re-run $run_id; it stays pending until the branch is pushed"
+              fi
+            else
+              # A branch cut before this workflow existed has no run to repeat. Say so on the
+              # status rather than leaving a bare `pending` nobody can explain.
+              gh api --method POST "repos/$REPO/statuses/$sha" \
+                -f state=pending -f context=merge-result \
+                -f description="main moved to ${NEW_MAIN:0:7}; no merge-result run on this branch yet -- merge main into it" \
+                -f target_url="${{ github.server_url }}/$REPO/actions/runs/${{ github.run_id }}" \
+                >/dev/null
+              echo "#$n: no previous run; status explains that main must be merged in"
+            fi
+          done

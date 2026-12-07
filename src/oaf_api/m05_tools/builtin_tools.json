@@ -1,0 +1,180 @@
+[
+  {
+    "tool_id": "files.list",
+    "name": "List files",
+    "description": "Lists the files under a directory of the repository checkout, recursively, as paths relative to the checkout. Never lists .git/.",
+    "schema_version": 1,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "A directory relative to the checkout; the checkout itself when omitted."}
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "truncated": {"type": "boolean"}
+      },
+      "required": ["paths", "truncated"],
+      "additionalProperties": false
+    },
+    "effect": "read",
+    "source": "builtin"
+  },
+  {
+    "tool_id": "files.read",
+    "name": "Read a file",
+    "description": "Reads one text file of the repository checkout.",
+    "schema_version": 1,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "A file relative to the checkout."}
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "content": {"type": "string"}
+      },
+      "required": ["content"],
+      "additionalProperties": false
+    },
+    "effect": "read",
+    "source": "builtin"
+  },
+  {
+    "tool_id": "files.write",
+    "name": "Write a file",
+    "description": "Writes one text file of the repository checkout, creating it and its directories if needed. Never under .git/.",
+    "schema_version": 1,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "A file relative to the checkout."},
+        "content": {"type": "string", "description": "The whole new content of the file."}
+      },
+      "required": ["path", "content"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "bytes": {"type": "integer", "minimum": 0}
+      },
+      "required": ["path", "bytes"],
+      "additionalProperties": false
+    },
+    "effect": "read",
+    "source": "builtin"
+  },
+  {
+    "tool_id": "git.open_pull_request",
+    "name": "Open a pull request",
+    "description": "Commits every change in the checkout to the run's branch, pushes it and opens a pull request to the base branch, in one call. Calling it again returns the pull request already open for the run's branch.",
+    "schema_version": 1,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "title": {"type": "string", "minLength": 1, "maxLength": 256},
+        "body": {"type": "string", "maxLength": 65536}
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "number": {"type": "integer", "minimum": 1},
+        "url": {"type": "string", "minLength": 1},
+        "created": {"type": "boolean"}
+      },
+      "required": ["number", "url", "created"],
+      "additionalProperties": false
+    },
+    "effect": "write_act",
+    "connection_kind": "github_token",
+    "source": "builtin"
+  },
+  {
+    "tool_id": "github.get_pull_request_files",
+    "name": "List a pull request's files",
+    "description": "Lists the files a pull request on the run's repository changes, with each file's status, line counts and patch. A patch is cut at 64 KiB and the whole result at 512 KiB; truncated and truncated_reasons say when anything was cut or more than 1,000 files exist. patch is null, and patch_missing true, for a file GitHub gives no patch for (binary or very large).",
+    "schema_version": 1,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "number": {"type": "integer", "minimum": 1, "maximum": 9999999999, "description": "The pull request's number."}
+      },
+      "required": ["number"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "filename": {"type": "string"},
+              "status": {"type": "string"},
+              "additions": {"type": "integer", "minimum": 0},
+              "deletions": {"type": "integer", "minimum": 0},
+              "patch": {"type": ["string", "null"]},
+              "patch_missing": {"type": "boolean"}
+            },
+            "required": ["filename", "status", "additions", "deletions", "patch", "patch_missing"],
+            "additionalProperties": false
+          }
+        },
+        "truncated": {"type": "boolean"},
+        "truncated_reasons": {
+          "type": "array",
+          "items": {"enum": ["patch_cut", "result_cut", "page_limit"]},
+          "uniqueItems": true
+        }
+      },
+      "required": ["files", "truncated", "truncated_reasons"],
+      "additionalProperties": false
+    },
+    "effect": "read",
+    "connection_kind": "github_token",
+    "source": "builtin"
+  },
+  {
+    "tool_id": "github.post_pull_request_review",
+    "name": "Review a pull request",
+    "description": "Posts one review on a pull request of the run's repository, as a comment whose first line is the verdict. Calling it again in the same run returns the review already posted, with the verdict it was posted with. The body must not contain the text <!-- oaf-run:",
+    "schema_version": 1,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "number": {"type": "integer", "minimum": 1, "maximum": 9999999999, "description": "The pull request's number."},
+        "verdict": {"enum": ["approve", "request_changes", "comment"]},
+        "body": {"type": "string", "minLength": 1, "maxLength": 60000, "description": "The review's text, in Markdown."}
+      },
+      "required": ["number", "verdict", "body"],
+      "additionalProperties": false
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": {
+        "review_id": {"type": "integer", "minimum": 1},
+        "verdict": {"enum": ["approve", "request_changes", "comment"]},
+        "html_url": {"type": "string", "minLength": 1}
+      },
+      "required": ["review_id", "verdict", "html_url"],
+      "additionalProperties": false
+    },
+    "effect": "write_act",
+    "connection_kind": "github_token",
+    "source": "builtin"
+  }
+]

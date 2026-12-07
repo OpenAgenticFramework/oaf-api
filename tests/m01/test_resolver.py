@@ -1,0 +1,499 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""The resolver's admission on a real database: the source table, refusals and the cache."""
+
+import asyncio
+import logging
+import time
+from datetime import timedelta
+
+import pytest
+from oaf_kernel.contracts.m01_identity import RunScope
+from oaf_kernel.errors import ApiError
+from oaf_kernel.ids import new_id, to_uuid
+from oaf_kernel.pagination import PageParams
+from pydantic import SecretStr
+
+from oaf_api.m01_identity.resolver import DEFAULT_REFRESH_S, _usable_interval, cache_refresh
+from tests.m01.harness import RealM01Harness, sha256
+
+
+async def _code(step: object) -> str | None:
+    try:
+        await step  # type: ignore[misc]
+    except ApiError as exc:
+        return exc.code
+    return None
+
+
+async def test_source_and_actor_for_every_kind_but_delegation(harness: RealM01Harness) -> None:
+    """M01's source table, first matching row wins, with exact actor ids; the delegation row is
+    asserted by the contract suite and ``test_delegation_actor_is_the_minting_publisher``."""
+    ana = await harness.user("ana@example.com")
+    await harness.member("ana@example.com", "A", "builder")
+    session = await harness.member_context("ana@example.com", "A")
+    run_id, assistant_id, job_id = "run_" + "1" * 32, "run_" + "2" * 32, "job_" + "3" * 32
+    await harness.record_run_scope(
+        session,
+        assistant_id,
+        RunScope(
+            version_ref="agv_" + "4" * 32,
+            started_by=ana,
+            bound_connection_ids=frozenset(),
+            providers=frozenset(),
+            child_refs=frozenset(),
+            on_behalf_of_user_id=ana,
+            allowed_operations=frozenset({"listAgents"}),
+        ),
+    )
+    await harness.member("owner@example.com", "A", "owner")
+    owner = await harness.member_context("owner@example.com", "A")
+    info, key = await harness.create_api_key(owner, "viewer", harness.now() + timedelta(days=1))
+    cases = [
+        (await harness.bearer("session", "A", subject=ana), True, "mcp", "user", ana),
+        (key, True, "mcp", "api_key", info.api_key_id),
+        (await harness.bearer("run", "A", subject=assistant_id), False, "assistant", "user", ana),
+        (await harness.bearer("job", "A", subject=job_id), False, "system", "job", job_id),
+        (await harness.bearer("run", "A", subject=run_id), False, "system", "run", run_id),
+        (await harness.bearer("approval_link", "A", subject=ana), False, "ui", "user", ana),
+        (await harness.bearer("session", "A", subject=ana), False, "ui", "user", ana),
+        (key, False, "api_key", "api_key", info.api_key_id),
+    ]
+    for value, mcp, source, actor_kind, actor_id in cases:
+        ctx = await harness.resolve_bearer(value, mcp=mcp)
+        assert (ctx.source, ctx.actor.kind, ctx.actor.id) == (source, actor_kind, actor_id)
+        assert ctx.tenant_id == harness.tenant("A")
+
+
+async def test_pair_with_another_tenant_is_unauthenticated(harness: RealM01Harness) -> None:
+    await harness.member("ana@example.com", "A", "builder")
+    harness.tenant("B")
+    session = await harness.login("ana@example.com")
+    digest = SecretStr(sha256(session.access_token.get_secret_value()))
+    resolved = await harness.resolver.resolve_credential(digest, harness.tenant("A"))
+    assert resolved.tenant_id == harness.tenant("A")
+    refused = harness.resolver.resolve_credential(digest, harness.tenant("B"))
+    assert await _code(refused) == "auth.unauthenticated"
+
+
+async def test_broker_token_and_unknown_value_unauthenticated(harness: RealM01Harness) -> None:
+    broker = await harness.bearer("broker", "A")
+    unknown = SecretStr(sha256(broker.get_secret_value()))
+    refused = harness.resolver.resolve_credential(unknown, harness.tenant("A"))
+    assert await _code(refused) == "auth.unauthenticated"
+
+
+async def test_suspended_admits_owner_session_only_and_deleted_refuses_others(
+    harness: RealM01Harness,
+) -> None:
+    await harness.member("own@example.com", "A", "owner")
+    await harness.member("adm@example.com", "A", "admin")
+    own, adm = await harness.login("own@example.com"), await harness.login("adm@example.com")
+    job = await harness.bearer("job", "A", subject=new_id("job"))
+    await harness.set_tenant("A", state="suspended")
+    assert (await harness.resolve(own)).tenant_id == harness.tenant("A")
+    assert await _code(harness.resolve(adm)) == "tenant.suspended"
+    assert await _code(harness.resolve_bearer(job)) == "tenant.suspended"
+    await harness.set_tenant("A", state="deleted")
+    assert await _code(harness.resolve(adm)) == "tenant.deleted"
+
+
+async def test_cached_admission_dropped_on_tenant_event(harness: RealM01Harness) -> None:
+    harness.resolver._ttl = 60.0  # a long-lived cache: only the event may drop the entry
+    await harness.member("adm@example.com", "A", "admin")
+    adm = await harness.login("adm@example.com")
+    await harness.resolve(adm)
+    harness.tenancy.states[harness.tenant("A")] = "suspended"
+    await harness.resolve(adm)  # still the cached admission
+    harness.resolver.apply_events([("tenancy.tenant.suspended", harness.tenant("A"))])
+    assert await _code(harness.resolve(adm)) == "tenant.suspended"
+
+
+async def test_revoked_credential_refused_at_data_access_even_when_cached(
+    harness: RealM01Harness,
+) -> None:
+    harness.resolver._ttl = 60.0
+    await harness.member("adm@example.com", "A", "admin")
+    adm = await harness.login("adm@example.com")
+    await harness.resolve(adm)
+    await harness.logout(adm)
+    cached = await harness.resolve(adm)  # admitted from the cache ...
+    assert not await harness.is_live(cached)  # ... but the database refuses it
+    with pytest.raises(ApiError) as exc:
+        await harness.identity.list_teams(cached, PageParams())
+    assert exc.value.code == "auth.unauthenticated"
+
+
+async def _nothing(*_a: object, **_k: object) -> int:
+    """Stands in for a poll where only the waiting is under test."""
+    return 0
+
+
+async def _poll_tenancy(harness: RealM01Harness, limit: int = 500) -> int:
+    """One read of M2's outbox, driving this resolver's invalidation -- what the process does."""
+    return await harness.tenancy_events.poll(harness.resolver.invalidate_all, limit)
+
+
+async def _admitted_admin(harness: RealM01Harness) -> object:
+    """An admin whose admission is in the cache, under a ttl long enough that only an event can
+    drop it."""
+    harness.resolver._ttl = 60.0
+    await harness.member("adm@example.com", "A", "admin")
+    session = await harness.login("adm@example.com")
+    assert (await harness.resolve(session)).tenant_id == harness.tenant("A")
+    return session
+
+
+async def test_tenancy_poll_drops_the_admission_without_waiting_for_the_ttl(
+    harness: RealM01Harness,
+) -> None:
+    """The poll applies a tenancy event to the cache inside the expiry window.
+
+    This drives the poll directly, so it proves the poll and **not** that anything calls one --
+    the lifespan wiring, which was the actual defect of oaf-api#145, is covered by
+    ``test_create_app_drives_the_admission_cache_polls`` and its internal-listener twin.
+    """
+    session = await _admitted_admin(harness)
+    harness.suspend_leaving_the_cache_stale("A")
+    assert await _poll_tenancy(harness) >= 1
+    assert await _code(harness.resolve(session)) == "tenant.suspended"
+
+
+async def test_without_the_poll_the_suspension_is_not_seen_before_the_expiry(
+    harness: RealM01Harness,
+) -> None:
+    """The negative control the ticket asks for, as a test rather than a one-off check.
+
+    If the test above ever passes with the poll removed, it is measuring the expiry. This one
+    fails in that case, because it asserts the stale admission is still served. It asserts one
+    lookup rather than the whole window: past the expiry the suspension becomes visible without
+    any poll, which is the pre-fix behaviour and is covered elsewhere. This is about the poll being
+    the thing that closes the gap inside the window.
+    """
+    session = await _admitted_admin(harness)
+    harness.suspend_leaving_the_cache_stale("A")
+    assert await _code(harness.resolve(session)) is None  # the admission the poll has not seen
+    # And the control is itself controlled: the same scenario does close once the poll runs.
+    assert await _poll_tenancy(harness) >= 1
+    assert await _code(harness.resolve(session)) == "tenant.suspended"
+
+
+async def test_tenancy_poll_ignores_an_event_that_is_not_a_tenant_event(
+    harness: RealM01Harness,
+) -> None:
+    """Reading a row is not reason enough to empty the cache: the type decides."""
+    session = await _admitted_admin(harness)
+    harness.tenancy.states[harness.tenant("A")] = "suspended"
+    harness.su.execute(
+        "INSERT INTO m02_tenancy.outbox (id, tenant_id, type, actor_kind, actor_id, payload) "
+        "VALUES (gen_random_uuid(), %s, 'tenancy.support_grant.requested', 'session', 'o', "
+        "'{}'::jsonb)",
+        (to_uuid(harness.tenant("A"), "ten"),),
+    )
+    assert await _poll_tenancy(harness) == 1  # the row was read
+    assert await _code(harness.resolve(session)) is None  # and the cache was left alone
+
+
+async def test_identity_poll_drops_the_admission_on_the_revoked_event_that_exists(
+    harness: RealM01Harness,
+) -> None:
+    """M1's poll reaching ``apply_events``, proven on a real event rather than a planted row.
+
+    ``identity.invitation.revoked`` is the only emitted ``identity.*`` type ending in
+    ``.revoked``; that no credential-revoked event exists is oaf-api#178. The tenant is suspended
+    in M2's stub only, with no outbox row and no direct invalidation, so the one thing that can
+    change the answer is M1's poll dropping the admission and forcing a fresh lookup.
+    """
+    session = await _admitted_admin(harness)
+    invitation = await harness.invite("new@example.com", "viewer")
+    inviter = await harness.member_context("inviter-a@example.com", "A")
+    # Revoked first: the operation itself refuses a tenant that is not active, so the suspension
+    # has to come after the event it is being used to observe.
+    await harness.identity.revoke_invitation(inviter, invitation.invitation_id)
+    harness.tenancy.states[harness.tenant("A")] = "suspended"
+    assert await _code(harness.resolve(session)) is None  # still the cached admission
+    assert await harness.resolver.poll_identity_outbox() >= 1
+    assert await _code(harness.resolve(session)) == "tenant.suspended"
+
+
+async def test_catch_up_reaches_the_head_rather_than_walking_it_a_round_at_a_time(
+    harness: RealM01Harness,
+) -> None:
+    """A process starting at cursor zero reads the oldest rows first.
+
+    With a backlog and a limit of one, a single round would leave the newest event unread, so a
+    live suspension would wait behind the history. ``catch_up`` is what makes the steady cadence
+    start at the present.
+    """
+    await harness.member("adm@example.com", "A", "admin")
+    tenant = to_uuid(harness.tenant("A"), "ten")
+    for _ in range(3):
+        harness.su.execute(
+            "INSERT INTO m02_tenancy.outbox (id, tenant_id, type, actor_kind, actor_id, payload) "
+            "VALUES (gen_random_uuid(), %s, 'tenancy.tenant.created', 'session', 'o', '{}'::jsonb)",
+            (tenant,),
+        )
+    one_round = await _poll_tenancy(harness, limit=1)
+    assert one_round == 1  # a single round with this limit is still three events behind
+    assert await harness.resolver.catch_up(limit=1) > 0
+    assert await _poll_tenancy(harness, limit=1) == 0  # nothing left unread
+
+
+class _CountingResolver:
+    """Stands in for the resolver where only the driving is under test."""
+
+    def __init__(self, events_engine: object | None = None) -> None:
+        self.rounds = 0
+        self.started = asyncio.Event()
+        self.cancelled = False
+        # The cache's own login (oaf-api#460): a resolver without one is not polled at all.
+        self.events_engine = object() if events_engine is None else events_engine
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+    async def refresh_forever(self, interval: float) -> None:
+        self.interval = interval
+        try:
+            while True:
+                self.rounds += 1
+                self.started.set()
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+
+async def test_cache_refresh_drives_the_poll_and_stops_it_on_the_way_out() -> None:
+    counting = _CountingResolver()
+    async with cache_refresh(counting, interval=0.01):  # type: ignore[arg-type]
+        await asyncio.wait_for(counting.started.wait(), timeout=5)
+    assert counting.rounds > 0
+    assert counting.cancelled  # the task does not outlive the process it was started for
+    assert counting.interval == 0.01
+    assert counting.closed  # the events engine it owns is disposed with it
+
+
+async def test_cache_refresh_without_the_admission_login_polls_nothing_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No ``OAF_ADMISSION_PASSWORD_FILE``: the outbox readers refuse the API login, so polling
+    would fail every round. Nothing is started, and one error names the setting (oaf-api#460)."""
+    counting = _CountingResolver()
+    counting.events_engine = None  # type: ignore[assignment]
+    with caplog.at_level(logging.ERROR):
+        async with cache_refresh(counting, interval=0.01):  # type: ignore[arg-type]
+            await asyncio.sleep(0.05)
+    assert counting.rounds == 0
+    assert any("OAF_ADMISSION_PASSWORD_FILE" in r.getMessage() for r in caplog.records)
+
+
+async def test_cache_refresh_of_nothing_runs_nothing() -> None:
+    """An app over a fake identity has no cache to refresh, and saying so must not start a task.
+
+    Creation is spied on rather than the live task set compared: ``asyncio.all_tasks()`` omits
+    finished tasks, so a no-op task that completed before the yield would satisfy that comparison
+    while the named behaviour was gone.
+    """
+    loop = asyncio.get_running_loop()
+    created: list[object] = []
+    previous = loop.get_task_factory()
+
+    def spy(loop: object, coro: object, **kwargs: object) -> object:
+        created.append(coro)
+        return asyncio.Task(coro, loop=loop, **kwargs)  # type: ignore[arg-type]
+
+    loop.set_task_factory(spy)  # type: ignore[arg-type]
+    try:
+        async with cache_refresh(None):
+            assert created == []
+    finally:
+        loop.set_task_factory(previous)
+    assert created == []
+
+
+async def test_a_failed_apply_leaves_the_batch_to_be_read_again(harness: RealM01Harness) -> None:
+    """Invariant: a poll that fails part-way retries its batch rather than skipping it.
+
+    The cursor is advanced only after the batch has been applied. Asserted by making the apply
+    fail once: the events must still be there on the next poll. Without the ordering, the cursor
+    would already be past them and this process would never see that suspension again.
+    """
+    session = await _admitted_admin(harness)
+    harness.suspend_leaving_the_cache_stale("A")
+    boom = RuntimeError("the apply failed")
+
+    def fail_once() -> None:
+        harness.resolver.invalidate_all = original  # type: ignore[method-assign]
+        raise boom
+
+    original = harness.resolver.invalidate_all
+    harness.resolver.invalidate_all = fail_once  # type: ignore[method-assign,assignment]
+    with pytest.raises(RuntimeError):
+        await _poll_tenancy(harness)
+    assert await _code(harness.resolve(session)) is None  # nothing was applied ...
+    assert await _poll_tenancy(harness) >= 1  # ... and the batch is still unread
+    assert await _code(harness.resolve(session)) == "tenant.suspended"
+
+
+async def test_the_refresh_loop_survives_a_failing_round(harness: RealM01Harness) -> None:
+    """Invariant: a failed poll must not end the loop.
+
+    The one thing that must never happen is a process that stops invalidating for the rest of its
+    life, because nothing downstream looks wrong when it does. The first round here raises; the
+    loop must still be running to apply the event that arrives after it.
+    """
+    session = await _admitted_admin(harness)
+    calls: list[int] = []
+    failed = asyncio.Event()
+    real = harness.resolver.refresh_once
+
+    async def fail_then_work() -> int:
+        calls.append(1)
+        if len(calls) == 1:
+            failed.set()
+            raise RuntimeError("the first round failed")
+        return await real()
+
+    harness.resolver.refresh_once = fail_then_work  # type: ignore[method-assign]
+    async with cache_refresh(harness.resolver, interval=0.01):
+        # Planted only after the failure, so the refusal cannot have come from the catch-up that
+        # runs before the first round: the event does not exist yet when that reads.
+        await asyncio.wait_for(failed.wait(), timeout=15)
+        harness.suspend_leaving_the_cache_stale("A")
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                await harness.resolver.resolve_value(session.access_token)
+            except ApiError as exc:
+                assert exc.code == "tenant.suspended"
+                break
+            assert time.monotonic() < deadline, f"the loop stopped after {len(calls)} rounds"
+            await asyncio.sleep(0.05)
+    assert len(calls) > 1  # it did fail once, and it did keep going
+
+
+def test_an_unusable_interval_is_replaced_rather_than_raised_on() -> None:
+    """Every value a wait cannot accept resolves to the default instead.
+
+    Tested directly rather than by running the loop with a bad interval. That integration form
+    cannot be bounded: with the check removed the loop never reaches a suspension point, so it
+    starves the event loop, and a deadline inside the same loop is never scheduled to fire. The
+    test hangs rather than failing -- measured, it wedged a run for fourteen minutes.
+    """
+    assert _usable_interval(0.25) == 0.25
+    for unusable in ["every so often", None, 0, -1.0, float("nan"), float("inf"), 10**400]:
+        assert _usable_interval(unusable) == DEFAULT_REFRESH_S, unusable  # type: ignore[arg-type]
+    # A wait does accept True -- asyncio.sleep(True) sleeps a second. It is refused because an
+    # interval of True is a type confusion at the call site, which is a different reason.
+    assert _usable_interval(True) == DEFAULT_REFRESH_S  # type: ignore[arg-type]
+
+
+async def test_an_event_during_a_lookup_is_not_undone_by_that_lookup(
+    harness: RealM01Harness,
+) -> None:
+    """The race the invalidation generation exists for.
+
+    A lookup reads the tenant's state, then awaits. If the suspension lands in that gap, the poll
+    reads it, clears the cache and **moves its cursor past it**. The lookup then resumes holding an
+    answer computed from the older state, and writing it into the cache reinstates exactly what the
+    event dropped -- with no later event to correct it, so the suspension stands admitted until the
+    entry expires. The in-flight request keeps its answer; it must not keep the cache.
+
+    Forced rather than raced: M2's read is held open until the event has been applied.
+    """
+    harness.resolver._ttl = 600.0
+    await harness.member("adm@example.com", "A", "admin")
+    adm = await harness.login("adm@example.com")
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    real_state = harness.tenancy.get_tenant_state
+
+    async def held(ctx: object) -> object:
+        answer = await real_state(ctx)  # type: ignore[arg-type]
+        reading.set()
+        await release.wait()
+        return answer
+
+    harness.tenancy.get_tenant_state = held  # type: ignore[assignment,method-assign]
+    lookup = asyncio.create_task(harness.resolver.resolve_value(adm.access_token))
+    await asyncio.wait_for(reading.wait(), timeout=15)
+    # The event lands, is applied, and its cursor moves on -- all while the lookup is suspended.
+    harness.suspend_leaving_the_cache_stale("A")
+    assert await _poll_tenancy(harness) >= 1
+    release.set()
+    harness.tenancy.get_tenant_state = real_state  # type: ignore[method-assign]
+    await lookup  # the in-flight request is still answered
+    assert await _code(harness.resolve(adm)) == "tenant.suspended"  # and nothing stale was kept
+
+
+async def test_a_tenant_scoped_event_during_a_lookup_is_not_undone_either(
+    harness: RealM01Harness,
+) -> None:
+    """The same race, via ``invalidate_tenant`` rather than ``invalidate_all``.
+
+    M1's own events route to the tenant-scoped invalidation, so the generation has to move for
+    that path too. Without it the whole-cache path is guarded and this one silently is not, which
+    is worse than neither being guarded: the next reader finds a generation and stops looking.
+    """
+    harness.resolver._ttl = 600.0
+    await harness.member("adm@example.com", "A", "admin")
+    adm = await harness.login("adm@example.com")
+    invitation = await harness.invite("new@example.com", "viewer")
+    inviter = await harness.member_context("inviter-a@example.com", "A")
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    real_state = harness.tenancy.get_tenant_state
+
+    async def held(ctx: object) -> object:
+        answer = await real_state(ctx)  # type: ignore[arg-type]
+        reading.set()
+        await release.wait()
+        return answer
+
+    harness.tenancy.get_tenant_state = held  # type: ignore[assignment,method-assign]
+    lookup = asyncio.create_task(harness.resolver.resolve_value(adm.access_token))
+    await asyncio.wait_for(reading.wait(), timeout=15)
+    # revoke_invitation reads the tenant's state too, so the gate has to let it past -- holding
+    # every caller deadlocks the test against itself.
+    harness.tenancy.get_tenant_state = real_state  # type: ignore[method-assign]
+    await harness.identity.revoke_invitation(inviter, invitation.invitation_id)
+    harness.tenancy.states[harness.tenant("A")] = "suspended"
+    assert await harness.resolver.poll_identity_outbox() >= 1
+    release.set()
+    await lookup
+    assert await _code(harness.resolve(adm)) == "tenant.suspended"
+
+
+async def test_the_refresh_loop_waits_on_the_resolved_interval_not_the_given_one(
+    harness: RealM01Harness,
+) -> None:
+    """The validator is wired into the loop, not merely present beside it.
+
+    Testing ``_usable_interval`` alone leaves the production call removable with every test still
+    green -- the loop would go back to failing on every pass, which is what the validator exists to
+    prevent. This asserts what the loop actually waits on.
+    """
+    waits: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def record(delay: float, *a: object, **k: object) -> None:
+        waits.append(delay)
+        await real_sleep(0, *a, **k)  # type: ignore[arg-type]
+
+    harness.resolver.catch_up = _nothing  # type: ignore[method-assign]
+    harness.resolver.refresh_once = _nothing  # type: ignore[method-assign]
+    asyncio.sleep = record  # type: ignore[assignment]
+    try:
+        task = asyncio.create_task(harness.resolver.refresh_forever("every so often"))  # type: ignore[arg-type]
+        for _ in range(200):
+            if waits:
+                break
+            await real_sleep(0.01)
+        task.cancel()
+    finally:
+        asyncio.sleep = real_sleep  # type: ignore[assignment]
+    assert waits, "the loop never waited"
+    assert waits[0] == DEFAULT_REFRESH_S, waits[0]

@@ -1,0 +1,133 @@
+[project]
+name = "oaf-api"
+version = "0.8.3"
+description = "OpenAgenticFramework API"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.162.0",
+    "httpx>=0.28",
+    "alembic>=1.13",
+    "oaf-kernel",
+    "psycopg[binary]>=3.3.6",
+    "pydantic-settings>=2.16.2",
+    "sqlalchemy>=2.0",
+    "uvicorn>=0.54.0",
+    "python-multipart>=0.0.20",
+    "argon2-cffi>=25.1.0",
+    "pyjwt[crypto]>=2.10",
+    "jsonschema>=4.26",
+]
+
+# The image's entry point. A console script rather than a copied file, so it ships in the installed
+# package and the Dockerfile needs no COPY of its own.
+[project.scripts]
+oaf-entrypoint = "oaf_api.entrypoint:main"
+# The module event worker (oaf-api#14; architecture section 1), logging in as oaf_worker.
+oaf-worker = "oaf_api.events.worker:main"
+# M17's operator commands (contract M17 section 2b, oaf-api#133). The name is fixed: the install's
+# compose file runs `["oaf-admin", "first-boot"]`, and `docker compose up -d` exits 1 when a
+# service's first argv word is not in its image.
+oaf-admin = "oaf_api.m17_setup.commands.oaf_admin:main"
+# The scheduled-job runner (oaf-api#24; owner decision D1 option A). It logs in as oaf_sweeper and
+# refuses any other role.
+oaf-sweeper = "oaf_api.scheduler.main:main"
+# M18's maintenance pass (oaf-api#30): tenant byte purge, installation sweep, purge health. It logs
+# in as oaf_maint and refuses any other role.
+oaf-files-maintenance = "oaf_api.m18_files.maintenance:main"
+# The migrate step's platform package install (oaf-api#556): after the migrations, as the migrate
+# login (oaf_owner) only, it installs the signed oaf/builtin and oaf/assistant the image carries.
+oaf-platform-install = "oaf_api.m05_tools.platform_install:main"
+
+# oaf-migrate (oaf-kernel) finds the bootstrap step and the post-upgrade guard here.
+[project.entry-points."oaf_kernel.migrate_hooks"]
+bootstrap = "oaf_api.db.bootstrap:main"
+guard = "oaf_api.db.guard.check:migrate_hook"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/oaf_api"]
+
+# The public API document and the versions file ship inside the package (served by /v1/openapi.json).
+[tool.hatch.build.targets.wheel.force-include]
+"openapi/v1.json" = "oaf_api/openapi/v1.json"
+"openapi/versions.json" = "oaf_api/openapi/versions.json"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+# The image runs on Linux only, and typeshed declares os.getresuid/getresgid for Linux alone, so an
+# unqualified run disagrees with itself across the fleet's machines: clean on the runners, five
+# errors in entrypoint.py on an arm64 Mac. Pinning the platform makes `mypy src` a defined check
+# rather than a question about the host it was run on. It is identical on Linux.
+platform = "linux"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# `install`: a test that brings up a whole disposable install with docker compose (contract M17
+# section 7 *Commands*). Registered here so `-m install` is a selection and not a typo that
+# silently matches nothing. The job that runs them is `.github/workflows/install.yml`
+# (oaf-api#247), and `docs/operations/install-evidence.md` says what its result means.
+markers = [
+    "install: brings up a disposable install with docker compose (oaf-api#247)",
+    # `e2e`: the ADR 0009 cross-site session gate -- Playwright across three engines against two
+    # deployment layouts, serving the published oaf-ui image (oaf-api#132). Registered here for the
+    # same reason `install` is: under `--strict-markers` an unregistered marker is an error, so a
+    # typo in `pytest.mark.e2` would leave the case unmarked -- the ordinary suite would then run
+    # it (and fail, having no browser), while `--e2e` would select nothing and report success.
+    # The flag that selects them is `--e2e`, defined in tests/e2e/conftest.py, NOT a marker
+    # expression here: see the note below on why `-m "not install"` is deliberately absent. The
+    # same argument applies unchanged to this one.
+    "e2e: the ADR 0009 cross-site session gate; needs docker, Playwright and a published oaf-ui image (oaf-api#132)",
+]
+# `--strict-markers`: an unregistered marker is an error rather than a warning. It is the precise
+# shape this ticket is about -- a typo in `pytest.mark.instal` would leave the test unmarked, so
+# the ordinary suite would run it (and fail, having no docker), while `-m install` would select
+# nothing and report success. Measured before adding it: the only markers in this repository are
+# `parametrize`, `usefixtures`, `xfail` and `install`.
+#
+# **What is NOT here, deliberately: `-m "not install"`.** It looks like the obvious way to exclude
+# a suite that needs docker, and it is **replaceable**: `pytest -m "not slow"` is one `-m`, the
+# last one wins, and the exclusion silently disappears -- an ordinary run then tries to bring up a
+# whole install. The exclusion is in tests/commands/conftest.py instead, behind an explicit
+# `--install` flag, so it cannot be turned off by a command line that was about something else.
+#
+# `-rfs`: print the short summary for failures AND skips. A skip is only evidence if its reason is
+# in the output -- measured, plain `-q` prints "4 skipped" and nothing about why, which is a bare
+# count a reader has to trust. tests/test_entrypoint.py carries four Linux-only cases whose reason
+# has to reach whoever runs the suite on a Mac, and a flag somebody has to remember is a flag that
+# is missing on the run that mattered. **`-rfs` and not `-rs`**: `-rs` SELECTS which summaries
+# print rather than adding one, so it prints the skip summary INSTEAD of the failure summary, and a
+# grep for `^FAILED` against such a run returns nothing while the suite is red.
+addopts = ["--strict-markers", "-rfs"]
+
+[tool.uv.sources]
+oaf-kernel = { git = "ssh://git@github.com/OpenAgenticFramework/oaf-kernel.git", rev = "443947b0a5b45bcf7f276e1d4842c8cd3ebd93ef" }
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.0",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.2",
+    "pytest-xdist>=3.6",
+    "ruff>=0.17.3",
+]
+# Deliberately NOT in `dev`. Playwright pulls three browser engines (`playwright install` fetches
+# several hundred megabytes), and every developer and every ordinary CI job would pay for them to
+# run a suite that is deselected by default. The one job that needs them asks for this group by
+# name: `.github/workflows/e2e.yml`.
+e2e = [
+    "playwright>=1.56",
+]

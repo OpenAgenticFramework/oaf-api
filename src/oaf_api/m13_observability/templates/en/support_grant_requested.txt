@@ -1,0 +1,10 @@
+Subject: Someone has asked for support access
+
+Hello,
+
+Support access to your workspace has been requested. Nobody can see your data until you
+allow it. Review the request here:
+
+{link}
+
+If you do nothing, the request expires on its own and no access is given.
