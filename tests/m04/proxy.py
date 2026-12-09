@@ -215,11 +215,31 @@ class FakeEgressProxy:
             return OutboundResponse(
                 status=status, headers={"content-type": "application/json"}, body=body
             )
+        if target.kind == "ollama" and urlsplit(request.url).path.endswith("/api/show"):
+            return self._ollama_show(target.kind, request)
         names = tuple(m.model_name for m in FIXTURE_MODELS[target.kind])
         return OutboundResponse(
             status=200,
             headers={"content-type": "application/json"},
             body=listing_body(target.kind, names),
+        )
+
+    @staticmethod
+    def _ollama_show(kind: ProviderKind, request: OutboundRequest) -> OutboundResponse:
+        """``/api/show`` for a fixture model, carrying only the field M4 reads, in the shape Ollama
+        0.35 answers (``tests/m04/ollama_capture.json``): what the fixture says the model is."""
+        name = json.loads(request.body or b"{}").get("model")
+        found = {m.model_name: m for m in FIXTURE_MODELS[kind]}.get(name)
+        if found is None:
+            body = {"error": f"model '{name}' not found"}
+            return OutboundResponse(status=404, body=base64.b64encode(json.dumps(body).encode()))
+        capabilities = ["embedding"] if found.capabilities.embeddings else ["completion"]
+        if found.capabilities.tools:
+            capabilities.append("tools")
+        return OutboundResponse(
+            status=200,
+            headers={"content-type": "application/json"},
+            body=base64.b64encode(json.dumps({"capabilities": capabilities}).encode()),
         )
 
     def _raw_answer(self, tenant_id: str, target: KeyTestTarget) -> tuple[int, bytes] | None:

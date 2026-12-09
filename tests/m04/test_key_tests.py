@@ -18,6 +18,8 @@ the half the suite cannot see and the half R18 and M10's rule 2 are about:
 * a keyless provider sends one request, because it has nothing to protect.
 """
 
+import json
+
 import pytest
 from oaf_kernel.contracts.m04_providers import ProviderCreate
 from oaf_kernel.errors import ApiError
@@ -27,6 +29,7 @@ from tests.m04.harness import RealProvidersHarness
 
 KEY = "sk-planted-requests-0123456789abcd"
 LAN = "http://ollama.lan:11434"
+SHOW = "/api/show"
 COMPATIBLE = "https://llm.example.com/v1"
 
 # Kind -> the listing URL and the headers that carry no secret (glue M04 ruling 4's table), with
@@ -71,7 +74,7 @@ async def test_the_listing_request_is_the_one_the_ruling_names(
 ) -> None:
     await _create(harness, kind)
     url, headers, auth = EXPECTED[kind]
-    sent = harness.proxy.sent
+    sent = [s for s in harness.proxy.sent if not s.request.url.endswith(SHOW)]
     assert sent, "nothing reached the egress proxy: the key test did not go through M10"
     # A keyless kind sends one request; a keyed one vets the address first, carrying nothing.
     assert len(sent) == (1 if auth is None else 2), [s.request.url for s in sent]
@@ -103,7 +106,26 @@ async def test_no_request_ever_carries_the_key_outside_injected_headers(
     for one in harness.proxy.sent:
         assert KEY not in repr(one.request.headers)
         assert KEY not in one.request.url
-        assert one.request.body is None
+        if one.request.url.endswith(SHOW):
+            assert KEY.encode() not in (one.request.body or b"")
+        else:
+            assert one.request.body is None
+
+
+async def test_an_ollama_listing_asks_each_model_what_it_can_do(
+    harness: RealProvidersHarness,
+) -> None:
+    """The fixture listing carries no ``capabilities``, as an older Ollama's does, so each model is
+    asked through the proxy, keyless, and the answer decides ``tools``."""
+    await _create(harness, "ollama")
+    shows = [s for s in harness.proxy.sent if s.request.url.endswith(SHOW)]
+    names = sorted(json.loads(s.request.body or b"")["model"] for s in shows)
+    assert names == ["fixture-local-chat", "fixture-local-embed"]
+    for one in shows:
+        assert one.request.method == "POST"
+        assert one.request.url == f"{LAN}{SHOW}"
+        assert one.request.route_kind == "key_test"
+        assert not one.carries_a_credential
 
 
 async def test_a_refused_address_is_vetted_without_the_key_and_reads_nothing(

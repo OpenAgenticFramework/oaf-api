@@ -30,9 +30,19 @@ That is what makes "a refused address reads no key and stores nothing" true of t
 not only of the fake. The cost is one unauthenticated request per key test, and the way to remove
 it is an M10 operation that vets an address without fetching — raised on oaf-api#17 rather than
 worked around here.
+
+**Asking an Ollama what each model can do** (:meth:`KeyTests.ollama_tools`) is one more keyless
+request per model whose listing entry did not say. Each goes through the proxy like the listing did,
+and is bounded three ways: at most :data:`OLLAMA_SHOW_MAX` models, :data:`OLLAMA_SHOW_CONCURRENCY`
+at a time, :data:`OLLAMA_SHOW_TIMEOUT_S` each and :data:`OLLAMA_SHOW_BUDGET_S` for all of them. A
+model whose answer did not come back in time, or came back as anything but a readable answer,
+keeps ``tools`` unknown and the model table answers for it.
 """
 
-from dataclasses import dataclass
+import asyncio
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from oaf_kernel.context import TenantContext
@@ -48,7 +58,14 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.providers.types import ProviderKind
 from pydantic import SecretStr
 
-from oaf_api.m04_providers.catalogue import auth_header, listing_request
+from oaf_api.m04_providers.catalogue import (
+    OLLAMA_SHOW_MAX,
+    Listed,
+    auth_header,
+    listing_request,
+    ollama_show_request,
+    parse_ollama_show,
+)
 
 __all__ = [
     "KeyTestFetch",
@@ -62,6 +79,14 @@ __all__ = [
 # Every refusal and every failure of a fetch answers this one code, with no details (R18), and
 # this module answers one ``provider.unreachable`` for it (Ruling 4, ruled 2026-11-03).
 PROVIDER_UNREACHABLE = "provider.unreachable"
+#: ``/api/show`` requests to one Ollama in flight at once.
+OLLAMA_SHOW_CONCURRENCY = 4
+#: Seconds for one ``/api/show``; the proxy's own limit is longer and is the backstop.
+OLLAMA_SHOW_TIMEOUT_S = 5.0
+#: Seconds for all of one listing's ``/api/show`` requests together, so a key test stays bounded.
+OLLAMA_SHOW_BUDGET_S = 15.0
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -167,3 +192,49 @@ class KeyTests:
                 # becomes an oracle for what the installation can reach (R18).
                 raise ApiError(PROVIDER_UNREACHABLE, status=502) from None
             raise
+
+    async def ollama_tools(
+        self,
+        ctx: TenantContext,
+        target: KeyTestTarget,
+        base_url: str | None,
+        models: Sequence[Listed],
+    ) -> list[Listed]:
+        """``models`` with ``tools`` filled from ``/api/show`` where the listing left it unknown.
+
+        Never raises for a model it could not ask about: that model keeps ``tools=None``.
+        """
+        unknown = [m.name for m in models if m.tools is None][:OLLAMA_SHOW_MAX]
+        if not unknown:
+            return list(models)
+        gate = asyncio.Semaphore(OLLAMA_SHOW_CONCURRENCY)
+
+        async def one(name: str) -> bool | None:
+            async with gate:
+                method, url, headers, body = ollama_show_request(base_url, name)
+                try:
+                    request = OutboundRequest(
+                        method=method,
+                        url=url,
+                        route_kind="key_test",
+                        headers=headers,
+                        body=body,
+                    )
+                    async with asyncio.timeout(OLLAMA_SHOW_TIMEOUT_S):
+                        response = await self.send(ctx, target, request)
+                except Exception as exc:  # one model's answer never fails the listing
+                    logger.info("ollama /api/show not read: %s", type(exc).__name__)
+                    return None
+                if not 200 <= response.status < 300:
+                    return None
+                return parse_ollama_show(response.body)
+
+        tasks = {name: asyncio.create_task(one(name)) for name in unknown}
+        done, pending = await asyncio.wait(tasks.values(), timeout=OLLAMA_SHOW_BUDGET_S)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        found = {name: task.result() for name, task in tasks.items() if task in done}
+        return [
+            replace(m, tools=found[m.name]) if found.get(m.name) is not None else m for m in models
+        ]

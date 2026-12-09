@@ -627,6 +627,9 @@ class PostgresProviders:
             # Reached, and did not say what it offers. Storing an empty catalogue over a working
             # one would be worse than answering that we could not get one.
             raise ApiError(_UNREACHABLE, status=502)
+        if target.kind == "ollama":
+            # The listing names a model; whether it takes tools is Ollama's to say (catalogue.py).
+            models = await self._key_tests.ollama_tools(ctx, target, base_url, models)
         return _Outcome(error=None, models=tuple(models))
 
     def _models_of(
