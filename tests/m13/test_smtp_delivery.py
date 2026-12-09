@@ -135,6 +135,51 @@ async def test_plaintext_to_a_public_address_says_why(harness: RealObservability
     assert await queue.email_delivery_configured() is False
 
 
+async def test_a_message_given_up_on_is_shown_to_the_operator_and_audited(
+    harness: RealObservabilityHarness,
+) -> None:
+    """A mail that runs out of attempts was dropped silently: the person who caused it saw it as
+    sent, and only a log line said otherwise. Now ``getEmailDelivery`` counts it with its
+    template and reason, and the operator's audit stream has an entry -- neither names the address
+    or carries the body."""
+    from oaf_api.m13_observability.email import MAX_ATTEMPTS
+
+    async with LocalSmtpServer(refuse_rcpt=True) as smtp:
+        await configure(harness, smtp.port)
+        await harness.sign_up("dropped@example.test")
+        before = await sender(harness).delivery_settings()
+        assert (before["failed_last_day"], before["last_failure"]) == (0, None)
+        for _ in range(MAX_ATTEMPTS):
+            assert await sender(harness).deliver_queued() == 0
+    [state] = harness.su.execute("SELECT state FROM m13_observability.outgoing_email").fetchall()
+    assert state == ("failed",)
+
+    after = await sender(harness).delivery_settings()
+    assert after["failed_last_day"] == 1
+    assert after["last_failure"] is not None
+    assert {k: after["last_failure"][k] for k in ("template", "reason")} == {
+        "template": "verify_email",
+        "reason": "smtp_refused",
+    }
+    dropped = [e for e in harness.installation_entries() if e.action == "email_delivery.failed"]
+    assert len(dropped) == 1
+    assert (dropped[0].actor.kind, dropped[0].target_kind) == ("system", "email")
+    assert dropped[0].after == {"template": "verify_email", "reason": "smtp_refused"}
+    assert "dropped@example.test" not in str(dropped[0]) + str(after)
+
+
+async def test_a_retry_that_has_attempts_left_is_not_reported(
+    harness: RealObservabilityHarness,
+) -> None:
+    async with LocalSmtpServer(refuse_rcpt=True) as smtp:
+        await configure(harness, smtp.port)
+        await harness.sign_up("retry@example.test")
+        assert await sender(harness).deliver_queued() == 0
+    settings = await sender(harness).delivery_settings()
+    assert (settings["failed_last_day"], settings["last_failure"]) == (0, None)
+    assert not [e for e in harness.installation_entries() if e.action == "email_delivery.failed"]
+
+
 async def test_configured_needs_every_setting(harness: RealObservabilityHarness) -> None:
     ctx = await harness.operator_context()
     queue = QueuedEmail(
@@ -308,6 +353,8 @@ async def test_the_route_takes_the_credential_and_never_returns_it(
         "port": 465,
         "tls": "implicit",
         "last_test_ok": None,
+        "failed_last_day": 0,
+        "last_failure": None,
     }
     assert PLANTED not in put.text + got.text
     assert (refused.status_code, refused.json()["error"]["code"]) == (

@@ -167,9 +167,19 @@ class UsagePage(Page[UsageRow]):
     model_config = ConfigDict(title="UsagePage")
 
 
+class EmailFailure(BaseModel):
+    """The newest message given up on: which kind of mail and why, never the address."""
+
+    template: str
+    reason: str
+    queued_at: datetime
+
+
 class EmailDeliveryView(BaseModel):
     """What the operator may see. Never the credential, and never the secret's id, which is of no
-    use to a reader. ``last_test_ok`` is ``None`` when nobody has tested the setting yet."""
+    use to a reader. ``last_test_ok`` is ``None`` when nobody has tested the setting yet.
+    ``failed_last_day`` counts messages given up on after their last attempt in the last 24 hours,
+    and ``last_failure`` is the newest of them at any time, so a dropped mail is not silent."""
 
     configured: bool
     from_address: str | None
@@ -177,6 +187,8 @@ class EmailDeliveryView(BaseModel):
     port: int | None = None
     tls: TlsMode | None = None
     last_test_ok: bool | None
+    failed_last_day: int = 0
+    last_failure: EmailFailure | None = None
 
 
 class SmtpCredential(BaseModel):

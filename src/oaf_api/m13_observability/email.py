@@ -155,6 +155,18 @@ _RETRY = text(
     "SET attempts = attempts + 1, last_error = :error, claimed_at = NULL "
     "WHERE id = :id AND state = 'queued' AND claimed_at = :claimed_at"
 )
+# Messages given up on in the last day, and the newest of them, for ``getEmailDelivery``: a mail
+# that is dropped after its last attempt must not be dropped silently (the operator is the one who
+# can fix the server). The template and the reason only, never the address or the body.
+_FAILED_RECENT = text(
+    "SELECT count(*) AS failed, max(created_at) AS newest "
+    "FROM m13_observability.outgoing_email "
+    "WHERE state = 'failed' AND created_at > now() - interval '1 day'"
+)
+_LAST_FAILED = text(
+    "SELECT template, last_error, created_at FROM m13_observability.outgoing_email "
+    "WHERE state = 'failed' ORDER BY created_at DESC, id DESC LIMIT 1"
+)
 # The header of every link still sealed in the queue, counted: M3 reads the version out of it
 # (``installation_value_version``), so this module never parses M3's blob format itself.
 _SEALED_HEADS = text(
@@ -503,7 +515,17 @@ class QueuedEmail:
         credential, and never the secret's id, which is of no use to a reader."""
         async with no_tenant_transaction(self._engine) as conn:
             row = (await conn.execute(_CONFIGURED)).one()
+            recent = (await conn.execute(_FAILED_RECENT)).one()
+            last = (await conn.execute(_LAST_FAILED)).one_or_none()
         return {
+            "failed_last_day": int(recent.failed),
+            "last_failure": None
+            if last is None
+            else {
+                "template": last.template,
+                "reason": failure_reason(last.last_error),
+                "queued_at": last.created_at,
+            },
             "configured": bool(row.configured),
             "from_address": row.from_address,
             "host": row.host,
@@ -694,11 +716,22 @@ class QueuedEmail:
                 # The reason, never the message: a body carries the opened link at this point.
                 reason = type(exc).__name__
                 logger.warning("email delivery failed (%s), attempt %d", reason, row.attempts + 1)
-                statement = _FAILED if row.attempts + 1 >= MAX_ATTEMPTS else _RETRY
+                final = row.attempts + 1 >= MAX_ATTEMPTS
+                statement = _FAILED if final else _RETRY
                 async with no_tenant_transaction(self._engine) as conn:
-                    await conn.execute(
+                    settled = await conn.execute(
                         statement,
                         {"id": row.id, "error": reason, "claimed_at": row.claimed_at},
+                    )
+                if final and settled.rowcount == 1:
+                    # Given up on: said on the operator's stream, so a dropped mail is not silent.
+                    # The template and the reason, never the address or the body.
+                    await self._record(
+                        None,
+                        action="email_delivery.failed",
+                        target_kind="email",
+                        target_id=str(row.id),
+                        after={"template": row.template, "reason": failure_reason(reason)},
                     )
                 continue
             async with no_tenant_transaction(self._engine) as conn:
@@ -726,7 +759,13 @@ class QueuedEmail:
             raise ApiError("notify.email_settings_invalid", status=status) from None
 
     async def _record(
-        self, ctx: TenantContext | None, *, action: str, target_kind: str, target_id: str
+        self,
+        ctx: TenantContext | None,
+        *,
+        action: str,
+        target_kind: str,
+        target_id: str,
+        after: dict[str, Any] | None = None,
     ) -> None:
         actor = (
             Actor(kind="system", id=SYSTEM_ACTOR)
@@ -744,11 +783,27 @@ class QueuedEmail:
                 target_kind=target_kind,
                 target_id=target_id,
                 before=None,
-                after=None,
+                after=after,
                 at=datetime.now(UTC),
                 request_id=new_id("req") if ctx is None else ctx.request_id,
             ),
         )
+
+
+def failure_reason(error: str | None) -> str:
+    """The fixed reason word (``smtp_connect_failed``, ``smtp_auth_refused``...) for a stored
+    ``last_error``, which holds the error's class name. Anything else is ``smtp_failed``."""
+    for kind in _FAILURE_KINDS:
+        if kind.__name__ == error:
+            return kind.kind
+    return SmtpDeliveryError.kind
+
+
+def _subclasses(cls: type[SmtpDeliveryError]) -> list[type[SmtpDeliveryError]]:
+    return [cls, *(k for sub in cls.__subclasses__() for k in _subclasses(sub))]
+
+
+_FAILURE_KINDS = _subclasses(SmtpDeliveryError)
 
 
 def _server(settings: Any) -> SmtpServer:
