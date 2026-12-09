@@ -79,7 +79,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Final
 
-from oaf_kernel.contracts.m04_providers import HeaderInjection, SigV4Injection
+from oaf_kernel.contracts.m04_providers import HeaderInjection, NoInjection, SigV4Injection
 from oaf_kernel.contracts.m10_runner import FetchMethod
 from oaf_kernel.providers.types import (
     PROTOCOL_BY_KIND,
@@ -378,16 +378,19 @@ def chat_base_url(kind: ProviderKind, base_url: str | None, region: str | None) 
     return found
 
 
-def injection(kind: ProviderKind, region: str | None) -> HeaderInjection | SigV4Injection:
+def injection(
+    kind: ProviderKind, region: str | None
+) -> HeaderInjection | SigV4Injection | NoInjection:
     """How the broker adds this kind's credential on the way out (ruling R22)."""
     if kind == "bedrock":
         assert region is not None, "a bedrock provider carries a region"
         return SigV4Injection(region=region)
     auth = _AUTH_HEADER[kind]
     if auth is None:
-        # A keyless provider still needs an injection kind in the route table; the broker has
-        # nothing to put in the header and the route carries no secret either way.
-        return HeaderInjection(header="Authorization", scheme="Bearer")
+        # A keyless kind (Ollama) says so in its route: the broker injects nothing and reads no
+        # secret. A header injection here made the broker ask the vault for a key that never
+        # existed, and every agent run on the provider was refused.
+        return NoInjection()
     header, scheme = auth
     return HeaderInjection(header=header, scheme=scheme)
 
