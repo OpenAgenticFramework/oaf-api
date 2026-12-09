@@ -17,6 +17,7 @@ import re
 import pytest
 from oaf_kernel.errors import ApiError
 
+from oaf_api.m02_tenancy.access import SUPPORT_GRANT_REQUESTED_PARAMS
 from oaf_api.m13_observability.alerts import ALERT_PARAMS
 from oaf_api.m13_observability.consumers import BUYER_RESTORED_PARAMS
 from oaf_api.m13_observability.email import (
@@ -38,8 +39,10 @@ PHASE_1 = (
     "buyer_restored",
 )
 # The ones that carry a link the reader has to follow. ``buyer_restored`` does not: it tells the
-# publisher which buyer came back, and the console has no page for one buyer to link to.
-LINKED = tuple(t for t in PHASE_1 if t != "buyer_restored")
+# publisher which buyer came back, and the console has no page for one buyer to link to. Nor does
+# ``support_grant_requested``: its consumer passes no link (there is no page for a request), and a
+# template that asked for one mailed the text ``{link}`` to the buyer's owners.
+LINKED = tuple(t for t in PHASE_1 if t not in ("buyer_restored", "support_grant_requested"))
 # Phase 2's (oaf-api#37): carries no link, it names the subject by id.
 PHASE_2 = ("alert",)
 # Phase 4's (oaf-api#63): a pending action's summary and the recipient's own approval link.
@@ -84,7 +87,7 @@ def test_every_template_carries_its_link_and_is_really_translated(template: str)
 def test_the_linked_and_unlinked_templates_are_both_non_empty() -> None:
     """The parametrisation above splits on ``LINKED``; an empty half is an empty answer sheet."""
     assert LINKED
-    assert set(SHIPPED) - set(LINKED) == {"buyer_restored", "alert"}
+    assert set(SHIPPED) - set(LINKED) == {"buyer_restored", "alert", "support_grant_requested"}
 
 
 def test_buyer_restored_takes_exactly_the_parameters_its_consumer_passes() -> None:
@@ -97,6 +100,19 @@ def test_buyer_restored_takes_exactly_the_parameters_its_consumer_passes() -> No
 def test_alert_takes_exactly_the_parameters_its_consumer_passes() -> None:
     for language in LANGUAGES:
         assert _placeholders("alert", language) == ALERT_PARAMS, language
+
+
+def test_support_grant_requested_renders_whole_with_what_its_consumer_passes() -> None:
+    """Rendered exactly as the consumer sends it, the text has no placeholder left -- in
+    particular no ``{link}``, which nothing fills when no link is passed and so reached the mail
+    as written."""
+    for language in LANGUAGES:
+        assert _placeholders("support_grant_requested", language) == set(
+            SUPPORT_GRANT_REQUESTED_PARAMS
+        ), language
+        body = render("support_grant_requested", language, dict(SUPPORT_GRANT_REQUESTED_PARAMS))
+        assert "{" not in body and "}" not in body, (language, body)
+        assert body.startswith("Subject: "), language
 
 
 def test_buyer_restored_keeps_the_buyer_name_out_of_the_subject() -> None:

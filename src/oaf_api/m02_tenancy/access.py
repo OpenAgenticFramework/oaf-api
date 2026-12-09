@@ -727,14 +727,19 @@ class PublisherAccessMixin:
         return _page(rows, params, lambda r: _grant(r, name, from_uuid(r.buyer_id, "ten")))
 
 
+# What the support-request mail is rendered with: nothing. The template takes no placeholder.
+SUPPORT_GRANT_REQUESTED_PARAMS: dict[str, str] = {}
+
+
 class SupportGrantRequestMail:
     """The buyer-side consumer of ``tenancy.support_grant.requested`` (M02 section 4, ruled
     2026-11-01): run as a ``job`` bound to the buyer, it mails each of the buyer's owners and admins
     the ``support_grant_requested`` template in the member's own language, and nobody else.
 
     ``send_email`` answering ``not_configured`` is not a failure: the grant exists either way and
-    the buyer sees it in ``listSupportGrants``. The template's review link is not filled: sealing a
-    link needs M3 in this process, which only the internal listener holds today.
+    the buyer sees it in ``listSupportGrants``. The mail carries no link: the console has no page
+    for a support request yet, and the template asks for nothing beyond what is passed here
+    (``SUPPORT_GRANT_REQUESTED_PARAMS``), so no placeholder is left standing in the text.
     """
 
     def __init__(self, members: MembersWithRole, email: SendsEmail) -> None:
@@ -749,7 +754,11 @@ class SupportGrantRequestMail:
             language: Literal["en", "es"] = "es" if contact.language == "es" else "en"
             results.append(
                 await self._email.send_email(
-                    ctx, "support_grant_requested", contact.email, language, {}
+                    ctx,
+                    "support_grant_requested",
+                    contact.email,
+                    language,
+                    dict(SUPPORT_GRANT_REQUESTED_PARAMS),
                 )
             )
         return results

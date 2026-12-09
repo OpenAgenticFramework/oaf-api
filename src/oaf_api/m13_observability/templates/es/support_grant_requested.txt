@@ -2,9 +2,7 @@ Subject: Alguien pidió acceso de soporte
 
 Hola:
 
-Se solicitó acceso de soporte a tu espacio de trabajo. Nadie puede ver tus datos
-hasta que lo autorices. Revisa la solicitud aquí:
-
-{link}
+Se solicitó acceso de soporte a tu espacio de trabajo. Nadie puede ver tus datos hasta
+que un propietario o administrador de tu espacio de trabajo lo autorice.
 
 Si no haces nada, la solicitud expira por sí sola y no se concede ningún acceso.
