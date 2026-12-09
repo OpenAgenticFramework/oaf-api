@@ -16,7 +16,7 @@ so this module builds the one request itself and reads the one answer.
 | ``openrouter`` | ``<base>/models`` |
 | ``gemini`` | ``<base>/v1beta/models`` |
 | ``openai_compatible`` | ``<base>/models`` |
-| ``ollama`` | ``<base>/api/tags``, with no auth |
+| ``ollama`` | ``<base>/api/tags``, with no auth, then ``POST <base>/api/show`` (below) |
 | ``bedrock`` | **no request at all** — see below |
 
 **Bedrock is the one kind M4 never sends a platform-side request for.** Its credential is an access
@@ -56,11 +56,20 @@ by a price almost no call pays. So a call above its threshold is under-estimated
 2x on input (6.67x at worst in the 1 December 2026 listing). The broker's hard limit reserves such
 a call at twice the base rate. Listed base rates are already the dearest of the hourly ones.
 
+**Ollama says per model whether it takes tools**, and that answer wins over the table, whose
+prefixes cannot know a renamed or custom-tagged model (``granite3.3-ctx32k``). A recent Ollama
+puts ``capabilities`` in ``/api/tags`` itself, so nothing more is asked. For an entry without it,
+``POST /api/show {"model": name}`` is asked, through the same proxy and with no credential, for at
+most :data:`OLLAMA_SHOW_MAX` models (see ``egress.py`` for the time bounds). An answer that fails,
+or that has no ``capabilities`` (an older Ollama), leaves ``tools`` unknown and the table answers,
+as it did before; it never fails the listing.
+
 The table is read as data and never trusted as code: an unknown capability name, a price that is
 not a decimal, or an entry without a prefix fails :func:`load_model_table` loudly at import rather
 than silently pricing a call wrongly.
 """
 
+import base64
 import json
 import re
 from collections.abc import Sequence
@@ -92,7 +101,9 @@ __all__ = [
     "listing_request",
     "load_model_table",
     "needs_base_url",
+    "ollama_show_request",
     "parse_listing",
+    "parse_ollama_show",
     "route_base_url",
 ]
 
@@ -161,6 +172,9 @@ _MAX_LISTED_PRICE: Final = Decimal(1)
 _INT4_MAX: Final = 2**31 - 1
 _DATED: Final = re.compile(r"-[0-9]{8}")
 _MAX_MODELS: Final = 2_000  # a listing longer than this is not a catalogue; it is a fault
+_OLLAMA_SHOW_PATH: Final = "/api/show"
+#: How many models of one Ollama listing are asked about one by one. Past these, the table answers.
+OLLAMA_SHOW_MAX: Final = 64
 
 
 #: Input, output and cached input, in USD for one token.
@@ -392,6 +406,33 @@ def is_same_model(answered: str, requested: str) -> bool:
     return answered_variant in ("", variant) and (not dated or bool(_DATED.fullmatch(dated)))
 
 
+def ollama_show_request(
+    base_url: str | None, model_name: str
+) -> tuple[FetchMethod, str, dict[str, str], bytes]:
+    """``POST <base>/api/show`` for one model: method, URL, headers and the body, base64-encoded as
+    ``OutboundRequest.body`` takes it. Ollama is keyless, so there is nothing to inject."""
+    url = route_base_url("ollama", base_url, None).rstrip("/") + _OLLAMA_SHOW_PATH
+    body = json.dumps({"model": model_name}).encode()
+    return "POST", url, {"content-type": "application/json"}, base64.b64encode(body)
+
+
+def _ollama_tools(item: Any) -> bool | None:
+    """Whether an Ollama answer's ``capabilities`` has ``tools``; ``None`` when it has none."""
+    capabilities = item.get("capabilities") if isinstance(item, dict) else None
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
+        return None
+    return "tools" in capabilities
+
+
+def parse_ollama_show(body: bytes) -> bool | None:
+    """Whether an ``/api/show`` answer says the model takes tools; ``None`` if it does not say."""
+    try:
+        raw = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    return _ollama_tools(raw)
+
+
 def _listed_price(value: Any) -> Decimal | None:
     if not isinstance(value, str) or not _LISTED_PRICE.fullmatch(value):
         return None
@@ -467,7 +508,12 @@ def parse_listing(kind: ProviderKind, body: bytes) -> list[Listed] | None:
             name = name.removeprefix(_GEMINI_PREFIX)
         name = name.strip()
         if name and name not in found:
-            found[name] = _openrouter(name, item) if kind == "openrouter" else Listed(name)
+            if kind == "openrouter":
+                found[name] = _openrouter(name, item)
+            elif kind == "ollama":
+                found[name] = Listed(name, tools=_ollama_tools(item))
+            else:
+                found[name] = Listed(name)
     if kind == "openrouter" and items and not found:
         return None
     return list(found.values())
