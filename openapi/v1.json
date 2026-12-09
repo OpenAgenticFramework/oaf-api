@@ -5462,11 +5462,16 @@
         "type": "object"
       },
       "EmailDeliveryView": {
-        "description": "What the operator may see. Never the credential, and never the secret's id, which is of no\nuse to a reader. ``last_test_ok`` is ``None`` when nobody has tested the setting yet.",
+        "description": "What the operator may see. Never the credential, and never the secret's id, which is of no\nuse to a reader. ``last_test_ok`` is ``None`` when nobody has tested the setting yet.\n``failed_last_day`` counts messages given up on after their last attempt in the last 24 hours,\nand ``last_failure`` is the newest of them at any time, so a dropped mail is not silent.",
         "properties": {
           "configured": {
             "title": "Configured",
             "type": "boolean"
+          },
+          "failed_last_day": {
+            "default": 0,
+            "title": "Failed Last Day",
+            "type": "integer"
           },
           "from_address": {
             "anyOf": [
@@ -5489,6 +5494,16 @@
               }
             ],
             "title": "Host"
+          },
+          "last_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmailFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "last_test_ok": {
             "anyOf": [
@@ -5535,6 +5550,31 @@
           "last_test_ok"
         ],
         "title": "EmailDeliveryView",
+        "type": "object"
+      },
+      "EmailFailure": {
+        "description": "The newest message given up on: which kind of mail and why, never the address.",
+        "properties": {
+          "queued_at": {
+            "format": "date-time",
+            "title": "Queued At",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "reason",
+          "queued_at"
+        ],
+        "title": "EmailFailure",
         "type": "object"
       },
       "EmailSpec": {
