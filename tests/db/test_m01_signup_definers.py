@@ -20,6 +20,7 @@ from collections.abc import Iterator
 
 import psycopg
 import pytest
+from argon2 import PasswordHasher
 from psycopg import errors
 
 from .conftest import Install
@@ -31,6 +32,8 @@ A136 = "oaf.login_memberships(uuid)"
 A137 = "oaf.check_signup_invitation(text,text)"
 A138 = "oaf.accept_invitation_at_signup(uuid,text)"
 A110 = "m01_identity.write_membership_events(uuid)"
+# oaf-ui#28: the invitation code's guess counter, A138's owner, oaf_auth only.
+TAKE_GUESS = "oaf.take_invitation_code_guess(uuid,text)"
 
 # The narrowed list of the 2026-11-03 security check (issue #128 comment), written out.
 NARROWED = {
@@ -55,6 +58,12 @@ NARROWED = {
 A138_NEEDS = {
     ("m01_identity", "invitations", "UPDATE"): {"accepted_at"},
     ("m01_identity", "users", "SELECT"): {"id", "email", "email_verified_at"},
+}
+# What ``oaf.take_invitation_code_guess`` needs beyond that (oaf-ui#28): the code's hash and its
+# guess count, and the one column it writes. Its user read uses columns already listed above.
+CODE_NEEDS = {
+    ("m01_identity", "invitations", "SELECT"): {"code_hash", "code_guesses"},
+    ("m01_identity", "invitations", "UPDATE"): {"code_guesses"},
 }
 # What A2 (``oaf.add_membership``, 0003 and 0004) still needs on the same role.
 A2_RESIDUE = {
@@ -150,7 +159,7 @@ def _snapshot(su: psycopg.Connection, tenant: uuid.UUID) -> tuple[object, ...]:
 
 @pytest.mark.parametrize(
     ("signature", "owner"),
-    [(A136, "oaf_minting"), (A137, ACCEPT), (A138, ACCEPT)],
+    [(A136, "oaf_minting"), (A137, ACCEPT), (A138, ACCEPT), (TAKE_GUESS, ACCEPT)],
 )
 def test_signup_definers_executable_by_oaf_auth_only(
     superuser: psycopg.Connection, signature: str, owner: str
@@ -179,22 +188,24 @@ def test_invitation_accept_definers_executable_only_by_oaf_auth_and_owner_has_on
             ("SELECT oaf.check_signup_invitation(%s, %s)", (token, "ana@example.com")),
             ("SELECT oaf.accept_invitation_at_signup(%s, %s)", (user, token)),
             ("SELECT * FROM oaf.login_memberships(%s)", (user,)),
+            ("SELECT oaf.take_invitation_code_guess(%s, %s)", (user, token)),
         ):
             with pytest.raises(errors.InsufficientPrivilege):
                 app.execute(statement, args)
-        for signature in (A136, A137, A138):
+        for signature in (A136, A137, A138, TAKE_GUESS):
             superuser.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO oaf_app")
         try:
             for statement, args in (
                 ("SELECT oaf.check_signup_invitation(%s, %s)", (token, "ana@example.com")),
                 ("SELECT oaf.accept_invitation_at_signup(%s, %s)", (user, token)),
                 ("SELECT * FROM oaf.login_memberships(%s)", (user,)),
+                ("SELECT oaf.take_invitation_code_guess(%s, %s)", (user, token)),
             ):
                 with pytest.raises(errors.InsufficientPrivilege) as refused:
                     app.execute(statement, args)
                 assert "not the authentication service" in str(refused.value)
         finally:
-            for signature in (A136, A137, A138):
+            for signature in (A136, A137, A138, TAKE_GUESS):
                 superuser.execute(f"REVOKE EXECUTE ON FUNCTION {signature} FROM oaf_app")
     # The control: oaf_auth itself is admitted by both the grant and the body's check.
     with psycopg.connect(install.url("oaf_auth", fresh_db), autocommit=True) as auth:
@@ -229,7 +240,7 @@ def test_invitation_accept_owner_holds_only_column_grants(superuser: psycopg.Con
     grant, no DELETE, no
     ``invited_by`` or ``created_at``, no other ``tenant_links`` column."""
     expected: dict[tuple[str, str, str], set[str]] = {}
-    for part in (NARROWED, A138_NEEDS, A2_RESIDUE):
+    for part in (NARROWED, A138_NEEDS, A2_RESIDUE, CODE_NEEDS):
         for key, columns in part.items():
             expected.setdefault(key, set()).update(columns)
     held = _column_privileges(superuser, ACCEPT)
@@ -258,6 +269,7 @@ def test_invitation_accept_owner_holds_only_column_grants(superuser: psycopg.Con
         "oaf.add_membership(text)",
         "oaf.check_signup_invitation(text,text)",
         "oaf.accept_invitation_at_signup(uuid,text)",
+        "oaf.take_invitation_code_guess(uuid,text)",
         "m01_identity.write_membership_events(uuid)",
     }
 
@@ -431,3 +443,121 @@ def test_login_memberships_reports_setting_up_while_the_signup_key_is_pending(
     assert rows == [(T_A, "owner", "deleted"), (T_B, "owner", "setting_up")]
     with pytest.raises(errors.InvalidParameterValue):
         auth_conn.execute("SELECT * FROM oaf.login_memberships(NULL)")
+
+
+# --- the invitation code's guess counter (oaf-ui#28) -------------------------------------------
+
+CODE_HASH = PasswordHasher().hash("ABCD2345")
+
+
+def _with_code(su: psycopg.Connection, token_hash: str, code_hash: str | None = CODE_HASH) -> None:
+    su.execute(
+        "UPDATE m01_identity.invitations SET code_hash = %s WHERE token_hash = %s",
+        (code_hash, token_hash),
+    )
+
+
+def _guesses(su: psycopg.Connection, token_hash: str) -> int:
+    row = su.execute(
+        "SELECT code_guesses FROM m01_identity.invitations WHERE token_hash = %s", (token_hash,)
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _take(auth: psycopg.Connection, user: uuid.UUID, token_hash: str) -> str | None:
+    row = auth.execute(
+        "SELECT oaf.take_invitation_code_guess(%s, %s)", (user, token_hash)
+    ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_take_invitation_code_guess_answers_the_hash_and_stops_after_five(
+    superuser: psycopg.Connection, auth_conn: psycopg.Connection
+) -> None:
+    """Each call counts one guess before the caller checks it; the sixth answers nothing."""
+    ana = _user(superuser, "Ana@Example.com", verified=False)
+    token = _invite(superuser, T_A, "ana@example.COM")
+    _with_code(superuser, token)
+    for taken in range(1, 6):
+        assert _take(auth_conn, ana, token) == CODE_HASH
+        assert _guesses(superuser, token) == taken
+    assert _take(auth_conn, ana, token) is None
+    assert _guesses(superuser, token) == 5
+    with pytest.raises(errors.InvalidParameterValue):
+        auth_conn.execute("SELECT oaf.take_invitation_code_guess(%s, %s)", (ana, "not-hex"))
+
+
+def test_take_invitation_code_guess_answers_nothing_and_counts_nothing_when_unusable(
+    superuser: psycopg.Connection, auth_conn: psycopg.Connection
+) -> None:
+    """Every refusal is the same NULL and leaves the count alone. Each case has a working twin
+    first (``good``), so a definer that answered NULL for everything would fail."""
+    ana = _user(superuser, "ana@example.com", verified=False)
+    good = _invite(superuser, T_A, "ana@example.com")
+    _with_code(superuser, good)
+    assert _take(auth_conn, ana, good) == CODE_HASH
+
+    cases: list[tuple[str, uuid.UUID, str]] = []
+    no_code = _invite(superuser, T_A, "ana@example.com")
+    cases.append(("no code (email configured)", ana, no_code))
+    expired = _invite(superuser, T_A, "ana@example.com")
+    _with_code(superuser, expired)
+    superuser.execute(
+        "UPDATE m01_identity.invitations SET expires_at = now() - interval '1 second' "
+        "WHERE token_hash = %s",
+        (expired,),
+    )
+    cases.append(("expired", ana, expired))
+    revoked = _invite(superuser, T_A, "ana@example.com")
+    _with_code(superuser, revoked)
+    superuser.execute(
+        "UPDATE m01_identity.invitations SET revoked_at = now() WHERE token_hash = %s", (revoked,)
+    )
+    cases.append(("revoked", ana, revoked))
+    accepted = _invite(superuser, T_A, "ana@example.com")
+    _with_code(superuser, accepted)
+    superuser.execute(
+        "UPDATE m01_identity.invitations SET accepted_at = now() WHERE token_hash = %s",
+        (accepted,),
+    )
+    cases.append(("accepted", ana, accepted))
+    bo = _user(superuser, "bo@example.com", verified=False)
+    cases.append(("another address", bo, good))
+    verified = _user(superuser, "cy@example.com", verified=True)
+    for_cy = _invite(superuser, T_A, "cy@example.com")
+    _with_code(superuser, for_cy)
+    cases.append(("already verified", verified, for_cy))
+    disabled = _user(superuser, "di@example.com", verified=False)
+    superuser.execute(
+        "UPDATE m01_identity.users SET disabled_at = now() WHERE id = %s", (disabled,)
+    )
+    for_di = _invite(superuser, T_A, "di@example.com")
+    _with_code(superuser, for_di)
+    cases.append(("disabled", disabled, for_di))
+    suspended_user = _user(superuser, "ed@example.com", verified=False)
+    suspended = _invite(superuser, T_B, "ed@example.com")
+    _with_code(superuser, suspended)
+    superuser.execute(
+        "UPDATE oaf.tenant_links SET state = 'suspended' WHERE tenant_id = %s", (T_B,)
+    )
+    cases.append(("suspended tenant", suspended_user, suspended))
+    cases.append(("unknown invitation", ana, _sha("nothing")))
+    cases.append(("unknown user", uuid.uuid4(), good))
+
+    before = {
+        token: _guesses(superuser, token) for _, _, token in cases if token != _sha("nothing")
+    }
+    for label, user, token in cases:
+        assert _take(auth_conn, user, token) is None, label
+    after = {token: _guesses(superuser, token) for token in before}
+    assert after == before
+
+
+def test_invitation_code_hash_must_be_argon2id(superuser: psycopg.Connection) -> None:
+    """The table refuses a plain digest of a code, which anybody reading the row could reverse."""
+    token = _invite(superuser, T_A, "ana@example.com")
+    _with_code(superuser, token)  # the control: an argon2id string is admitted
+    with pytest.raises(errors.CheckViolation):
+        _with_code(superuser, token, _sha("ABCD2345"))

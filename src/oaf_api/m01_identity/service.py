@@ -40,6 +40,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from oaf_api.m01_identity import invitation_code
 from oaf_api.m01_identity.authorize import ActionRegistry, TenancyReads
 from oaf_api.m01_identity.bearer import bearer_hash, new_value
 from oaf_api.m01_identity.common import (
@@ -134,6 +135,10 @@ class InvitationView(BaseModel):
     state: Literal["pending", "accepted", "revoked", "expired"]
     expires_at: datetime
     link: str | None = None
+    # The one-time code for an install with no email delivery (oaf-ui#28), shown ``XXXX-XXXX``:
+    # returned by ``createInvitation`` alone, and only beside ``link`` when email delivery is not
+    # configured. Only its argon2 hash is stored, so ``listInvitations`` can never carry it.
+    code: str | None = None
 
 
 class ResetLinkView(BaseModel):
@@ -233,8 +238,8 @@ _TEAMS_EXIST = text(
 )
 _INSERT_INVITATION = text(
     "INSERT INTO m01_identity.invitations "
-    "(tenant_id, email, role, team_ids, token_hash, invited_by) "
-    "VALUES (oaf.current_tenant(), :email, :role, CAST(:teams AS uuid[]), :hash, :by) "
+    "(tenant_id, email, role, team_ids, token_hash, invited_by, code_hash) "
+    "VALUES (oaf.current_tenant(), :email, :role, CAST(:teams AS uuid[]), :hash, :by, :code) "
     "RETURNING id, expires_at"
 )
 # ``expired`` comes back with the row (oaf-api#223). The state ``listInvitations`` shows is only a
@@ -839,6 +844,12 @@ class Identity:
         teams = [_uuid(t, "team", "auth.team_not_found") for t in dict.fromkeys(team_ids)]
         await self._active(ctx)
         token = SecretStr(secrets.token_urlsafe(32))
+        # With no email delivery the invited person can sign up but never receive the verification
+        # link, so the invitation carries a one-time code they type at their first sign-in
+        # (``confirmInvitationCode``). With delivery configured there is no code at all.
+        configured = await self._email.email_delivery_configured()
+        code = None if configured else invitation_code.new_code()
+        code_hash = None if code is None else await invitation_code.hash_code(code)
         async with scoped_transaction(self._engine, ctx) as conn:
             caller = await self._admin(ctx, conn)
             if not at_least(caller.held.role, role):
@@ -860,6 +871,7 @@ class Identity:
                         "teams": [str(t) for t in teams],
                         "hash": bearer_hash(token.get_secret_value()),
                         "by": caller.actor,
+                        "code": code_hash,
                     },
                 )
             ).one()
@@ -875,7 +887,7 @@ class Identity:
         await self._record(ctx, caller)
         link = INVITATION_LINK.format(token=token.get_secret_value())
         sent = False
-        if await self._email.email_delivery_configured():
+        if configured:
             result = await self._email.send_email(ctx, "invitation", email, "en", {"link": link})
             sent = result.status == "queued"
         return InvitationView(
@@ -886,6 +898,7 @@ class Identity:
             state="pending",
             expires_at=row.expires_at,
             link=None if sent else link,
+            code=code,
         )
 
     async def list_invitations(

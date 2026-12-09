@@ -236,7 +236,7 @@ operation (ADR 0009).
   writes such a token, registers nothing (`oaf_firstboot` gains no power after setup), reports
   `pending_upgrade` and exits 0.
 - Public, `/v1/auth/*` (served by `oaf-auth`, forwarded by the gateway): `getSignInOptions`, `signUp`,
-  `confirmEmailVerification`, `loginWithPassword`†, `completeSecondFactor`†, `startRedirectLogin`,
+  `confirmEmailVerification`, `confirmInvitationCode` (no email delivery only), `loginWithPassword`†, `completeSecondFactor`†, `startRedirectLogin`,
   `handleProviderCallback`, `completeLogin`†, `refreshSession`†, `switchTenant`†, `stepUp`†, `logout`†,
   `logoutEverywhere`†, `createRestoreSession`†, `requestPasswordReset`, `confirmPasswordReset`.
 - Public (served by the API): `/v1/me*` (`getCurrentUser`, `updateCurrentUser`, `listMyMemberships`,

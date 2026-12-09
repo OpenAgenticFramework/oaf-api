@@ -6943,6 +6943,30 @@
         "title": "InstallationVersion",
         "type": "object"
       },
+      "InvitationCodeRequest": {
+        "description": "The one-time code `createInvitation` returns on an install with no email delivery, typed at\nthe invited person's first sign-in with the email and password they signed up with. It\nverifies the email and accepts the invitation as the verification link would. Accepted\ncase-insensitively, with or without the dash.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password",
+          "code"
+        ],
+        "title": "InvitationCodeRequest",
+        "type": "object"
+      },
       "InvitationPage": {
         "description": "``listInvitations``'s response. Named for the same reason as ``MemberPage``.",
         "properties": {
@@ -6973,6 +6997,17 @@
       },
       "InvitationView": {
         "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
           "email": {
             "title": "Email",
             "type": "string"
@@ -23117,6 +23152,54 @@
           }
         },
         "summary": "confirmEmailVerification"
+      }
+    },
+    "/v1/auth/invitation-code": {
+      "post": {
+        "operationId": "confirmInvitationCode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailVerificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "confirmInvitationCode"
       }
     },
     "/v1/auth/login/complete": {

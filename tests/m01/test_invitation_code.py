@@ -1,0 +1,382 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""The invitation code of an install with no email delivery (OpenAgenticFramework/oaf-ui#28).
+
+Against the real ``AccountService`` and ``IdentityService`` on a real database, mostly through the
+``oaf-auth`` route the UI calls. Without email an invited person signs up but never receives the
+verification link; ``createInvitation`` then returns a one-time code beside the link, and
+``POST /v1/auth/invitation-code`` with the email, the password chosen at sign-up and that code does
+what the link would: verifies the email and accepts the invitation. The definer's own guarantees
+are in ``tests/db/test_m01_signup_definers.py``.
+
+The literals the feature fixes (five guesses, ``XXXX-XXXX``, the refusal code and its 400) are
+written out rather than imported.
+"""
+
+import asyncio
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import httpx2 as httpx
+from oaf_kernel.errors import ApiError
+from oaf_kernel.pagination import PageParams
+from pydantic import SecretStr
+
+from oaf_api.auth_app import create_auth_app
+from oaf_api.m01_identity.accounts import AccountService
+from oaf_api.m02_tenancy.service import PostgresTenancy
+from oaf_api.settings import Settings
+from tests.m01.harness import PASSWORD, UI_ORIGIN, RealM01Harness
+from tests.m01.test_accounts import CountingHasher
+
+OWNER = "owner@example.com"
+REFUSED = "auth.invitation_code_invalid"
+CODE_SHAPE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}")
+
+
+@dataclass(frozen=True)
+class Invited:
+    email: str
+    token: SecretStr
+    code: str
+
+
+async def invite(harness: RealM01Harness, email: str, role: str = "builder") -> Invited:
+    """An invitation made with email delivery off, and the invited person's sign-up with it."""
+    if harness._user_uuid(OWNER) is None:
+        await harness.member(OWNER, "A", "owner")
+    by = await harness.member_context(OWNER, "A")
+    view = await harness.identity.create_invitation(by, email, role)  # type: ignore[arg-type]
+    assert view.link is not None and view.code is not None
+    token = SecretStr(view.link.partition("#token=")[2])
+    assert await harness.sign_up(email, invitation_token=token) == "not_configured"
+    return Invited(email, token, view.code)
+
+
+def client(harness: RealM01Harness, accounts: AccountService | None = None) -> httpx.AsyncClient:
+    app = create_auth_app(
+        Settings(allowed_origins=[UI_ORIGIN]),
+        sessions=harness.sessions,
+        accounts=accounts or harness.accounts,
+    )
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://api.example.com"
+    )
+
+
+async def redeem(
+    c: httpx.AsyncClient, email: str, code: str, password: str = PASSWORD
+) -> httpx.Response:
+    return await c.post(
+        "/v1/auth/invitation-code", json={"email": email, "password": password, "code": code}
+    )
+
+
+def refused(reply: httpx.Response) -> bool:
+    return reply.status_code == 400 and reply.json()["error"]["code"] == REFUSED
+
+
+def wrong(code: str) -> str:
+    """A well-formed code that is not ``code``."""
+    first = "2" if code[0] != "2" else "3"
+    return first + code[1:]
+
+
+def verified(harness: RealM01Harness, email: str) -> bool:
+    row = harness.su.execute(
+        "SELECT email_verified_at IS NOT NULL FROM m01_identity.users WHERE lower(email) = %s",
+        (email.lower(),),
+    ).fetchone()
+    assert row is not None
+    return bool(row[0])
+
+
+def memberships(harness: RealM01Harness, email: str) -> list[tuple[str, str]]:
+    rows = harness.su.execute(
+        "SELECT m.tenant_id, m.role FROM oaf.memberships m "
+        "JOIN m01_identity.users u ON u.id = m.user_id WHERE lower(u.email) = %s",
+        (email.lower(),),
+    ).fetchall()
+    return [(f"ten_{r[0].hex}", r[1]) for r in rows]
+
+
+def guesses(harness: RealM01Harness, email: str) -> int:
+    row = harness.su.execute(
+        "SELECT code_guesses FROM m01_identity.invitations WHERE lower(email) = %s "
+        "ORDER BY created_at DESC LIMIT 1",
+        (email.lower(),),
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+async def login_code(harness: RealM01Harness, email: str) -> str | None:
+    try:
+        await harness.login_with_password(email, PASSWORD)
+    except ApiError as exc:
+        return exc.code
+    return None
+
+
+# --- the happy path ---------------------------------------------------------------------------
+
+
+async def test_the_code_verifies_the_email_accepts_the_invitation_and_then_login_works(
+    harness: RealM01Harness,
+) -> None:
+    bo = await invite(harness, "bo@example.com")
+    assert CODE_SHAPE.fullmatch(bo.code), bo.code
+    # Before the code: signed up, unverified, and login refuses -- the defect this fixes.
+    assert await login_code(harness, bo.email) == "auth.email_not_verified"
+    assert memberships(harness, bo.email) == []
+
+    # Typed lower case and without the dash: accepted.
+    typed = bo.code.replace("-", "").lower()
+    async with client(harness) as c:
+        reply = await redeem(c, " BO@example.com ", typed)
+        again = await redeem(c, bo.email, bo.code)
+    # The same answer confirmEmailVerification gives an invited sign-up: workspace null, which
+    # that route's shape leaves out, and no invitation_error.
+    assert (reply.status_code, reply.json()) == (200, {})
+    assert verified(harness, bo.email)
+    assert memberships(harness, bo.email) == [(harness.tenant("A"), "builder")]
+    # Single use: the invitation is accepted and the token burned, so the code is spent.
+    assert refused(again)
+    # And then a normal sign-in.
+    assert await login_code(harness, bo.email) is None
+
+
+async def test_the_answer_carries_invitation_error_when_acceptance_is_refused_at_the_end(
+    harness: RealM01Harness, monkeypatch: Any
+) -> None:
+    """A138 refusing after the code was checked (the invitation revoked in between) still verifies
+    the email and answers ``invitation_error``, as the link does."""
+    cy = await invite(harness, "cy@example.com")
+    accounts = harness.accounts
+    real = accounts._apply_verification
+
+    async def revoke_first(conn: Any, row: Any) -> Any:
+        harness.su.execute(
+            "UPDATE m01_identity.invitations SET revoked_at = now() WHERE email = %s", (cy.email,)
+        )
+        return await real(conn, row)
+
+    monkeypatch.setattr(accounts, "_apply_verification", revoke_first)
+    async with client(harness, accounts) as c:
+        reply = await redeem(c, cy.email, cy.code)
+    assert (reply.status_code, reply.json()) == (
+        200,
+        {"invitation_error": "auth.invitation_invalid"},
+    )
+    assert verified(harness, cy.email)
+    assert memberships(harness, cy.email) == []
+
+
+# --- one refusal --------------------------------------------------------------------------------
+
+
+async def test_wrong_code_wrong_password_and_unknown_email_get_the_same_refusal(
+    harness: RealM01Harness,
+) -> None:
+    bo = await invite(harness, "bo@example.com")
+    async with client(harness) as c:
+        replies = {
+            "wrong code": await redeem(c, bo.email, wrong(bo.code)),
+            "wrong password": await redeem(c, bo.email, bo.code, "planted-wrong-pass"),
+            "unknown email": await redeem(c, "nobody@example.com", bo.code),
+            "malformed code": await redeem(c, bo.email, "not a code"),
+        }
+        for label, reply in replies.items():
+            assert refused(reply), (label, reply.status_code, reply.text)
+        # Nothing in the answer tells the four apart: status, code and message are one.
+        answers = {
+            (r.status_code, r.json()["error"]["code"], r.json()["error"]["message"])
+            for r in replies.values()
+        }
+        assert len(answers) == 1, answers
+        for reply in replies.values():
+            assert "planted-wrong-pass" not in reply.text and bo.code not in reply.text
+        assert not verified(harness, bo.email)
+        # The control: the same person, the right password and code.
+        good = await redeem(c, bo.email, bo.code)
+    assert good.status_code == 200 and verified(harness, bo.email)
+
+
+async def test_a_wrong_password_takes_no_guess_and_a_wrong_code_takes_one(
+    harness: RealM01Harness,
+) -> None:
+    """Somebody who knows only the address cannot use up the invitee's code."""
+    bo = await invite(harness, "bo@example.com")
+    async with client(harness) as c:
+        for _ in range(7):
+            assert refused(await redeem(c, bo.email, wrong(bo.code), "planted-wrong-pass"))
+        assert guesses(harness, bo.email) == 0
+        assert refused(await redeem(c, bo.email, wrong(bo.code)))
+        assert guesses(harness, bo.email) == 1
+        assert (await redeem(c, bo.email, bo.code)).status_code == 200
+
+
+async def test_every_refusal_path_runs_two_argon2_verifications(harness: RealM01Harness) -> None:
+    """The login's dummy-hash pattern, twice: the password and then the code, against the real hash
+    or the dummy, so an unknown address costs what a wrong code does."""
+    bo = await invite(harness, "bo@example.com")
+    hasher = CountingHasher()
+    accounts = AccountService(
+        harness.auth_engine,
+        harness.sessions,
+        PostgresTenancy(harness.auth_engine),
+        None,
+        harness.ordered_audit,
+        harness.email,
+        harness.origins,
+        hasher=hasher,
+    )
+    cases = {
+        "unknown email": ("nobody@example.com", PASSWORD, bo.code),
+        "wrong password": (bo.email, "planted-wrong-pass", bo.code),
+        "wrong code": (bo.email, PASSWORD, wrong(bo.code)),
+        "malformed code": (bo.email, PASSWORD, "??"),
+    }
+    for label, (email, password, code) in cases.items():
+        hasher.verified.clear()
+        try:
+            await accounts.confirm_invitation_code(email, SecretStr(password), code)
+        except ApiError as exc:
+            assert exc.code == REFUSED, label
+        else:
+            raise AssertionError(f"{label}: admitted")
+        assert len(hasher.verified) == 2, (label, len(hasher.verified))
+
+
+async def test_a_refusal_is_audited_as_a_failed_login_naming_nothing_secret(
+    harness: RealM01Harness,
+) -> None:
+    bo = await invite(harness, "bo@example.com")
+    async with client(harness) as c:
+        assert refused(await redeem(c, bo.email, wrong(bo.code)))
+    [entry] = [e for e in harness.observability.entries(None) if e.action == "login_failed"]
+    assert entry.after == {"method": "invitation_code", "reason": REFUSED}
+    for secret in (bo.email, bo.code, wrong(bo.code), PASSWORD):
+        assert secret not in repr(entry)
+
+
+# --- the guess cap ------------------------------------------------------------------------------
+
+
+async def test_five_wrong_codes_and_the_right_one_no_longer_works(harness: RealM01Harness) -> None:
+    bo = await invite(harness, "bo@example.com")
+    async with client(harness) as c:
+        for _ in range(5):
+            assert refused(await redeem(c, bo.email, wrong(bo.code)))
+        assert guesses(harness, bo.email) == 5
+        assert refused(await redeem(c, bo.email, bo.code))
+    assert guesses(harness, bo.email) == 5
+    assert not verified(harness, bo.email) and memberships(harness, bo.email) == []
+
+
+async def test_four_wrong_codes_still_leave_the_fifth_try(harness: RealM01Harness) -> None:
+    """The cap is five, not fewer: the twin of the test above, so a lower cap fails here."""
+    cy = await invite(harness, "cy@example.com")
+    async with client(harness) as c:
+        for _ in range(4):
+            assert refused(await redeem(c, cy.email, wrong(cy.code)))
+        reply = await redeem(c, cy.email, cy.code)
+    assert reply.status_code == 200 and verified(harness, cy.email)
+
+
+async def test_concurrent_guesses_cannot_exceed_five(harness: RealM01Harness) -> None:
+    """A guess is counted before it is checked, so a burst cannot outrun the count."""
+    bo = await invite(harness, "bo@example.com")
+    async with client(harness) as c:
+        replies = await asyncio.gather(*(redeem(c, bo.email, wrong(bo.code)) for _ in range(8)))
+        assert all(refused(r) for r in replies)
+        assert guesses(harness, bo.email) == 5
+        assert refused(await redeem(c, bo.email, bo.code))
+
+
+# --- the invitation must still be usable --------------------------------------------------------
+
+
+async def test_an_expired_invitation_s_code_does_not_work(harness: RealM01Harness) -> None:
+    bo = await invite(harness, "bo@example.com")
+    harness.su.execute(
+        "UPDATE m01_identity.invitations SET expires_at = now() - interval '1 second' "
+        "WHERE email = %s",
+        (bo.email,),
+    )
+    async with client(harness) as c:
+        assert refused(await redeem(c, bo.email, bo.code))
+    assert not verified(harness, bo.email) and memberships(harness, bo.email) == []
+    assert guesses(harness, bo.email) == 0
+
+
+async def test_a_revoked_invitation_s_code_does_not_work(harness: RealM01Harness) -> None:
+    bo = await invite(harness, "bo@example.com")
+    by = await harness.member_context(OWNER, "A")
+    [pending] = [
+        i
+        for i in (await harness.identity.list_invitations(by, PageParams())).items
+        if i.email == bo.email
+    ]
+    await harness.identity.revoke_invitation(by, pending.invitation_id)
+    async with client(harness) as c:
+        assert refused(await redeem(c, bo.email, bo.code))
+    assert not verified(harness, bo.email) and memberships(harness, bo.email) == []
+
+
+async def test_another_invitation_s_code_does_not_work(harness: RealM01Harness) -> None:
+    """The code is bound to the invitation the account signed up with."""
+    bo = await invite(harness, "bo@example.com")
+    cy = await invite(harness, "cy@example.com")
+    async with client(harness) as c:
+        assert refused(await redeem(c, bo.email, cy.code))
+        assert (await redeem(c, bo.email, bo.code)).status_code == 200
+
+
+# --- email configured: unchanged ----------------------------------------------------------------
+
+
+async def test_with_email_configured_no_code_is_made_and_the_endpoint_refuses(
+    harness: RealM01Harness,
+) -> None:
+    # A code made while delivery was off, for the endpoint half below.
+    bo = await invite(harness, "bo@example.com")
+
+    await harness.set_email_configured(True)
+    by = await harness.member_context(OWNER, "A")
+    view = await harness.identity.create_invitation(by, "cy@example.com", "viewer")
+    assert (view.link, view.code) == (None, None)
+    row = harness.su.execute(
+        "SELECT code_hash FROM m01_identity.invitations WHERE email = 'cy@example.com'"
+    ).fetchone()
+    assert row == (None,)
+
+    async with client(harness) as c:
+        assert refused(await redeem(c, bo.email, bo.code))
+        assert guesses(harness, bo.email) == 0
+        assert not verified(harness, bo.email)
+        # The control: the same code works once delivery is off again.
+        await harness.set_email_configured(False)
+        assert (await redeem(c, bo.email, bo.code)).status_code == 200
+
+
+# --- the code is shown once ---------------------------------------------------------------------
+
+
+async def test_list_invitations_never_carries_the_code_and_only_its_argon2_hash_is_stored(
+    harness: RealM01Harness,
+) -> None:
+    bo = await invite(harness, "bo@example.com")
+    by = await harness.member_context(OWNER, "A")
+    page = await harness.identity.list_invitations(by, PageParams())
+    [listed] = [i for i in page.items if i.email == bo.email]
+    assert (listed.code, listed.link) == (None, None)
+    assert bo.code not in listed.model_dump_json()
+    row = harness.su.execute(
+        "SELECT code_hash FROM m01_identity.invitations WHERE email = %s", (bo.email,)
+    ).fetchone()
+    assert row is not None and row[0].startswith("$argon2id$")
+    for form in (bo.code, bo.code.replace("-", "")):
+        assert form not in row[0]
