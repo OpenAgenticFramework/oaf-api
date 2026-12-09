@@ -113,7 +113,7 @@ markers = [
 addopts = ["--strict-markers", "-rfs"]
 
 [tool.uv.sources]
-oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "9d604bb14f3552e37d48f21aff9d39c2e02af637" }
+oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "2dc952f91dcd5ae08ebae176abb0b38fee1db0ca" }
 
 [dependency-groups]
 dev = [
