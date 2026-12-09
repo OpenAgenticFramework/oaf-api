@@ -85,6 +85,7 @@ LANGUAGES = ("en", "es")
 VERIFY_LINK = "/auth/verify-email#token={token}"
 RESET_LINK = "/auth/reset-password#token={token}"
 SYSTEM_ACTOR = Actor(kind="system", id="oaf-auth")
+PASSWORD_CHANGED_ACTION = "identity.user.password_changed"
 
 # M01 section 5's statuses for the codes this module raises. ``request.validation`` is 400 here,
 # as the contract gives it for an over-long password (M1's member routes answer 422 for theirs).
@@ -103,6 +104,8 @@ _STATUS = {
     "auth.token_invalid": 400,
     "auth.token_expired": 410,
     "auth.second_factor_invalid": 401,
+    "auth.unauthenticated": 401,
+    "auth.current_password_invalid": 400,
     # One refusal for every reason an invitation code does not verify: unknown email, wrong
     # password, wrong or used-up code, no usable invitation, or an install with email delivery.
     "auth.invitation_code_invalid": 400,
@@ -382,6 +385,14 @@ _SWEEP_ATTEMPTS = text(
 _CLOSE_ATTEMPTS = text(
     "UPDATE m01_identity.second_factor_attempts SET consumed_at = now() "
     "WHERE user_id = :user AND consumed_at IS NULL"
+)
+# ``changePassword``: the live session a bearer is, and that user's password and factor.
+_SESSION_OF = text("SELECT user_id, refresh_family_id, tenant_id FROM oaf.session_of(:hash)")
+_PASSWORD_OF = text(
+    "SELECT u.password_hash, u.disabled_at, "
+    "EXISTS (SELECT 1 FROM m01_identity.two_factor f "
+    "        WHERE f.user_id = u.id AND f.enrolled_at IS NOT NULL) AS two_factor "
+    "FROM m01_identity.users u WHERE u.id = :user"
 )
 _COUNT_FAILED_LOGIN = text(
     "INSERT INTO m01_identity.auth_counters (name, window_start, value) "
@@ -1111,3 +1122,103 @@ class AccountService:
                 await self._sessions.revoke_user(conn, row.user_id)
         if row is None:
             raise _err(refusal)
+
+    # --- password change ------------------------------------------------------------------------
+
+    async def change_password(
+        self,
+        access_token: SecretStr,
+        current: SecretStr,
+        new: SecretStr,
+        code: str | None = None,
+    ) -> None:
+        """``changePassword``: the signed-in user sets a new password with the current one.
+
+        A user with an enrolled second factor also gives a current code. The new password, the
+        burning of every pending reset and verify link, the closing of second steps started with the
+        old password, the revocation of every **other** sign-in of the user and the audit entry
+        commit together; the sign-in that made the change stays. A wrong current password is
+        ``auth.current_password_invalid`` (400, never 401: the caller is signed in) and is audited
+        as a failed login, as a wrong password at sign-in is.
+        """
+        value = access_token.get_secret_value()
+        if not value or len(value) > TOKEN_MAX:
+            raise _err("auth.unauthenticated")
+        digest = bearer_hash(value)
+        raw_current = current.get_secret_value()
+        if len(raw_current) > PASSWORD_MAX:
+            raise _err("request.validation")
+        raw_new = _password(new)
+        async with no_tenant_transaction(self._engine) as conn:
+            caller = (await conn.execute(_SESSION_OF, {"hash": digest})).first()
+            user = (
+                (await conn.execute(_PASSWORD_OF, {"user": caller.user_id})).first()
+                if caller is not None
+                else None
+            )
+        if caller is None or user is None or user.disabled_at is not None:
+            raise _err("auth.unauthenticated")
+        if not await self._verify(user.password_hash, raw_current):
+            await self._failed_login("password", "auth.current_password_invalid")
+            raise _err("auth.current_password_invalid")
+        factor = self._second_factor
+        opened = None
+        if user.two_factor:
+            if factor is None:
+                raise _err("platform.unavailable")
+            if not code:
+                raise _err("auth.second_factor_invalid")
+            opened = await factor.seed_of(caller.user_id, enrolled=True)
+        new_hash = await self._hash(raw_new)
+        user_ref = from_uuid(caller.user_id, "usr")
+        ctx = TenantContext(
+            tenant_id=from_uuid(caller.tenant_id, "ten"),
+            actor=Actor(kind="user", id=user_ref),
+            credential="session",
+            credential_hash=SecretStr(digest),
+            source="ui",
+            request_id=new_id("req"),
+        )
+        verdict: Verdict = "admitted"
+        async with no_tenant_transaction(self._engine) as conn:
+            still = (await conn.execute(_SESSION_OF, {"hash": digest})).first()
+            if still is None or still.user_id != caller.user_id:
+                raise _err("auth.unauthenticated")  # signed out meanwhile
+            if user.two_factor and factor is not None:
+                verdict = await factor.spend(
+                    conn, caller.user_id, opened, code or "", enrolled=True
+                )
+            if verdict == "admitted":
+                await conn.execute(_SET_PASSWORD, {"user": caller.user_id, "password": new_hash})
+                await conn.execute(_PASSWORD_METHOD, {"user": caller.user_id, "subject": user_ref})
+                await conn.execute(_BURN_OTHER_RESETS, {"user": caller.user_id})
+                await conn.execute(_BURN_OTHER_VERIFY, {"user": caller.user_id})
+                await conn.execute(_CLOSE_ATTEMPTS, {"user": caller.user_id})
+                if caller.refresh_family_id is None:
+                    await self._sessions.revoke_user(conn, caller.user_id)
+                else:
+                    await self._sessions.revoke_user_except(
+                        conn, caller.user_id, caller.refresh_family_id
+                    )
+                try:
+                    await self._audit.record_audit(
+                        ctx,
+                        AuditEntry(
+                            tenant_id=ctx.tenant_id,
+                            actor=ctx.actor,
+                            source=ctx.source,
+                            action=PASSWORD_CHANGED_ACTION,
+                            target_kind="user",
+                            target_id=user_ref,
+                            before=None,
+                            after=None,
+                            at=self._clock(),
+                            request_id=ctx.request_id,
+                        ),
+                    )
+                except Exception as exc:
+                    # Raising here rolls the change back: no new password without its record.
+                    logger.error("password change audit not written: %s", type(exc).__name__)
+                    raise _err("platform.unavailable") from None
+        if verdict != "admitted" and factor is not None:
+            raise await factor.failed(caller.user_id, "changePassword", verdict)

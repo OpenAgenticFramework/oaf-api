@@ -12,7 +12,9 @@ is the declaration of those operations; then it is that app's own routes.
 
 ``oaf-auth`` also serves the signed-in user's two-factor enrolment, ``/v1/me/two-factor`` and its
 ``/confirmation`` (oaf-api#228, coordinator ruling: M1's two-factor table is granted to
-``oaf_auth`` alone). ``two_factor_operations_router`` declares those three; none is †.
+``oaf_auth`` alone). ``two_factor_operations_router`` declares those three, and
+``changePassword`` (``/v1/me/password``), which writes ``users.password_hash`` as only ``oaf_auth``
+may; none is †.
 """
 
 from collections.abc import Callable, Coroutine
@@ -151,6 +153,14 @@ class TwoFactorCode(BaseModel):
     code: str
 
 
+class PasswordChange(BaseModel):
+    """The current password, the new one, and a current code when the user has two-factor."""
+
+    current_password: str
+    new_password: str
+    code: str | None = None
+
+
 class PasswordResetConfirmation(BaseModel):
     token: str
     password: str
@@ -223,11 +233,13 @@ TWO_FACTOR_OPERATIONS: tuple[tuple[str, str, str], ...] = (
     ("POST", "/me/two-factor", "startTwoFactorEnrollment"),
     ("POST", "/me/two-factor/confirmation", "confirmTwoFactorEnrollment"),
     ("DELETE", "/me/two-factor", "removeTwoFactor"),
+    ("POST", "/me/password", "changePassword"),
 )
 _TWO_FACTOR_DECLARATIONS: dict[str, _Declaration] = {
     "startTwoFactorEnrollment": (None, TwoFactorEnrollment, 200, {}),
     "confirmTwoFactorEnrollment": (TwoFactorConfirmation, None, 204, {}),
     "removeTwoFactor": (TwoFactorCode, None, 204, {}),
+    "changePassword": (PasswordChange, None, 204, {}),
 }
 
 

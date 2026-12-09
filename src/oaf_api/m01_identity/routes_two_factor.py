@@ -20,10 +20,14 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from oaf_kernel.errors import ApiError
 from pydantic import BaseModel, Field, SecretStr, field_serializer
 
-from oaf_api.m01_identity.routes_auth import bearer
+from oaf_api.m01_identity.accounts import PASSWORD_MAX, AccountService
+from oaf_api.m01_identity.routes_auth import _body, bearer
 from oaf_api.m01_identity.two_factor import CODE_MAX, VALUE_MAX, TwoFactorService
 
 router = APIRouter(prefix="/v1/me/two-factor", tags=["me"])
+# ``changePassword`` (M01 section 3): ``users.password_hash`` is written by ``oaf_auth`` alone, so
+# the signed-in user's password change is served here too, by the session's bearer alone.
+password_router = APIRouter(prefix="/v1/me/password", tags=["me"])
 
 
 class EnrollmentView(BaseModel):
@@ -44,6 +48,14 @@ class EnrollmentConfirmation(BaseModel):
 
 class CodeBody(BaseModel):
     code: str = Field(max_length=CODE_MAX)
+
+
+class PasswordChangeBody(BaseModel):
+    # The service checks the lengths in code points (``auth.weak_password`` under 12); this bound
+    # only keeps an oversized body from reaching argon2. Four bytes per code point at most.
+    current_password: SecretStr = Field(max_length=PASSWORD_MAX * 4)
+    new_password: SecretStr = Field(max_length=PASSWORD_MAX * 4)
+    code: str | None = Field(default=None, max_length=CODE_MAX)
 
 
 def _service(request: Request) -> TwoFactorService:
@@ -78,8 +90,31 @@ async def remove_two_factor(request: Request, service: Service, body: CodeBody) 
     return Response(status_code=204)
 
 
+def _accounts(request: Request) -> AccountService:
+    accounts: AccountService | None = getattr(request.app.state, "accounts", None)
+    if accounts is None:
+        raise ApiError("platform.unavailable", status=503)
+    return accounts
+
+
+@password_router.post("", operation_id="changePassword", status_code=204)
+async def change_password(request: Request) -> Response:
+    """The new password; every other sign-in of the user is signed out, this one stays.
+
+    The body is read by ``_body``, not as a typed parameter, so a refused one answers
+    ``request.validation`` with no detail: a validation error could quote a password."""
+    access = bearer(request)
+    body = await _body(request, PasswordChangeBody)
+    await _accounts(request).change_password(
+        access, body.current_password, body.new_password, body.code
+    )
+    return Response(status_code=204)
+
+
 def install_two_factor_routes(app: FastAPI, *, two_factor: TwoFactorService | None) -> None:
-    """Mount the three routes. ``app.state.two_factor`` is the one ``install_auth_routes`` set,
-    when both are installed on one app."""
+    """Mount the three two-factor routes and ``changePassword``. ``app.state.two_factor`` and
+    ``app.state.accounts`` are the ones ``install_auth_routes`` set, when both are installed on one
+    app."""
     app.state.two_factor = two_factor
     app.include_router(router)
+    app.include_router(password_router)
