@@ -1955,6 +1955,8 @@ async def test_every_cookie_guarded_operation_is_refused_in_front_of_oaf_auth() 
             "getSignInOptions",
             "signUp",
             "confirmEmailVerification",
+            # oaf-ui#28: the invitation code verifies an email as the link does; no session.
+            "confirmInvitationCode",
             "requestPasswordReset",
             "confirmPasswordReset",
         }

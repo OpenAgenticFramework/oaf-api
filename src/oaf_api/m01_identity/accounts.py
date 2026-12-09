@@ -60,6 +60,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from oaf_api.m01_identity import invitation_code
 from oaf_api.m01_identity.bearer import bearer_hash
 from oaf_api.m01_identity.reset_token import admin_reset_membership
 from oaf_api.m01_identity.sessions import (
@@ -102,6 +103,9 @@ _STATUS = {
     "auth.token_invalid": 400,
     "auth.token_expired": 410,
     "auth.second_factor_invalid": 401,
+    # One refusal for every reason an invitation code does not verify: unknown email, wrong
+    # password, wrong or used-up code, no usable invitation, or an install with email delivery.
+    "auth.invitation_code_invalid": 400,
     "request.validation": 400,
     "platform.unavailable": 503,
 }
@@ -184,6 +188,16 @@ class Verification:
     invitation_error: str | None = None
 
 
+@dataclass
+class _Verified:
+    """What applying a burned ``verify_email`` token did, for the answer built after the commit."""
+
+    invited: bool = False
+    invitation_error: str | None = None
+    lifecycle: str | None = None
+    workspace_membership: str | None = None
+
+
 # ---------------------------------------------------------------------------------------- SQL
 
 _SETTINGS = text(
@@ -225,15 +239,19 @@ _NEW_RESET_TOKEN = text(
 # verification (a sign-up racing the confirmation, or a path that verifies without burning them)
 # must not set a password or create a second workspace (review finding). It answers as an unknown
 # token does.
-_BURN = text(
+_BURN_WHERE = (
     "UPDATE m01_identity.email_tokens t SET used_at = now() "
     "FROM m01_identity.users u "
-    "WHERE t.hash = :hash AND t.purpose = :purpose AND t.used_at IS NULL "
+    "WHERE {key} AND t.purpose = :purpose AND t.used_at IS NULL "
     "AND t.expires_at > now() AND u.id = t.user_id AND u.disabled_at IS NULL "
     "AND (t.purpose <> 'verify_email' OR u.email_verified_at IS NULL) "
     "RETURNING t.id, t.user_id, t.purpose, t.invitation_token_hash, t.pending_password_hash, "
     "t.pending_name, t.pending_language"
 )
+_BURN = text(_BURN_WHERE.format(key="t.hash = :hash"))
+# The same single-use statement for the token an invitation code redeems, which the caller names
+# by the id it read rather than by a value it was sent.
+_BURN_BY_ID = text(_BURN_WHERE.format(key="t.id = :id"))
 # One read, no write, when the burn matched nothing: only an unused, expired token of a live user
 # is "expired"; everything else is "invalid".
 _WHY_NOT = text(
@@ -292,6 +310,23 @@ _LOGIN_USER = text(
     "  ORDER BY t.expires_at DESC, t.id DESC LIMIT 1) AS pending_hash "
     "FROM m01_identity.users u WHERE lower(u.email) = lower(:email)"
 )
+# ``confirmInvitationCode``: an unverified, live user's newest live ``verify_email`` tokens that
+# carry an invitation, at most ``CODE_TOKEN_SCAN`` of them. Not just the newest token, as login
+# reads: on an install with open sign-up anybody who knows the address can sign up again after the
+# invitee, with a password of their own and no invitation, and a newest-only read would then make
+# the invitee's real password and code fail for as long as that is repeated. A sign-up without an
+# invitation carries no hash and is not read at all.
+CODE_TOKEN_SCAN = 5
+_CODE_TOKENS = text(
+    "SELECT u.id, t.id AS token_id, t.pending_password_hash, t.invitation_token_hash "
+    "FROM m01_identity.users u "
+    "JOIN m01_identity.email_tokens t ON t.user_id = u.id "
+    "WHERE lower(u.email) = lower(:email) AND u.email_verified_at IS NULL "
+    "AND u.disabled_at IS NULL AND t.purpose = 'verify_email' AND t.used_at IS NULL "
+    "AND t.expires_at > now() AND t.invitation_token_hash IS NOT NULL "
+    "ORDER BY t.expires_at DESC, t.id DESC LIMIT :n"
+)
+_TAKE_CODE_GUESS = text("SELECT oaf.take_invitation_code_guess(:user, :hash)")
 _USER_BY_ID = text(
     "SELECT u.id, u.email_verified_at, u.disabled_at, "
     "EXISTS (SELECT 1 FROM m01_identity.two_factor f "
@@ -607,63 +642,171 @@ class AccountService:
         ``workspace: null`` with ``invitation_error``. Otherwise the personal tenant, in this same
         transaction (M2 joins it), and M3's key after the commit (T11).
         """
-        lifecycle: str | None = None
-        workspace_membership: str | None = None
-        invitation_error: str | None = None
-        invited = False
         async with no_tenant_transaction(self._engine) as conn:
             row, refusal = await self._burn(conn, token, "verify_email")
             if row is not None:
-                user = row.user_id
-                await conn.execute(
-                    _APPLY_PENDING,
-                    {
-                        "user": user,
-                        "password": row.pending_password_hash,
-                        "name": row.pending_name,
-                        "language": row.pending_language,
-                    },
-                )
-                await conn.execute(_BURN_OTHER_VERIFY, {"user": user})
-                if row.invitation_token_hash is not None:
-                    invited = True
-                    # A savepoint, so A138's refusal undoes A138 alone and the verification above
-                    # still commits (M01 section 3). Plain SQL: the kernel owns transaction starts.
-                    await conn.execute(_SAVEPOINT)
-                    try:
-                        await conn.execute(
-                            _ACCEPT_AT_SIGNUP, {"user": user, "hash": row.invitation_token_hash}
-                        )
-                    except DBAPIError as exc:
-                        code = _INVITATION_CODES.get(_sqlstate(exc) or "")
-                        if code is None:
-                            raise
-                        await conn.execute(_ROLLBACK_TO_SAVEPOINT)
-                        invitation_error = code
-                    else:
-                        await conn.execute(_RELEASE_SAVEPOINT)
-                else:
-                    name = (row.pending_name or "").strip()[:NAME_MAX]
-                    language = row.pending_language or "en"
-                    async with self._tenancy.joined(conn):
-                        created = await self._tenancy.create_personal_tenant(
-                            name, language, from_uuid(user, "usr")
-                        )
-                    lifecycle = str(created.lifecycle_id)
-                    tenant = uuid.UUID(hex=str(created.id).partition("_")[2])
-                    for m in (await conn.execute(_LOGIN_MEMBERSHIPS, {"user": user})).all():
-                        if m.tenant_id == tenant:
-                            workspace_membership = from_uuid(m.membership_id, "mbr")
+                verified = await self._apply_verification(conn, row)
         if row is None:
             raise _err(refusal)
-        if invited:
-            return Verification(workspace=None, invitation_error=invitation_error)
-        assert lifecycle is not None and workspace_membership is not None
+        return await self._verification(verified)
+
+    async def _apply_verification(self, conn: AsyncConnection, row: Any) -> _Verified:
+        """Everything a burned ``verify_email`` token does, on the burn's own transaction.
+
+        The token's pending values become the user's and the email is verified; every other live
+        verify link of the user is burned. Then either A138 accepts the invitation the token
+        carries, or the personal tenant is created. Shared by the link and the invitation code, so
+        the two cannot drift apart.
+        """
+        out = _Verified()
+        user = row.user_id
+        await conn.execute(
+            _APPLY_PENDING,
+            {
+                "user": user,
+                "password": row.pending_password_hash,
+                "name": row.pending_name,
+                "language": row.pending_language,
+            },
+        )
+        await conn.execute(_BURN_OTHER_VERIFY, {"user": user})
+        if row.invitation_token_hash is not None:
+            out.invited = True
+            # A savepoint, so A138's refusal undoes A138 alone and the verification above still
+            # commits (M01 section 3). Plain SQL: the kernel owns transaction starts.
+            await conn.execute(_SAVEPOINT)
+            try:
+                await conn.execute(
+                    _ACCEPT_AT_SIGNUP, {"user": user, "hash": row.invitation_token_hash}
+                )
+            except DBAPIError as exc:
+                code = _INVITATION_CODES.get(_sqlstate(exc) or "")
+                if code is None:
+                    raise
+                await conn.execute(_ROLLBACK_TO_SAVEPOINT)
+                out.invitation_error = code
+            else:
+                await conn.execute(_RELEASE_SAVEPOINT)
+            return out
+        name = (row.pending_name or "").strip()[:NAME_MAX]
+        language = row.pending_language or "en"
+        async with self._tenancy.joined(conn):
+            created = await self._tenancy.create_personal_tenant(
+                name, language, from_uuid(user, "usr")
+            )
+        out.lifecycle = str(created.lifecycle_id)
+        tenant = uuid.UUID(hex=str(created.id).partition("_")[2])
+        for m in (await conn.execute(_LOGIN_MEMBERSHIPS, {"user": user})).all():
+            if m.tenant_id == tenant:
+                out.workspace_membership = from_uuid(m.membership_id, "mbr")
+        return out
+
+    async def _verification(self, verified: _Verified) -> Verification:
+        """The answer, after the commit: M3's key call runs only once the tenant is durable."""
+        if verified.invited:
+            return Verification(workspace=None, invitation_error=verified.invitation_error)
+        assert verified.lifecycle is not None and verified.workspace_membership is not None
         return Verification(
             workspace=Workspace(
-                membership_id=workspace_membership, state=await self._signup_key(lifecycle)
+                membership_id=verified.workspace_membership,
+                state=await self._signup_key(verified.lifecycle),
             )
         )
+
+    # --- the invitation code (no email delivery) ------------------------------------------------
+
+    async def confirm_invitation_code(
+        self, email: str, password: SecretStr, code: str
+    ) -> Verification:
+        """``confirmInvitationCode``: the invitation code does what the verification link does.
+
+        Only on an install with no email delivery, where ``createInvitation`` returned the code
+        and no verification link can ever arrive (oaf-ui#28). The password is checked against the
+        pending hash of the user's live ``verify_email`` tokens that carry an invitation, the newest
+        ``CODE_TOKEN_SCAN`` of them. The code is checked against the invitation of every token
+        whose password matches, and the token whose invitation's code matches is the one burned
+        and applied exactly as a click on its link would (``_apply_verification``). So the answer is
+        ``confirmEmailVerification``'s: ``workspace`` null, with ``invitation_error`` when A138
+        refused. Another sign-up for the same address after the invited one, with another password
+        and no invitation, neither hides the invitee's token nor lends its own password to the
+        code.
+
+        **One refusal**, ``auth.invitation_code_invalid``, for an unknown or verified address, a
+        wrong password, a wrong or exhausted code, an expired, revoked or accepted invitation and
+        an install with email delivery, so the answer says neither which part was wrong nor
+        whether the account exists. **The same number of argon2 verifications on every path** but
+        the last: ``CODE_TOKEN_SCAN`` for the password, one per scanned token and the dummy for
+        each empty slot, then ``CODE_TOKEN_SCAN`` for the code, against each candidate
+        invitation's code hash and the dummy for the rest, so an unknown address costs what a
+        wrong code does. Every token whose password matches is a candidate, so a person invited
+        twice who signed up from both with one password can use either code.
+
+        **Five guesses per invitation.** A guess is taken by ``oaf.take_invitation_code_guess``
+        only once the password has matched, so somebody who knows the address alone cannot use up
+        the invitee's code; it is counted before the code is checked, under the invitation's row
+        lock, so concurrent guesses cannot exceed five. One is taken on every candidate
+        invitation, so a wrong code counts on each of them (and a right one also counts one on
+        the others). After five the definer answers nothing and the admin invites again.
+        """
+        raw = password.get_secret_value()
+        if len(raw) > PASSWORD_MAX:
+            raise _err("request.validation")
+        if await self._email.email_delivery_configured():
+            raise _err("auth.invitation_code_invalid")
+        address = email.strip()
+        canonical = invitation_code.normalise(code)
+        candidates: list[Any] = []
+        if address and len(address) <= EMAIL_MAX:
+            async with no_tenant_transaction(self._engine) as conn:
+                candidates = list(
+                    (
+                        await conn.execute(_CODE_TOKENS, {"email": address, "n": CODE_TOKEN_SCAN})
+                    ).all()
+                )
+        # Every scanned token whose pending password matches is a candidate, not only the first:
+        # somebody invited twice who signed up from both with one password must be able to use
+        # either code. Always CODE_TOKEN_SCAN password checks, the dummy for each empty slot.
+        matched: dict[str, Any] = {}  # invitation token hash -> its newest matching token
+        for i in range(CODE_TOKEN_SCAN):
+            candidate = candidates[i] if i < len(candidates) else None
+            stored = None if candidate is None else candidate.pending_password_hash
+            if await self._verify(stored, raw) and candidate is not None:
+                matched.setdefault(candidate.invitation_token_hash, candidate)
+        # One guess taken on each candidate invitation, before any code is checked, so a wrong code
+        # counts on all of them and concurrent tries cannot exceed five on any.
+        guessed: list[tuple[Any, str]] = []
+        if matched and canonical is not None:
+            async with no_tenant_transaction(self._engine) as conn:
+                for invitation, candidate in matched.items():
+                    found = (
+                        await conn.execute(
+                            _TAKE_CODE_GUESS, {"user": candidate.id, "hash": invitation}
+                        )
+                    ).scalar()
+                    if found is not None:
+                        guessed.append((candidate, found))
+        # Always CODE_TOKEN_SCAN code checks too, the dummy for each empty slot, and the first
+        # invitation whose code matches is the one used.
+        token: Any | None = None
+        for i in range(CODE_TOKEN_SCAN):
+            candidate, code_hash = guessed[i] if i < len(guessed) else (None, None)
+            if await self._verify(code_hash, canonical or "") and token is None:
+                token = candidate
+        if token is None:
+            await self._failed_login("invitation_code", "auth.invitation_code_invalid")
+            raise _err("auth.invitation_code_invalid")
+        assert token is not None
+        async with no_tenant_transaction(self._engine) as conn:
+            row = (
+                await conn.execute(_BURN_BY_ID, {"id": token.token_id, "purpose": "verify_email"})
+            ).first()
+            if row is not None:
+                verified = await self._apply_verification(conn, row)
+        if row is None:
+            # Burned or expired since it was read: a racing confirmation got there first.
+            await self._failed_login("invitation_code", "auth.invitation_code_invalid")
+            raise _err("auth.invitation_code_invalid")
+        return await self._verification(verified)
 
     async def _signup_key(self, lifecycle_id: str) -> Literal["setting_up", "active"]:
         """M3's fast path after the commit (T11). Any failure leaves the durable job to finish."""

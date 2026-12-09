@@ -2313,6 +2313,9 @@ M01_CURRENT_RUN_THREAD = "m01_identity/0042_current_run_thread"
 # OpenAgenticFramework#627: ``oaf.current_run_on_behalf_of()``, so a service that resolves a
 # forwarded run credential itself names the actor M01's source table names.
 M01_CURRENT_RUN_ON_BEHALF_OF = "m01_identity/0048_current_run_on_behalf_of"
+# OpenAgenticFramework/oaf-ui#28: ``invitations.code_hash`` and ``code_guesses``, and
+# ``oaf.take_invitation_code_guess``, for the invitation code of an install with no email delivery.
+M01_INVITATION_CODE = "m01_identity/0049_invitation_code"
 # A13 replaced in place and handed to the cross-tenant minter (oaf-api#298).
 M01_CLAIM_CREDENTIAL = "m01_identity/0023_run_credential_for_a_claim"
 # M1's phase 2 landing revision (oaf-api#26, ``PHASE_HEADS``): A13 ends the run's previous claim,
@@ -3917,6 +3920,18 @@ DEFINERS: tuple[DefinerPin, ...] = (
     _pin(
         "oaf.accept_invitation_at_signup(uuid,text)", INVITATION_ACCEPT, {AUTH}, "v", 1, M01_SIGNUP
     ),  # A138
+    # Not in contracts list A, and said so (oaf-ui#28): the invitation code's guess counter for an
+    # install with no email delivery. A138's owner and executor; refuses any login but oaf_auth in
+    # its body too, answers the code hash only for the unverified invitee and takes one guess of
+    # five. It accepts nothing: ``confirmInvitationCode`` still accepts through A138.
+    _pin(
+        "oaf.take_invitation_code_guess(uuid,text)",
+        INVITATION_ACCEPT,
+        {AUTH},
+        "v",
+        1,
+        M01_INVITATION_CODE,
+    ),
     # A3: executed by oaf_tenancy, owned by the minting role (Ruling I8).
     _pin("oaf.create_owner_membership(uuid)", MINTING, {TENANCY}, "v", 1, M01_DEFINERS),  # A3
     _pin("oaf.set_member_role(uuid,text)", OWNER, {APP}, "v", 1, M01_DEFINERS),  # A4

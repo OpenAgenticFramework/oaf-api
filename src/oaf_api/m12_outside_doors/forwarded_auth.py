@@ -87,6 +87,17 @@ class EmailVerificationResponse(BaseModel):
     invitation_error: str | None = None
 
 
+class InvitationCodeRequest(BaseModel):
+    """The one-time code `createInvitation` returns on an install with no email delivery, typed at
+    the invited person's first sign-in with the email and password they signed up with. It
+    verifies the email and accepts the invitation as the verification link would. Accepted
+    case-insensitively, with or without the dash."""
+
+    email: str
+    password: str
+    code: str
+
+
 class PasswordLoginRequest(BaseModel):
     email: str
     password: str
@@ -155,6 +166,7 @@ _DECLARATIONS: dict[str, _Declaration] = {
     "getSignInOptions": (None, SignInOptions, 200, {}),
     "signUp": (SignUpRequest, SignUpResponse, 202, {}),
     "confirmEmailVerification": (TokenRequest, EmailVerificationResponse, 200, {}),
+    "confirmInvitationCode": (InvitationCodeRequest, EmailVerificationResponse, 200, {}),
     "loginWithPassword": (PasswordLoginRequest, _LOGIN_RESULT, 200, _COOKIE_SET),
     "completeSecondFactor": (SecondFactorRequest, AccessToken, 200, _COOKIE_SET),
     "startRedirectLogin": (StartRedirectLoginRequest, StartRedirectLoginResponse, 200, {}),
@@ -189,6 +201,7 @@ AUTH_OPERATIONS: tuple[tuple[str, str, str], ...] = (
     ("GET", "/auth/sign-in-options", "getSignInOptions"),
     ("POST", "/auth/sign-up", "signUp"),
     ("POST", "/auth/email-verification", "confirmEmailVerification"),
+    ("POST", "/auth/invitation-code", "confirmInvitationCode"),
     ("POST", "/auth/login/password", "loginWithPassword"),
     ("POST", "/auth/login/second-factor", "completeSecondFactor"),
     ("POST", "/auth/login/start", "startRedirectLogin"),

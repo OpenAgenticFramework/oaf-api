@@ -11,6 +11,7 @@ depend on a door in front of it being closed.
 oaf-api#127 owns ``refreshSession``, ``switchTenant``, ``logout`` and ``logoutEverywhere``;
 oaf-api#128 owns ``getSignInOptions``, ``signUp``, ``confirmEmailVerification``,
 ``loginWithPassword``, ``completeLogin``, ``requestPasswordReset`` and ``confirmPasswordReset``.
+oaf-ui#28 adds ``confirmInvitationCode``, the invitation code of an install with no email delivery.
 oaf-api#210 owns ``createRestoreSession``. oaf-api#228 owns ``completeSecondFactor`` and
 ``stepUp``, and the second form of ``loginWithPassword`` and ``completeLogin``:
 ``{second_factor_required, attempt_id}`` for an enrolled user.
@@ -121,6 +122,12 @@ class WorkspaceView(BaseModel):
 class EmailVerificationResponse(BaseModel):
     workspace: WorkspaceView | None
     invitation_error: str | None = None
+
+
+class InvitationCodeRequest(BaseModel):
+    email: str = Field(max_length=_TEXT_MAX)
+    password: SecretStr = Field(max_length=_TEXT_MAX)
+    code: str = Field(max_length=_TEXT_MAX)
 
 
 class PasswordLogin(BaseModel):
@@ -624,6 +631,23 @@ async def confirm_email_verification(
     return EmailVerificationResponse(
         workspace=workspace, invitation_error=verified.invitation_error
     )
+
+
+@router.post(
+    "/invitation-code",
+    operation_id="confirmInvitationCode",
+    response_model=EmailVerificationResponse,
+    response_model_exclude_none=True,
+)
+async def confirm_invitation_code(
+    request: Request, accounts: Accounts
+) -> EmailVerificationResponse:
+    """The invitation code an install with no email delivery hands out (oaf-ui#28): it verifies
+    the email and accepts the invitation as the verification link would, and answers the same
+    shape. One refusal, ``auth.invitation_code_invalid``, whatever was wrong."""
+    body = await _body(request, InvitationCodeRequest)
+    verified = await accounts.confirm_invitation_code(body.email, body.password, body.code)
+    return EmailVerificationResponse(workspace=None, invitation_error=verified.invitation_error)
 
 
 def _login_result(

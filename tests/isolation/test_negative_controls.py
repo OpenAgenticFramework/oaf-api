@@ -304,6 +304,12 @@ CROSSINGS: dict[str, str] = {
     "oaf.check_signup_invitation(text,text)": (
         "an invited sign-up's check of the invitation row; reads, writes nothing"
     ),
+    # oaf-ui#28: oaf_auth only, and the body refuses any other login, as A137's and A138's do.
+    "oaf.take_invitation_code_guess(uuid,text)": (
+        "an invitation code on an install with no email delivery: the invitee's own unverified "
+        "account, named by its verify token, reads that invitation's code hash and counts one "
+        "guess of five on the row; accepts nothing"
+    ),
     # oaf-api#228 (coordinator ruling, 2026-11-05): oaf_auth only. Reads the target tenant's
     # tenant_auth_policy row past FORCE row-level security, for the presenting session's own user
     # and only where that user holds a membership in an active tenant of that id; writes nothing.
