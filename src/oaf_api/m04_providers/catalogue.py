@@ -83,6 +83,7 @@ __all__ = [
     "MODEL_TABLE",
     "Listed",
     "ModelTable",
+    "chat_base_url",
     "ModelTableError",
     "default_base_url",
     "enrich",
@@ -345,6 +346,21 @@ def route_base_url(kind: ProviderKind, base_url: str | None, region: str | None)
     found = base_url or default_base_url(kind)
     if found is None:  # pragma: no cover - every other kind has a default or requires one
         raise ValueError(f"no base URL for {kind}")
+    return found
+
+
+def chat_base_url(kind: ProviderKind, base_url: str | None, region: str | None) -> str:
+    """The address model calls go to, which the broker's route table names (ruling R22).
+
+    Ollama is given as the server's own address (``http://host:11434``) because its model listing
+    lives at ``/api/tags``, but it speaks the OpenAI chat protocol only under ``/v1``. Without the
+    suffix every run's model call reached ``/chat/completions`` and Ollama answered 404. Every
+    other kind's chat address is the address it was given.
+    """
+    found = route_base_url(kind, base_url, region)
+    if kind == "ollama":
+        found = found.rstrip("/")
+        return found if found.endswith("/v1") else found + "/v1"
     return found
 
 

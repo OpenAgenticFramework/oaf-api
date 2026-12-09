@@ -99,13 +99,13 @@ from oaf_api.m04_providers.catalogue import (
     MODEL_TABLE,
     Listed,
     ModelTable,
+    chat_base_url,
     enrich,
     injection,
     is_same_model,
     key_test_supported,
     needs_base_url,
     parse_listing,
-    route_base_url,
 )
 from oaf_api.m04_providers.egress import KeyTests, KeyTestTarget, key_test_request
 
@@ -861,7 +861,7 @@ class PostgresProviders:
             provider = (await self._load(conn, provider_id)).provider
         return ProviderRoute(
             provider_id=provider.id,
-            base_url=route_base_url(provider.kind, provider.base_url, provider.region),
+            base_url=chat_base_url(provider.kind, provider.base_url, provider.region),
             protocol=provider.protocol,
             injection=injection(provider.kind, provider.region),
         )
