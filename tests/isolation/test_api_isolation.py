@@ -915,7 +915,9 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # Plus assignConnection and unassignConnection (OpenAgenticFramework#671 slice 1c), a PUT and a
     # DELETE taking a connection id and a target id, each with a case in the write suite.
     # Plus listRecipes (OpenAgenticFramework#743), a GET, no id, row above.
-    assert len(every) == 316, sorted(every)
+    # Plus confirmInvitationCode (oaf-ui#28), a POST under the forwarded /v1/auth/ path with no
+    # credential and no id: the invitation code of an install with no email delivery.
+    assert len(every) == 317, sorted(every)
     assert len(operations("get")) == 120, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
