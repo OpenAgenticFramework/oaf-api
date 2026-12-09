@@ -407,6 +407,22 @@ async def test_email_token_links_use_first_recorded_ui_origin_and_fragment(
     assert all("?" not in link for link in links)
 
 
+async def test_emailed_invitation_link_is_under_the_ui_origin(harness: RealM01Harness) -> None:
+    """The invitation mail carries a link a mail reader can open: the UI's origin, then the path.
+    A bare ``/auth/invitation#token=`` arrived as text nobody could click."""
+    await harness.set_email_configured(True)
+    await harness.invite("ana@example.com", "builder")
+    [sent] = [m for m in harness.observability.outbox if m.template == "invitation"]
+    assert sent.params["link"].startswith(f"{UI_ORIGIN}/auth/invitation#token=")
+
+
+async def test_copyable_invitation_link_is_under_the_ui_origin(harness: RealM01Harness) -> None:
+    await harness.set_email_configured(False)
+    invitation = await harness.invite("bea@example.com", "builder")
+    assert invitation.link is not None
+    assert invitation.link.startswith(f"{UI_ORIGIN}/auth/invitation#token=")
+
+
 async def test_email_token_single_use_under_concurrent_confirmation(
     harness: RealM01Harness,
 ) -> None:

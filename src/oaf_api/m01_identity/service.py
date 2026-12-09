@@ -885,7 +885,8 @@ class Identity:
                 ("invitation", invitation),
             )
         await self._record(ctx, caller)
-        link = INVITATION_LINK.format(token=token.get_secret_value())
+        # Under the UI's origin, like the reset link: a mail reader cannot open a bare path.
+        link = await ui_link(self._origins, INVITATION_LINK, token.get_secret_value())
         sent = False
         if configured:
             result = await self._email.send_email(ctx, "invitation", email, "en", {"link": link})
