@@ -310,18 +310,21 @@ _LOGIN_USER = text(
     "  ORDER BY t.expires_at DESC, t.id DESC LIMIT 1) AS pending_hash "
     "FROM m01_identity.users u WHERE lower(u.email) = lower(:email)"
 )
-# ``confirmInvitationCode``: an unverified, live user and the newest live ``verify_email`` token,
-# the one ``loginWithPassword`` checks the password against, with the invitation it carries.
-_CODE_USER = text(
+# ``confirmInvitationCode``: an unverified, live user's newest live ``verify_email`` tokens that
+# carry an invitation, at most ``CODE_TOKEN_SCAN`` of them. Not just the newest token, as login
+# reads: on an install with open sign-up anybody who knows the address can sign up again after the
+# invitee, with a password of their own and no invitation, and a newest-only read would then make
+# the invitee's real password and code fail for as long as that is repeated. A sign-up without an
+# invitation carries no hash and is not read at all.
+CODE_TOKEN_SCAN = 5
+_CODE_TOKENS = text(
     "SELECT u.id, t.id AS token_id, t.pending_password_hash, t.invitation_token_hash "
     "FROM m01_identity.users u "
-    "JOIN LATERAL (SELECT t.id, t.pending_password_hash, t.invitation_token_hash "
-    "  FROM m01_identity.email_tokens t "
-    "  WHERE t.user_id = u.id AND t.purpose = 'verify_email' AND t.used_at IS NULL "
-    "    AND t.expires_at > now() "
-    "  ORDER BY t.expires_at DESC, t.id DESC LIMIT 1) t ON true "
+    "JOIN m01_identity.email_tokens t ON t.user_id = u.id "
     "WHERE lower(u.email) = lower(:email) AND u.email_verified_at IS NULL "
-    "AND u.disabled_at IS NULL"
+    "AND u.disabled_at IS NULL AND t.purpose = 'verify_email' AND t.used_at IS NULL "
+    "AND t.expires_at > now() AND t.invitation_token_hash IS NOT NULL "
+    "ORDER BY t.expires_at DESC, t.id DESC LIMIT :n"
 )
 _TAKE_CODE_GUESS = text("SELECT oaf.take_invitation_code_guess(:user, :hash)")
 _USER_BY_ID = text(
@@ -718,18 +721,22 @@ class AccountService:
         """``confirmInvitationCode``: the invitation code does what the verification link does.
 
         Only on an install with no email delivery, where ``createInvitation`` returned the code
-        and no verification link can ever arrive (oaf-ui#28). The password is checked as
-        ``loginWithPassword`` checks an unverified account's -- against the pending hash on the
-        user's newest live ``verify_email`` token -- and the code against the invitation that same
-        token carries. Then the token is burned and applied exactly as a click on its link would
-        (``_apply_verification``), so the answer is ``confirmEmailVerification``'s: ``workspace``
-        null, with ``invitation_error`` when A138 refused.
+        and no verification link can ever arrive (oaf-ui#28). The password is checked against the
+        pending hash of the user's live ``verify_email`` tokens that carry an invitation, the newest
+        ``CODE_TOKEN_SCAN`` of them, and the first that matches is the one used: its invitation is
+        what the code is checked against, and it is the token burned and applied exactly as a
+        click on its link would (``_apply_verification``). So the answer is
+        ``confirmEmailVerification``'s: ``workspace`` null, with ``invitation_error`` when A138
+        refused. Another sign-up for the same address after the invited one, with another password
+        and no invitation, neither hides the invitee's token nor lends its own password to the
+        code.
 
         **One refusal**, ``auth.invitation_code_invalid``, for an unknown or verified address, a
         wrong password, a wrong or exhausted code, an expired, revoked or accepted invitation and
         an install with email delivery, so the answer says neither which part was wrong nor
-        whether the account exists. **Two argon2 verifications on every path** but the last: the
-        password against the pending hash or the dummy, then the code against its hash or the
+        whether the account exists. **The same number of argon2 verifications on every path** but
+        the last: ``CODE_TOKEN_SCAN`` for the password, against each token's pending hash until
+        one matches and the dummy for the rest, then one for the code against its hash or the
         dummy, so an unknown address costs what a wrong code does.
 
         **Five guesses per invitation.** A guess is taken by ``oaf.take_invitation_code_guess``
@@ -745,33 +752,35 @@ class AccountService:
             raise _err("auth.invitation_code_invalid")
         address = email.strip()
         canonical = invitation_code.normalise(code)
-        async with no_tenant_transaction(self._engine) as conn:
-            user = (
-                (await conn.execute(_CODE_USER, {"email": address})).first()
-                if address and len(address) <= EMAIL_MAX
-                else None
-            )
-        matched = await self._verify(None if user is None else user.pending_password_hash, raw)
+        candidates: list[Any] = []
+        if address and len(address) <= EMAIL_MAX:
+            async with no_tenant_transaction(self._engine) as conn:
+                candidates = list(
+                    (
+                        await conn.execute(_CODE_TOKENS, {"email": address, "n": CODE_TOKEN_SCAN})
+                    ).all()
+                )
+        token: Any | None = None
+        for i in range(CODE_TOKEN_SCAN):
+            candidate = candidates[i] if i < len(candidates) and token is None else None
+            stored = None if candidate is None else candidate.pending_password_hash
+            if await self._verify(stored, raw) and candidate is not None:
+                token = candidate
         code_hash: str | None = None
-        if (
-            matched
-            and user is not None
-            and user.invitation_token_hash is not None
-            and canonical is not None
-        ):
+        if token is not None and canonical is not None:
             async with no_tenant_transaction(self._engine) as conn:
                 code_hash = (
                     await conn.execute(
-                        _TAKE_CODE_GUESS, {"user": user.id, "hash": user.invitation_token_hash}
+                        _TAKE_CODE_GUESS, {"user": token.id, "hash": token.invitation_token_hash}
                     )
                 ).scalar()
         if not await self._verify(code_hash, canonical or ""):
             await self._failed_login("invitation_code", "auth.invitation_code_invalid")
             raise _err("auth.invitation_code_invalid")
-        assert user is not None
+        assert token is not None
         async with no_tenant_transaction(self._engine) as conn:
             row = (
-                await conn.execute(_BURN_BY_ID, {"id": user.token_id, "purpose": "verify_email"})
+                await conn.execute(_BURN_BY_ID, {"id": token.token_id, "purpose": "verify_email"})
             ).first()
             if row is not None:
                 verified = await self._apply_verification(conn, row)

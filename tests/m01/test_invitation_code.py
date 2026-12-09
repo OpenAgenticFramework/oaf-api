@@ -218,9 +218,10 @@ async def test_a_wrong_password_takes_no_guess_and_a_wrong_code_takes_one(
         assert (await redeem(c, bo.email, bo.code)).status_code == 200
 
 
-async def test_every_refusal_path_runs_two_argon2_verifications(harness: RealM01Harness) -> None:
-    """The login's dummy-hash pattern, twice: the password and then the code, against the real hash
-    or the dummy, so an unknown address costs what a wrong code does."""
+async def test_every_refusal_path_runs_six_argon2_verifications(harness: RealM01Harness) -> None:
+    """The login's dummy-hash pattern: five for the password (the newest five invited verify
+    tokens, the dummy for each one missing or after a match) and one for the code, against the
+    real hash or the dummy, so an unknown address costs what a wrong code does."""
     bo = await invite(harness, "bo@example.com")
     hasher = CountingHasher()
     accounts = AccountService(
@@ -247,7 +248,7 @@ async def test_every_refusal_path_runs_two_argon2_verifications(harness: RealM01
             assert exc.code == REFUSED, label
         else:
             raise AssertionError(f"{label}: admitted")
-        assert len(hasher.verified) == 2, (label, len(hasher.verified))
+        assert len(hasher.verified) == 6, (label, len(hasher.verified))
 
 
 async def test_a_refusal_is_audited_as_a_failed_login_naming_nothing_secret(
@@ -260,6 +261,39 @@ async def test_a_refusal_is_audited_as_a_failed_login_naming_nothing_secret(
     assert entry.after == {"method": "invitation_code", "reason": REFUSED}
     for secret in (bo.email, bo.code, wrong(bo.code), PASSWORD):
         assert secret not in repr(entry)
+
+
+async def test_a_later_sign_up_by_someone_else_does_not_lock_the_invitee_out(
+    harness: RealM01Harness,
+) -> None:
+    """With open sign-up, anybody who knows the address can sign up again after the invitee with
+    a password of their own and no invitation. That newer token must neither hide the invitee's
+    nor make the code work with the other password."""
+    bo = await invite(harness, "bo@example.com")
+    await harness.set_sign_up_policy("open")
+    for _ in range(3):  # repeated, as somebody trying to lock the invitee out would
+        status = await harness.accounts.sign_up(
+            bo.email, SecretStr("planted-other-pass-9"), "Eve", "en"
+        )
+        assert status == "not_configured"
+    async with client(harness) as c:
+        # The other password with the right code: refused, and no guess taken.
+        assert refused(await redeem(c, bo.email, bo.code, "planted-other-pass-9"))
+        assert guesses(harness, bo.email) == 0
+        assert not verified(harness, bo.email)
+        # The invitee's own password and code still work.
+        reply = await redeem(c, bo.email, bo.code)
+    assert (reply.status_code, reply.json()) == (200, {})
+    assert memberships(harness, bo.email) == [(harness.tenant("A"), "builder")]
+    # The invitee's sign-up was applied, not the later one: their password signs in, and the
+    # later sign-ups' links are burned with the verification.
+    assert await login_code(harness, bo.email) is None
+    live = harness.su.execute(
+        "SELECT count(*) FROM m01_identity.email_tokens t JOIN m01_identity.users u "
+        "ON u.id = t.user_id WHERE lower(u.email) = %s AND t.used_at IS NULL",
+        (bo.email,),
+    ).fetchone()
+    assert live == (0,)
 
 
 # --- the guess cap ------------------------------------------------------------------------------
