@@ -110,6 +110,31 @@ async def test_a_refused_delivery_is_retried_not_reported_sent(
     assert rows == [("queued", 1, "SmtpRefused", True)]
 
 
+async def test_a_failed_test_names_an_unreachable_server(harness: RealObservabilityHarness) -> None:
+    async with LocalSmtpServer() as smtp:
+        port = smtp.port
+    await configure(harness, port)  # the server is gone: nothing listens on the port now
+    ctx = await harness.operator_context()
+    with pytest.raises(ApiError) as raised:
+        await sender(harness).test_delivery(ctx, "op@example.test")
+    assert (raised.value.code, raised.value.status) == ("notify.email_delivery_failed", 502)
+    assert raised.value.details == {"reason": "smtp_connect_failed"}
+
+
+async def test_plaintext_to_a_public_address_says_why(harness: RealObservabilityHarness) -> None:
+    ctx = await harness.operator_context()
+    queue = QueuedEmail(
+        harness.engine, harness.vault, harness.audit, SmtpMailbox(), secrets=harness.vault
+    )
+    with pytest.raises(ApiError) as raised:
+        await queue.configure_delivery(
+            ctx, None, SENDER, host="1.1.1.1", port=25, tls="none", credential=login()
+        )
+    assert (raised.value.code, raised.value.status) == ("notify.email_settings_invalid", 400)
+    assert raised.value.details == {"reason": "plaintext_needs_private_address"}
+    assert await queue.email_delivery_configured() is False
+
+
 async def test_configured_needs_every_setting(harness: RealObservabilityHarness) -> None:
     ctx = await harness.operator_context()
     queue = QueuedEmail(
@@ -203,6 +228,8 @@ async def test_a_refused_login_fails_the_test_without_the_credential(
         with pytest.raises(ApiError) as raised:
             await queue.test_delivery(ctx, "op@example.test")
     assert raised.value.code == "notify.email_delivery_failed"
+    # The operator is told what kind of failure it was, and nothing more.
+    assert raised.value.details == {"reason": "smtp_auth_refused"}
     assert smtp.auth and PLANTED in smtp.auth[0].decoded  # the control: it was echoed
     chain: list[str] = []
     error: BaseException | None = raised.value

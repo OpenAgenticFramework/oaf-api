@@ -72,6 +72,8 @@ SEAL_PURPOSE: Literal["email_link"] = "email_link"
 SECRET_PURPOSE = "email_delivery"
 # How long ``configureEmailDelivery`` waits for a plaintext host's name to resolve.
 CONFIGURE_LOOKUP_SECONDS = 5.0
+# ``details.reason`` when a plaintext setting names a host that is not on this install's networks.
+PLAINTEXT_NOT_PRIVATE = "plaintext_needs_private_address"
 # The actor recorded for a delivery pass that no operator asked for. Not spelled as a
 # module-schema name: every name in this file is read by the database-access lint.
 SYSTEM_ACTOR = "email_delivery"
@@ -549,8 +551,13 @@ class QueuedEmail:
                     timeout=CONFIGURE_LOOKUP_SECONDS,
                 )
             except (SmtpDeliveryError, TimeoutError):
-                # A name that does not resolve in time is not one this check can vouch for.
-                raise ApiError("notify.email_settings_invalid", status=400) from None
+                # A name that does not resolve in time is not one this check can vouch for. The
+                # reason says why, so the operator is not told the settings are incomplete.
+                raise ApiError(
+                    "notify.email_settings_invalid",
+                    status=400,
+                    details={"reason": PLAINTEXT_NOT_PRIVATE},
+                ) from None
         if credential is not None:
             if self._secrets is None:
                 raise ApiError("vault.unavailable", status=503)
@@ -617,7 +624,11 @@ class QueuedEmail:
             reason = type(exc).__name__  # the reason, never the message
             logger.warning("email delivery test failed (%s)", reason)
             await self._set_test_result(ctx, ok=False)
-            raise ApiError("notify.email_delivery_failed", status=502) from exc
+            # The kind of failure (``smtp_connect_failed``, ``smtp_tls_failed``,
+            # ``smtp_auth_refused``...), so the operator knows what to fix. A fixed word from
+            # ``smtp.py``, never the server's reply or the credential.
+            details = {"reason": exc.kind} if isinstance(exc, SmtpDeliveryError) else {}
+            raise ApiError("notify.email_delivery_failed", status=502, details=details) from exc
         await self._set_test_result(ctx, ok=True)
         return True
 
