@@ -43,11 +43,14 @@ class Invited:
     code: str
 
 
-async def invite(harness: RealM01Harness, email: str, role: str = "builder") -> Invited:
+async def invite(
+    harness: RealM01Harness, email: str, role: str = "builder", tenant: str = "A"
+) -> Invited:
     """An invitation made with email delivery off, and the invited person's sign-up with it."""
-    if harness._user_uuid(OWNER) is None:
-        await harness.member(OWNER, "A", "owner")
-    by = await harness.member_context(OWNER, "A")
+    owner = OWNER if tenant == "A" else f"owner-{tenant.lower()}@example.com"
+    if harness._user_uuid(owner) is None:
+        await harness.member(owner, tenant, "owner")
+    by = await harness.member_context(owner, tenant)
     view = await harness.identity.create_invitation(by, email, role)  # type: ignore[arg-type]
     assert view.link is not None and view.code is not None
     token = SecretStr(view.link.partition("#token=")[2])
@@ -218,10 +221,10 @@ async def test_a_wrong_password_takes_no_guess_and_a_wrong_code_takes_one(
         assert (await redeem(c, bo.email, bo.code)).status_code == 200
 
 
-async def test_every_refusal_path_runs_six_argon2_verifications(harness: RealM01Harness) -> None:
+async def test_every_refusal_path_runs_ten_argon2_verifications(harness: RealM01Harness) -> None:
     """The login's dummy-hash pattern: five for the password (the newest five invited verify
-    tokens, the dummy for each one missing or after a match) and one for the code, against the
-    real hash or the dummy, so an unknown address costs what a wrong code does."""
+    tokens, the dummy for each one missing) and five for the code (each candidate invitation's
+    code hash, the dummy for the rest), so an unknown address costs what a wrong code does."""
     bo = await invite(harness, "bo@example.com")
     hasher = CountingHasher()
     accounts = AccountService(
@@ -248,7 +251,7 @@ async def test_every_refusal_path_runs_six_argon2_verifications(harness: RealM01
             assert exc.code == REFUSED, label
         else:
             raise AssertionError(f"{label}: admitted")
-        assert len(hasher.verified) == 6, (label, len(hasher.verified))
+        assert len(hasher.verified) == 10, (label, len(hasher.verified))
 
 
 async def test_a_refusal_is_audited_as_a_failed_login_naming_nothing_secret(
@@ -294,6 +297,39 @@ async def test_a_later_sign_up_by_someone_else_does_not_lock_the_invitee_out(
         (bo.email,),
     ).fetchone()
     assert live == (0,)
+
+
+def guesses_in(harness: RealM01Harness, email: str, tenant: str) -> int:
+    row = harness.su.execute(
+        "SELECT code_guesses FROM m01_identity.invitations WHERE lower(email) = %s "
+        "AND tenant_id = %s",
+        (email.lower(), harness.tenant(tenant).partition("_")[2]),
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+async def test_invited_twice_with_one_password_either_code_works_and_a_wrong_one_counts_on_both(
+    harness: RealM01Harness,
+) -> None:
+    """Two invitations to one address, from two workspaces, both signed up with one password.
+    The older invitation's code must work although a newer token matches the password too, and a
+    wrong code must count a guess on both invitations and accept neither."""
+    older = await invite(harness, "bo@example.com", "viewer", tenant="A")
+    newer = await invite(harness, "bo@example.com", "builder", tenant="B")
+    async with client(harness) as c:
+        assert refused(await redeem(c, older.email, wrong(older.code)))
+        assert (guesses_in(harness, older.email, "A"), guesses_in(harness, older.email, "B")) == (
+            1,
+            1,
+        )
+        assert memberships(harness, older.email) == [] and not verified(harness, older.email)
+        reply = await redeem(c, older.email, older.code)
+    assert (reply.status_code, reply.json()) == (200, {})
+    # The older invitation is the one accepted: A's workspace with A's role, not B's.
+    assert memberships(harness, older.email) == [(harness.tenant("A"), "viewer")]
+    assert await login_code(harness, older.email) is None
+    assert newer.code != older.code
 
 
 # --- the guess cap ------------------------------------------------------------------------------
