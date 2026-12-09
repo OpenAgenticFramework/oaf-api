@@ -32,3 +32,15 @@ def test_ollama_listing_still_uses_the_server_address() -> None:
 def test_other_kinds_are_unchanged(kind: str, given: str | None, expected: str) -> None:
     region = "us-east-1" if kind == "bedrock" else None
     assert chat_base_url(kind, given, region) == expected  # type: ignore[arg-type]
+
+
+def test_ollama_route_says_keyless_and_keyed_kinds_inject_a_header() -> None:
+    from oaf_kernel.contracts.m04_providers import HeaderInjection, NoInjection
+
+    from oaf_api.m04_providers.catalogue import injection
+
+    assert injection("ollama", None) == NoInjection()
+    assert injection("openai_compatible", None) == HeaderInjection(
+        header="Authorization", scheme="Bearer"
+    )
+    assert injection("anthropic", None) == HeaderInjection(header="x-api-key", scheme=None)
