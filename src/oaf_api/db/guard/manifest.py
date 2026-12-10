@@ -4103,9 +4103,9 @@ DEFINERS: tuple[DefinerPin, ...] = (
     # and answered.
     _pin("oaf.current_credential_person()", KEY_REVOKER, {APP}, "s", 2, M01_CREDENTIAL_PERSON),
     _pin("oaf.write_signup_policy(text,text[])", SETTINGS_WRITER, {APP}, "v", 1, M01_KEYS),  # A133
-    # Not in contracts list A, and said so: the operator's workspace-creation setting, written as
-    # A133 writes the sign-up policy, and the predicate M2's create_my_workspace asks so that M2
-    # reads no M1 table. Same owner and the same kind of column grant as A133.
+    # A176 and A177: the operator's workspace-creation setting, written as A133 writes the sign-up
+    # policy, and the predicate M2's create_my_workspace (A178) asks so that M2 reads no M1 table.
+    # Same owner and the same kind of column grant as A133.
     _pin(
         "oaf.write_workspace_creation(text)", SETTINGS_WRITER, {APP}, "v", 1, M01_WORKSPACE_CREATION
     ),
@@ -4392,7 +4392,7 @@ DEFINERS: tuple[DefinerPin, ...] = (
         M02_FIRST_WORKSPACE_KEY,
         replaces=M02_DEFINERS,
     ),
-    # A signed-in person's own workspace (createMyWorkspace): session only, the owner is the
+    # A178, a signed-in person's own workspace (createMyWorkspace): session only, the owner is the
     # subject, the installation's setting asked inside the body; written as a sign-up's workspace.
     _pin(
         "m02_tenancy.create_my_workspace(text,text)",
