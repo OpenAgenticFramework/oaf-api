@@ -66,7 +66,6 @@ from oaf_api.m05_tools.platform_install import (
 )
 
 __all__ = [
-    "BACKFILL_TABLES",
     "CurrentGeneration",
     "recorded",
     "hold_generation",
@@ -449,15 +448,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 # --- the frozen generation backfill (OpenAgenticFramework#34) ------------------------------------
 
-#: Every table holding a frozen object's generation (M06 and M08 *Amendments (2026-12-09,
-#: OpenAgenticFramework#34)*).
-BACKFILL_TABLES = (
-    "m06_agents.agent_versions",
-    "m06_agents.agent_test_snapshots",
-    "m08_workflows.workflow_versions",
-    "m08_workflows.workflow_test_snapshots",
-)
-
 
 async def backfill_frozen_generations(engine: AsyncEngine) -> tuple[int, str]:
     """M06 point 2, in one transaction on the migrate login: the current generation on every
@@ -483,21 +473,11 @@ async def backfill_frozen_generations(engine: AsyncEngine) -> tuple[int, str]:
         ).scalar_one_or_none()
         if generation is None:
             raise ReleaseRecordError("no release generation is current: run oaf-release-record")
-        rows = 0
-        for table in BACKFILL_TABLES:
-            # Every tenant's rows. The tables force the tenant wall on their owner too, and this
-            # login has no credential, so the wall is lifted for this one update and put back in
-            # the same transaction: a failure anywhere rolls both back, and ``migrate-api`` runs
-            # while no service does. The guard checks the wall is forced after every pass.
-            await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
-            done = await conn.execute(
-                text(
-                    f"UPDATE {table} SET release_generation = :g WHERE release_generation IS NULL"
-                ),
-                {"g": generation},
-            )
-            await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
-            rows += done.rowcount or 0
+        # Each module writes its own tables (the schema boundary): M6's, then M8's.
+        from oaf_api.m06_agents.frozen_backfill import backfill_generation as agents
+        from oaf_api.m08_workflows.frozen_backfill import backfill_generation as workflows
+
+        rows = await agents(conn, generation) + await workflows(conn, generation)
     return rows, generation
 
 
