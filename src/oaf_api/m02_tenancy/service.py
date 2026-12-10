@@ -119,9 +119,9 @@ DEFINER_CODES: dict[str, int] = {
     "tenant.grace_expired": 410,
     # A62 (oaf-api#217): the owner deletes the buyers first. 409 as M02 section 5 gives it.
     "tenant.has_buyers": 409,
-    # create_my_workspace: the installation operator has kept workspace creation to themselves.
-    # 403 as M1's table has it: it is about who may act.
-    "tenant.creation_not_allowed": 403,
+    # A178: the installation operator has kept workspace creation to themselves. 403 as M1's
+    # table has it.
+    "auth.operator_required": 403,
     # A67-A70 and oaf-api#138's reads: section 5's support-grant and delegation codes.
     **ACCESS_CODES,
 }
@@ -1033,7 +1033,7 @@ class PostgresTenancy(PublisherAccessMixin):
         keys it, in one transaction, through ``create_my_workspace``.
 
         The definer asks the installation's workspace-creation setting itself and refuses with
-        ``tenant.creation_not_allowed``; any credential but a session is refused there with a
+        ``auth.operator_required``; any credential but a session is refused there with a
         privilege fault, so the route checks the kind first. The answer is the new membership as
         ``listMyMemberships`` would show it, ``setting_up`` until M3's key worker has keyed it.
         """

@@ -124,7 +124,7 @@ async def test_operator_only_setting_refuses_a_member_and_admits_the_operator(
         status, me = await served.call("GET", "/v1/me", ana)
         assert (status, me["may_create_workspace"]) == (200, False)
         status, data = await served.call("POST", "/v1/me/workspaces", ana, {"name": "Nope"})
-        assert (status, _code(data)) == (403, "tenant.creation_not_allowed")
+        assert (status, _code(data)) == (403, "auth.operator_required")
     assert _tenants_named(harness, "Nope") == []
     # The operator still may: the setting keeps creation to them, it does not switch it off.
     await _operator_context(harness, "op@example.com")
@@ -235,7 +235,7 @@ def test_the_definer_asks_the_setting_itself(
     with pytest.raises(errors.RaiseException) as refused:
         app_conn.execute(CREATE, ("W", "en"))
     app_conn.rollback()
-    assert refused.value.diag.message_primary == "tenant.creation_not_allowed"
+    assert refused.value.diag.message_primary == "auth.operator_required"
     app_conn.execute(SCOPE, (bearer_hash(session), str(T_A)))
     assert app_conn.execute("SELECT oaf.may_create_workspace()").fetchone() == (False,)
     app_conn.rollback()

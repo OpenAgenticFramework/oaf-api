@@ -11,8 +11,9 @@ person already signed in could join more workspaces by invitation and never star
   a session and for a session with no subject. The owner is ``oaf.current_subject()``; nothing in
   the call names a user or a tenant.
 * **The installation's setting decides.** It asks M1's ``oaf.may_create_workspace()`` from inside
-  its body and raises ``tenant.creation_not_allowed`` when the answer is no, so the route's own
-  check is not the only one.
+  its body and raises ``auth.operator_required`` when the answer is no: the setting keeps
+  creation to the operator, which is what that code's message says. So the route's own check is
+  not the only one.
 * **Written as a sign-up's workspace is**: the tenant, its ``oaf.tenant_links`` row, a ``create``
   lifecycle row by ``signup`` with the person as ``owner_user_id`` and key state ``pending_key``,
   the owner membership (A3) and the durable ``create_tenant_key`` job (A106), all in this
@@ -57,7 +58,7 @@ BEGIN
     RAISE EXCEPTION 'create_my_workspace: invalid argument' USING ERRCODE = '22023';
   END IF;
   IF NOT COALESCE(oaf.may_create_workspace(), false) THEN
-    RAISE EXCEPTION 'tenant.creation_not_allowed' USING ERRCODE = 'P0001';
+    RAISE EXCEPTION 'auth.operator_required' USING ERRCODE = 'P0001';
   END IF;
   new_tenant := gen_random_uuid();
   IF COALESCE(oaf.tenant_id_tombstoned(new_tenant), true) THEN
