@@ -14,11 +14,11 @@ whose file no running process has.
 ``oaf-platform-install``, then this. As the migrate login only, it reads the release's
 ``engines.json`` from ``OAF_ENGINES_DESCRIPTOR`` and the platform packages the image carries (the
 same mounts ``oaf-platform-install`` installs, refused on the same checks), checks every one is
-stored with that digest, and in one transaction inserts the generation when it is absent and
-makes it the current one. It prints ``release generation: <generation> (recorded|already recorded)``. A package
-that is not stored, or a descriptor file that does not parse, exits non-zero, so ``migrate-api``
-fails and no service starts. A release that names no platform root carries no platform package,
-so its generation lists none.
+stored with that digest, and in one transaction inserts the generation when it is absent and makes
+it the current one. It prints ``release generation: <generation> (recorded|already recorded)``. A
+package that is not stored, or a descriptor file that does not parse, exits non-zero, so
+``migrate-api`` fails and no service starts. A release that names no platform root carries no
+platform package, so its generation lists none.
 
 **The id is a content digest**: ``sha256`` over the RFC 8785 canonical JSON of
 ``{"engines": <the engines.json content>, "platform_packages": [...]}``, the packages sorted by
