@@ -73,6 +73,8 @@ INSTALLATION_TABLES = frozenset(
         "trust_roots",
         "revocation_lists",
         "api_catalogue",
+        # OpenAgenticFramework#33: written by oaf-release-record as the migrate login alone.
+        "installation_release_generations",
     }
 )
 READER = "m05_tools_outbox_reader"
