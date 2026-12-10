@@ -39,7 +39,7 @@ from oaf_api.m06_agents.types import (
     CreateAgentTestRequest,
     EngineChoice,
 )
-from tests.dbsupport import Install
+from tests.dbsupport import Install, clear_release_generations
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER, RealAgentsHarness
 
 ROOT = __import__("pathlib").Path(__file__).resolve().parents[2]
@@ -113,6 +113,8 @@ class World:
 async def world(
     harness: RealAgentsHarness, install: Install, fresh_db: str
 ) -> AsyncIterator[World]:
+    # The template's current test generation is not one of this world's three.
+    clear_release_generations(fresh_db)
     owner = login_engine(install.url("oaf_owner", fresh_db))
     made = World(harness, owner)
     try:

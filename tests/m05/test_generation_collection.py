@@ -35,7 +35,7 @@ from oaf_api.m05_tools.release_generations import (
 )
 from oaf_api.m17_setup.commands import oaf_admin
 from oaf_api.m17_setup.commands.collect_generations import collect_generations
-from tests.dbsupport import Install, admin, url_for
+from tests.dbsupport import Install, admin, clear_release_generations, url_for
 from tests.m06.harness import maint_password
 
 IMAGE_X = "sha256:" + "a1" * 32
@@ -63,6 +63,13 @@ class Runs:
         if self.fails:
             raise RuntimeError("orchestrator unreachable")
         return set(self.names)
+
+
+@pytest.fixture(autouse=True)
+def no_generations(fresh_db: str) -> None:
+    """The template database records a current test generation; these tests are about which
+    generations a collection keeps, so each starts from none, as before the first release."""
+    clear_release_generations(fresh_db)
 
 
 @pytest.fixture
