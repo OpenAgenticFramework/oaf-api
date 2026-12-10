@@ -47,6 +47,7 @@ from oaf_kernel.workflows.recipes import MAX_QUERY_LENGTH as MAX_RECIPE_QUERY
 from oaf_kernel.workflows.recipes import RecipeSearch
 from pydantic import Field
 
+from oaf_api.m08_workflows.migrate import WorkflowMigrations
 from oaf_api.m08_workflows.preview import (
     CheckExpressionRequest,
     ExpressionCheck,
@@ -61,6 +62,7 @@ from oaf_api.m08_workflows.types import (
     CopyWorkflowRequest,
     CreateWorkflowRequest,
     Lock,
+    MigrateWorkflowGenerationRequest,
     NodeKindPage,
     PinnedSample,
     PinnedSamplePage,
@@ -144,7 +146,9 @@ _TAGGED_OR_304: dict[int | str, dict[str, object]] = {
 }
 
 
-def workflows_router(workflows: PostgresWorkflows) -> APIRouter:
+def workflows_router(
+    workflows: PostgresWorkflows, migrations: WorkflowMigrations | None = None
+) -> APIRouter:
     """M8's draft-side routes, mounted under ``/v1``."""
     router = APIRouter(tags=["workflows"])
 
@@ -300,6 +304,35 @@ def workflows_router(workflows: PostgresWorkflows) -> APIRouter:
             override_reason=None if override is None else override.reason,
             approved_action_id=body.approved_action_id,
         )
+
+    if migrations is not None:
+
+        @router.post(
+            "/workflows/{workflow_id}/versions/{version}/migrate",
+            operation_id="migrateWorkflowGeneration",
+            status_code=201,
+            response_model=WorkflowVersion,
+        )
+        async def migrate_workflow_generation(
+            ctx: Ctx,
+            workflow_id: WorkflowIdPath,
+            version: Annotated[int, Path(ge=1)],
+            if_match: Annotated[str | None, Header()] = None,
+            body: MigrateWorkflowGenerationRequest | None = None,
+        ) -> WorkflowVersion:
+            """A new version made from published version ``version``, frozen against a newer
+            release generation (the current one by default), all or nothing
+            (OpenAgenticFramework#35). The old version keeps running. A refusal for missing
+            pieces is ``workflow.migration_refused`` naming each."""
+            override = None if body is None else body.override_failing_tests
+            return await migrations.migrate(
+                ctx,
+                workflow_id,
+                version,
+                _revision(if_match),
+                target_generation=None if body is None else body.target_generation,
+                override_reason=None if override is None else override.reason,
+            )
 
     @router.post(
         "/workflows/{workflow_id}/stop",
@@ -530,9 +563,10 @@ def install_workflows(
     workflows: PostgresWorkflows,
     samples: WorkflowSamples | None = None,
     previews: ExpressionPreviews | None = None,
+    migrations: WorkflowMigrations | None = None,
 ) -> None:
     """Serve M8's routes through ``gateway``, which supplies the version prefix and the gate."""
-    gateway.mount("m08_workflows", workflows_router(workflows))
+    gateway.mount("m08_workflows", workflows_router(workflows, migrations))
     if samples is not None:
         gateway.mount("m08_workflows", samples_router(samples))
     if previews is not None:

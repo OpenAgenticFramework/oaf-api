@@ -316,6 +316,9 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "release_lock": frozenset({"session", "run"}),
     "take_over_lock": frozenset({"session"}),
     "publish_workflow": _ASSISTED,
+    # ``migrateWorkflowGeneration`` (OpenAgenticFramework#35): a person's act; no assistant tool
+    # wraps it, so a run is not admitted.
+    "migrate_workflow_generation": _PUBLIC,
     "stop_workflow": _PUBLIC,
     # The assistant's only on its card (OpenAgenticFramework#657).
     "set_workflow_triggers": _ASSISTED,
@@ -1781,7 +1784,9 @@ class PostgresWorkflows:
             await conn.execute(
                 text(
                     f"SELECT draft_revision, frozen FROM {SCHEMA}.workflow_test_snapshots "
-                    "WHERE workflow_id = :w ORDER BY created_at DESC, id DESC LIMIT 1"
+                    # A migration's candidate is not a test of the draft (OpenAgenticFramework#35).
+                    "WHERE workflow_id = :w AND migration_source_version IS NULL "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1"
                 ),
                 {"w": row.id},
             )
@@ -3471,6 +3476,10 @@ async def failing_tests(conn: AsyncConnection, row_id: uuid.UUID, revision: int)
             text(
                 f"SELECT t.id, (SELECT r.passed FROM {SCHEMA}.workflow_test_results r "
                 "WHERE r.test_id = t.id AND r.draft_revision = :rev AND r.passed IS NOT NULL "
+                # An outcome on a migration's candidate is about that candidate, never the draft
+                # (OpenAgenticFramework#35).
+                f"AND NOT EXISTS (SELECT 1 FROM {SCHEMA}.workflow_test_snapshots s "
+                "WHERE s.id = r.test_snapshot_id AND s.migration_source_version IS NOT NULL) "
                 "ORDER BY r.completed_at DESC, r.id DESC LIMIT 1) AS passed "
                 f"FROM {SCHEMA}.workflow_tests t WHERE t.workflow_id = :w "
                 "ORDER BY t.created_at, t.id"
