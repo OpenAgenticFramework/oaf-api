@@ -108,7 +108,8 @@ def recorded[F: (FrozenAgent, FrozenWorkflow)](frozen: F, column: str | None) ->
 
     The column is the record: the backfill writes it and never the document, so a version
     published before generations existed has a document without one. Every read that serves a
-    stored frozen object goes through this, so a version reads the same everywhere."""
+    stored frozen object to a caller goes through this, so a version reads the same everywhere;
+    the approval diffs, the upgrade checks and the draft badge read fields it does not change."""
     if column is None:
         return frozen
     return frozen.model_copy(update={"release_generation": column})

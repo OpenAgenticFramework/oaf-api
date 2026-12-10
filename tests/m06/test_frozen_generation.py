@@ -204,7 +204,8 @@ async def test_the_backfill_gives_every_frozen_row_without_one_the_current_gener
     assert view.definition.release_generation == NEW
     docs = [d async for d in export_agents(harness.engine, ctx)]
     exported = {d.agent_id: d.versions[0].definition.release_generation for d in docs}
-    assert exported[old_agent] == NEW
+    assert (exported[old_agent], exported[kept]) == (NEW, OLD)  # the column, not the current one
+    assert (await harness.service.get_version(ctx, kept, 1)).definition.release_generation == OLD
     kept_ref = AgentVersionRef(id=kept, version=1)
     assert (await harness.service.get_frozen(ctx, kept_ref)).release_generation == OLD
     # The document is never rewritten: the column is the record.
