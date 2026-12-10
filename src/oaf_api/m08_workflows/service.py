@@ -152,6 +152,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
+from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation
+from oaf_api.m06_agents.engines import FileEngines
 from oaf_api.m08_workflows.export import export_workflows
 from oaf_api.m08_workflows.locks import (
     held_lock,
@@ -611,8 +613,12 @@ class PostgresWorkflows:
         triggers: TriggerSwitch | None = None,
         scopes: RunScopes | None = None,
         workflow_image_version: str = DEFAULT_WORKFLOW_IMAGE_VERSION,
+        generations: CurrentGeneration | None = None,
     ) -> None:
         self._engine = engine
+        # M05's release generations (OpenAgenticFramework#34, M08 point 1), as M6 binds them:
+        # ``create_app`` always does; unbound, the descriptor file decides and nothing is recorded.
+        self._generations = generations
         self._audit = audit
         self._authorizer = authorizer
         self._catalogue = catalogue
@@ -1451,12 +1457,13 @@ class PostgresWorkflows:
 
     # --- section 3: versions ----------------------------------------------------------------
 
-    @staticmethod
-    async def _frozen(conn: AsyncConnection, row_id: uuid.UUID, version: int) -> FrozenWorkflow:
+    async def _frozen(
+        self, conn: AsyncConnection, row_id: uuid.UUID, version: int
+    ) -> FrozenWorkflow:
         found = (
             await conn.execute(
                 text(
-                    f"SELECT frozen FROM {SCHEMA}.workflow_versions "
+                    f"SELECT frozen, release_generation FROM {SCHEMA}.workflow_versions "
                     "WHERE workflow_id = :w AND version = :v"
                 ),
                 {"w": row_id, "v": version},
@@ -1464,7 +1471,7 @@ class PostgresWorkflows:
         ).first()
         if found is None:
             raise ApiError("workflow.version_not_found", status=404)
-        return FrozenWorkflow.model_validate(found.frozen)
+        return self._served(found)
 
     async def list_versions(
         self, ctx: TenantContext, workflow_id: str, params: PageParams
@@ -1787,6 +1794,27 @@ class PostgresWorkflows:
             return {}
         return {str(k): str(v) for k, v in pins.items() if isinstance(v, str) and v}
 
+    async def _generation_engines(self, ctx: TenantContext) -> tuple[Engines | None, str | None]:
+        """The engines a draft's quick agents are checked against and the generation the frozen
+        graph records: the current generation's, from one read, or the descriptor file and none
+        when no generations are bound (M08 *Amendments (2026-12-09, OpenAgenticFramework#34)*)."""
+        if self._generations is None:
+            return self._engines, None
+        current = await self._generations.current_release_generation(ctx)
+        return FileEngines(current.engine_descriptors), current.generation
+
+    def _served(self, found: Any) -> FrozenWorkflow:
+        """A stored frozen row as ``get_frozen`` and ``get_test_snapshot`` serve it: with
+        generations bound, one with no generation is ``platform.internal`` (M08 point 1); the
+        column is the record, so a backfilled row's document takes it from there."""
+        if self._generations is not None and found.release_generation is None:
+            logger.error("a frozen workflow row has no release generation: was the backfill run?")
+            raise ApiError("platform.internal", status=500)
+        frozen = FrozenWorkflow.model_validate(found.frozen)
+        if found.release_generation is not None:
+            frozen = frozen.model_copy(update={"release_generation": found.release_generation})
+        return frozen
+
     async def _resolve(
         self,
         ctx: TenantContext,
@@ -1806,6 +1834,7 @@ class PostgresWorkflows:
         when there is no such snapshot, and then step 6 pins the newest minimal version."""
         tested = {} if tested is None else tested
         resolved = Resolved()
+        engines, resolved.release_generation = await self._generation_engines(ctx)
         # 5. agents; sub-workflows and the error workflow are pinned under lock in step 11. The
         # reads are bound to what this draft pins (``target_pins``, oaf-api#525), so the
         # assistant's run is admitted them and no other agent or workflow.
@@ -1842,10 +1871,10 @@ class PostgresWorkflows:
         if quick:
             if self._models is None:
                 raise unavailable("M4 (quick agents)")
-            newest = quick_engine(self._engines)
+            newest = quick_engine(engines)
             for node in quick:
                 reused = tested.get(node.id)
-                engine = newest if reused is None else quick_engine_at(self._engines, reused)
+                engine = newest if reused is None else quick_engine_at(engines, reused)
                 if engine is None:
                     # No minimal engine at all, or a pin this release withdrew. Either way the
                     # node cannot be checked against the version it would run on, which is the
@@ -2103,17 +2132,20 @@ class PostgresWorkflows:
                 expression_language_version=self.language_version,
                 workflow_image_version=self._image_version,
                 content_hash=digest,
+                release_generation=resolved.release_generation,
             )
+            await hold_generation(conn, frozen.release_generation)
             created = (
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.workflow_versions (tenant_id, workflow_id, "
                         "version, frozen, tests_overridden, published_by, content_hash, "
-                        "override_reason) "
-                        "VALUES (:t, :w, :v, CAST(:f AS jsonb), :o, :by, :h, :reason) "
+                        "override_reason, release_generation) "
+                        "VALUES (:t, :w, :v, CAST(:f AS jsonb), :o, :by, :h, :reason, :g) "
                         "RETURNING published_at"
                     ),
                     {
+                        "g": frozen.release_generation,
                         "t": _ten(ctx),
                         "w": current.id,
                         "v": version,
@@ -2990,6 +3022,7 @@ class PostgresWorkflows:
         does not reach that case either way; this matches the kernel fake, whose own review took
         the same decision, and a quick agent with no engine cannot have run."""
         resolved = Resolved()
+        engines, resolved.release_generation = await self._generation_engines(ctx)
         for node in graph.nodes:
             if node.kind.slug == "agent.published" and self._agents is not None:
                 try:
@@ -3017,7 +3050,7 @@ class PostgresWorkflows:
                     except ApiError as exc:
                         if exc.code not in ("tool.not_found", "tool.version_not_found"):
                             raise
-        newest = quick_engine(self._engines)
+        newest = quick_engine(engines)
         if newest is not None:
             for node in graph.nodes:
                 if node.kind.slug == "agent.quick":
@@ -3183,14 +3216,17 @@ class PostgresWorkflows:
                     expression_language_version=self.language_version,
                     workflow_image_version=self._image_version,
                     content_hash=content_hash(current.name, current.description, graph, settings),
+                    release_generation=resolved.release_generation,
                 )
+                await hold_generation(conn, frozen.release_generation)
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.workflow_test_snapshots (id, tenant_id, "
-                        "workflow_id, draft_revision, frozen, created_by) "
-                        "VALUES (:id, :t, :w, :r, CAST(:f AS jsonb), :by)"
+                        "workflow_id, draft_revision, frozen, created_by, release_generation) "
+                        "VALUES (:id, :t, :w, :r, CAST(:f AS jsonb), :by, :g)"
                     ),
                     {
+                        "g": frozen.release_generation,
                         "id": to_uuid(snapshot_id, SNAPSHOT_PREFIX),
                         "t": _ten(ctx),
                         "w": current.id,
@@ -3250,7 +3286,8 @@ class PostgresWorkflows:
             found = (
                 await conn.execute(
                     text(
-                        f"SELECT workflow_id, frozen FROM {SCHEMA}.workflow_test_snapshots "
+                        f"SELECT workflow_id, frozen, release_generation "
+                        f"FROM {SCHEMA}.workflow_test_snapshots "
                         "WHERE id = :s"
                     ),
                     {"s": snapshot},
@@ -3290,7 +3327,7 @@ class PostgresWorkflows:
                 if exc.code in ("auth.forbidden", "workflow.not_found"):
                     raise missing from None
                 raise
-        return FrozenWorkflow.model_validate(found.frozen)
+        return self._served(found)
 
     async def read_test_snapshot(
         self, ctx: TenantContext, workflow_id: str, snapshot_id: str

@@ -40,6 +40,9 @@ oaf-platform-install = "oaf_api.m05_tools.platform_install:main"
 # The migrate step's last command (OpenAgenticFramework#33): after oaf-platform-install, as the
 # migrate login only, it records this release's generation and makes it the current one.
 oaf-release-record = "oaf_api.m05_tools.release_generations:main"
+# After oaf-release-record (OpenAgenticFramework#34): the current generation on every frozen
+# version and test snapshot recorded before generations existed.
+oaf-frozen-generation-backfill = "oaf_api.m05_tools.release_generations:backfill_main"
 
 # oaf-migrate (oaf-kernel) finds the bootstrap step and the post-upgrade guard here.
 [project.entry-points."oaf_kernel.migrate_hooks"]

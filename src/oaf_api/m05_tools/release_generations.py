@@ -39,7 +39,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m05_tools import BUILTIN_TOOL_IDS, PlatformPackage, ReleaseGeneration
@@ -64,6 +64,11 @@ from oaf_api.m05_tools.platform_install import (
 )
 
 __all__ = [
+    "BACKFILL_TABLES",
+    "CurrentGeneration",
+    "hold_generation",
+    "backfill_main",
+    "backfill_frozen_generations",
     "READ_KINDS",
     "RELEASE_LOCK",
     "PostgresReleaseGenerations",
@@ -83,6 +88,25 @@ logger = logging.getLogger(__name__)
 RELEASE_LOCK = (5, 2)
 #: Who may read a generation (M05 point 5): a run, and the operator's session or API key.
 READ_KINDS = frozenset({"run", "session", "api_key"})
+
+
+class CurrentGeneration(Protocol):
+    """What M06 and M08 read at publish and at a test snapshot (OpenAgenticFramework#34)."""
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration: ...
+
+
+async def hold_generation(conn: AsyncConnection, generation: str | None) -> None:
+    """The shared side of ``RELEASE_LOCK``, taken by every write that stores a generation, in
+    that write's transaction: a collection (OpenAgenticFramework#35), which takes the lock
+    exclusively, cannot run between choosing the generation and storing it. Nothing when no
+    generation is being stored."""
+    if generation is None:
+        return
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock_shared(:a, :b)"),
+        {"a": RELEASE_LOCK[0], "b": RELEASE_LOCK[1]},
+    )
 
 
 class ReleaseRecordError(Exception):
@@ -399,4 +423,88 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     outcome = "recorded" if done.recorded else "already recorded"
     print(f"release generation: {done.generation} ({outcome})")
+    return 0
+
+
+# --- the frozen generation backfill (OpenAgenticFramework#34) ------------------------------------
+
+#: Every table holding a frozen object's generation (M06 and M08 *Amendments (2026-12-09,
+#: OpenAgenticFramework#34)*).
+BACKFILL_TABLES = (
+    "m06_agents.agent_versions",
+    "m06_agents.agent_test_snapshots",
+    "m08_workflows.workflow_versions",
+    "m08_workflows.workflow_test_snapshots",
+)
+
+
+async def backfill_frozen_generations(engine: AsyncEngine) -> tuple[int, str]:
+    """M06 point 2, in one transaction on the migrate login: the current generation on every
+    frozen row that has none, in the column only (the definition document is never rewritten;
+    ``get_frozen`` serves the column's value). ``(rows, generation)``; a
+    second run finds nothing. No current generation raises ``ReleaseRecordError``.
+
+    Those versions were published before any generation was stored, and every run of them has
+    used whichever release was running, so the release they are upgraded into is the best value
+    that exists. From then on they stay on it."""
+    async with maintenance_transaction(engine) as conn:
+        await conn.execute(
+            text("SELECT pg_advisory_xact_lock(:a, :b)"),
+            {"a": RELEASE_LOCK[0], "b": RELEASE_LOCK[1]},
+        )
+        generation = (
+            await conn.execute(
+                text(
+                    "SELECT generation FROM m05_tools.installation_release_generations "
+                    "WHERE is_current"
+                )
+            )
+        ).scalar_one_or_none()
+        if generation is None:
+            raise ReleaseRecordError("no release generation is current: run oaf-release-record")
+        rows = 0
+        for table in BACKFILL_TABLES:
+            done = await conn.execute(
+                text(
+                    f"UPDATE {table} SET release_generation = :g WHERE release_generation IS NULL"
+                ),
+                {"g": generation},
+            )
+            rows += done.rowcount or 0
+    return rows, generation
+
+
+async def backfill_once(settings: Any) -> tuple[int, str]:
+    from oaf_api.app import check_database_login
+    from oaf_api.db.login import login_engine
+
+    if settings.database_role() != MIGRATE_ROLE:
+        raise SystemExit(
+            f"oaf-frozen-generation-backfill must log in as {MIGRATE_ROLE!r}, not "
+            f"{settings.database_role()!r}: it runs in the migrate step, as the migrate login"
+        )
+    conninfo = SecretStr(settings.database_conninfo())
+    await asyncio.to_thread(check_database_login, conninfo, MIGRATE_ROLE)
+    engine = login_engine(conninfo.get_secret_value(), pool_pre_ping=True)
+    try:
+        return await backfill_frozen_generations(engine)
+    finally:
+        await engine.dispose()
+
+
+def backfill_main(argv: Sequence[str] | None = None) -> int:
+    from oaf_api.settings import Settings
+
+    parser = argparse.ArgumentParser(
+        prog="oaf-frozen-generation-backfill",
+        description="Write the current release generation on every frozen version without one.",
+    )
+    parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO)
+    try:
+        rows, generation = asyncio.run(backfill_once(Settings()))
+    except ReleaseRecordError as exc:
+        print(f"oaf-frozen-generation-backfill: refused: {exc}", file=sys.stderr)
+        return 1
+    print(f"frozen generation backfill: {rows} rows -> {generation}")
     return 0
