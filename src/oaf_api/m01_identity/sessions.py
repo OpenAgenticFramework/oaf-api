@@ -922,6 +922,33 @@ class SessionService:
             {"user": user_id},
         )
 
+    async def revoke_user_except(
+        self, conn: AsyncConnection, user_id: uuid.UUID, keep_family: uuid.UUID
+    ) -> None:
+        """Every refresh family of one user but ``keep_family``, each whole, on the caller's
+        transaction.
+
+        ``changePassword`` signs the user out everywhere else and keeps the sign-in that changed
+        it. The locks are ``revoke_user``'s, in the same order; the kept family is locked too, so a
+        refresh racing this cannot slip a new family in between.
+        """
+        await conn.execute(self._LOCK_USER, {"user": str(user_id)})
+        await self._lock_keys(
+            conn, self._LOCK_KEY_FAMILY, self._FAMILY_KEYS_OF_USERS, {"users": [user_id]}
+        )
+        others = (
+            await conn.execute(
+                text(
+                    "SELECT DISTINCT family_id FROM m01_identity.refresh_tokens "
+                    "WHERE user_id = :user AND family_id <> :keep AND NOT revoked "
+                    "ORDER BY family_id"
+                ),
+                {"user": user_id, "keep": keep_family},
+            )
+        ).fetchall()
+        for family in others:
+            await self._revoke_family(conn, family.family_id)
+
     async def revoke_family_now(self, family_id: uuid.UUID) -> None:
         """One family, whole, in a transaction of its own: its refresh tokens and every access
         token it issued (``_revoke_family``, A127), under the family's lock.
