@@ -22,6 +22,7 @@ from oaf_kernel.contracts.m05_tools import (
 from oaf_kernel.db import bind_credential
 from oaf_kernel.errors import ApiError
 
+from oaf_api.m05_tools.release_generations import PostgresReleaseGenerations
 from tests.dbsupport import Install, admin
 from tests.m05.runner_harness import RealRunnerBoxStartHarness
 
@@ -75,8 +76,9 @@ async def _code(call: object) -> str:
 async def test_both_reads_answer_the_stored_generations(
     harness: RealRunnerBoxStartHarness, fresh_db: str
 ) -> None:
-    _plant(fresh_db, OLD, "sha256:" + "01" * 32, current=False)
+    # The current row is the older one, so "newest" and "current" disagree.
     _plant(fresh_db, NEW, "sha256:" + "02" * 32, current=True)
+    _plant(fresh_db, OLD, "sha256:" + "01" * 32, current=False)
     run = await harness.context("t1", "run")
     orchestrator: ToolsInternalV1 = harness.listener.client(ToolsInternalV1, "orchestrator")
     runner: ToolsInternalV1 = harness.listener.client(ToolsInternalV1, "runner")
@@ -87,7 +89,7 @@ async def test_both_reads_answer_the_stored_generations(
     assert current.generation == NEW
     assert current.engine_descriptors[0].image_digest == "sha256:" + "02" * 32
     assert [p.model_dump() for p in current.platform_packages] == [PACKAGE]
-    # An older generation keeps its own image although a newer one is current.
+    # Another stored generation keeps its own image while a different one is current.
     assert old.generation == OLD and old == old_again
     assert old.engine_descriptors[0].image_digest == "sha256:" + "01" * 32
 
@@ -124,3 +126,20 @@ async def test_the_runner_cannot_ask_for_the_current_generation(
         assert (
             await runner.get_release_generation(GetReleaseGeneration(generation=NEW))
         ).generation == NEW
+
+
+async def test_in_process_reads_admit_a_run_and_the_operators_screens_only(
+    harness: RealRunnerBoxStartHarness, fresh_db: str
+) -> None:
+    """M05 point 5: kinds run, session and api_key. A delegation or a job is refused before
+    anything is read."""
+    _plant(fresh_db, NEW, "sha256:" + "02" * 32, current=True)
+    reads = PostgresReleaseGenerations(harness.engine)
+    for kind in ("run", "session", "api_key"):
+        ctx = await harness.context("t1", kind)
+        assert (await reads.current_release_generation(ctx)).generation == NEW
+        assert (await reads.get_release_generation(ctx, NEW)).generation == NEW
+    for kind in ("delegation", "job"):
+        ctx = await harness.context("t1", kind)
+        assert await _code(reads.current_release_generation(ctx)) == "auth.forbidden"
+        assert await _code(reads.get_release_generation(ctx, NEW)) == "auth.forbidden"
