@@ -24,12 +24,13 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from pydantic import SecretStr
 
-from oaf_api.app import create_app
+from oaf_api.app import create_app, create_internal_app
 from oaf_api.m05_tools.release_generations import (
     PostgresReleaseGenerations,
     ReleaseRecordError,
     backfill_frozen_generations,
 )
+from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from oaf_api.settings import Settings
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER, RealAgentsHarness
@@ -198,6 +199,12 @@ async def test_the_backfill_gives_every_frozen_row_without_one_the_current_gener
     old_ref = AgentVersionRef(id=old_agent, version=1)
     assert (await harness.service.get_frozen(ctx, old_ref)).release_generation == NEW
     assert (await harness.service.get_test_snapshot(ctx, snapshot)).release_generation == NEW
+    # Every read of the version says the same: the version view and the export as well.
+    view = await harness.service.get_version(ctx, old_agent, 1)
+    assert view.definition.release_generation == NEW
+    docs = [d async for d in export_agents(harness.engine, ctx)]
+    exported = {d.agent_id: d.versions[0].definition.release_generation for d in docs}
+    assert exported[old_agent] == NEW
     kept_ref = AgentVersionRef(id=kept, version=1)
     assert (await harness.service.get_frozen(ctx, kept_ref)).release_generation == OLD
     # The document is never rewritten: the column is the record.
@@ -270,3 +277,7 @@ def test_the_api_process_binds_release_generations_for_agents_and_workflows(
     app: Any = create_app(Settings(database_url=offline))
     assert isinstance(app.state.agents._generations, PostgresReleaseGenerations)
     assert isinstance(app.state.workflows._generations, PostgresReleaseGenerations)
+    # And the listener's, which serves the orchestrator's and the runner's get_frozen.
+    internal: Any = create_internal_app(Settings(database_url=offline))
+    assert isinstance(internal.state.agents._generations, PostgresReleaseGenerations)
+    assert isinstance(internal.state.workflows._generations, PostgresReleaseGenerations)

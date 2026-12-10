@@ -35,6 +35,8 @@ from oaf_kernel.ids import from_uuid
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from oaf_api.m05_tools.release_generations import recorded
+
 SCHEMA = "m08_workflows"
 
 _IDS = text(f"SELECT id FROM {SCHEMA}.workflows WHERE state <> 'deleted' ORDER BY created_at, id")
@@ -43,7 +45,8 @@ _ROW = text(
     "WHERE id = :id AND state <> 'deleted'"
 )
 _VERSIONS = text(
-    f"SELECT frozen FROM {SCHEMA}.workflow_versions WHERE workflow_id = :id ORDER BY version"
+    f"SELECT frozen, release_generation FROM {SCHEMA}.workflow_versions "
+    "WHERE workflow_id = :id ORDER BY version"
 )
 
 
@@ -54,7 +57,10 @@ def _doc(row: Any, versions: list[Any]) -> WorkflowDefinitionDoc:
         description=row.description,
         draft=WorkflowGraph.model_validate(row.graph),
         settings=WorkflowSettings.model_validate(row.settings),
-        versions=[FrozenWorkflow.model_validate(v.frozen) for v in versions],
+        versions=[
+            recorded(FrozenWorkflow.model_validate(v.frozen), v.release_generation)
+            for v in versions
+        ],
     )
 
 

@@ -152,7 +152,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
-from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation
+from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
 from oaf_api.m06_agents.engines import FileEngines
 from oaf_api.m08_workflows.export import export_workflows
 from oaf_api.m08_workflows.locks import (
@@ -1535,7 +1535,7 @@ class PostgresWorkflows:
                 await conn.execute(
                     text(
                         "SELECT version, frozen, published_by, published_at, tests_overridden, "
-                        "override_reason "
+                        "override_reason, release_generation "
                         f"FROM {SCHEMA}.workflow_versions WHERE workflow_id = :w AND version = :v"
                     ),
                     {"w": row.id, "v": version},
@@ -1546,7 +1546,7 @@ class PostgresWorkflows:
         return WorkflowVersion(
             workflow_id=from_uuid(row.id, "wf"),
             version=found.version,
-            frozen=FrozenWorkflow.model_validate(found.frozen),
+            frozen=recorded(FrozenWorkflow.model_validate(found.frozen), found.release_generation),
             published_by=found.published_by,
             published_at=found.published_at,
             tests_overridden=found.tests_overridden,
@@ -1810,10 +1810,7 @@ class PostgresWorkflows:
         if self._generations is not None and found.release_generation is None:
             logger.error("a frozen workflow row has no release generation: was the backfill run?")
             raise ApiError("platform.internal", status=500)
-        frozen = FrozenWorkflow.model_validate(found.frozen)
-        if found.release_generation is not None:
-            frozen = frozen.model_copy(update={"release_generation": found.release_generation})
-        return frozen
+        return recorded(FrozenWorkflow.model_validate(found.frozen), found.release_generation)
 
     async def _resolve(
         self,

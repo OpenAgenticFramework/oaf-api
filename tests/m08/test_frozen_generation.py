@@ -10,6 +10,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
+import psycopg
 import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import CURRENT_OPERATION
@@ -24,6 +25,7 @@ from oaf_api.m05_tools.release_generations import (
     PostgresReleaseGenerations,
     backfill_frozen_generations,
 )
+from oaf_api.m08_workflows.export import export_workflows
 from oaf_api.m08_workflows.service import PostgresWorkflows
 from tests.dbsupport import Install
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER
@@ -157,3 +159,13 @@ async def test_a_frozen_workflow_without_a_generation_is_platform_internal_until
         await owner.dispose()
     assert (await service.get_frozen(ana, ref)).release_generation == NEW
     assert (await service.get_test_snapshot(ana, snapshot)).release_generation == NEW
+    assert (await service.get_version(ana, wf, 1)).frozen.release_generation == NEW
+    docs = [d async for d in export_workflows(harness.engine, ana)]
+    assert [v.release_generation for d in docs if d.workflow_id == wf for v in d.versions] == [NEW]
+    # Past the tenant wall and still refused: a frozen workflow takes no other change.
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="immutable"):
+        harness.su.execute(
+            "UPDATE m08_workflows.workflow_versions SET release_generation = %s "
+            "WHERE workflow_id = %s",
+            (OLD, to_uuid(wf, "wf")),
+        )

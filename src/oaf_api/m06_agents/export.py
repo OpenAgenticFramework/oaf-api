@@ -29,6 +29,8 @@ from oaf_kernel.ids import from_uuid
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from oaf_api.m05_tools.release_generations import recorded
+
 SCHEMA = "m06_agents"
 
 _IDS = text(f"SELECT id FROM {SCHEMA}.agents WHERE state <> 'deleted' ORDER BY created_at, id")
@@ -37,7 +39,8 @@ _ROW = text(
     "WHERE id = :id AND state <> 'deleted'"
 )
 _VERSIONS = text(
-    f"SELECT version, definition FROM {SCHEMA}.agent_versions WHERE agent_id = :id ORDER BY version"
+    f"SELECT version, definition, release_generation FROM {SCHEMA}.agent_versions "
+    "WHERE agent_id = :id ORDER BY version"
 )
 
 
@@ -49,7 +52,8 @@ def _doc(row: Any, versions: list[Any]) -> AgentDefinitionDoc:
         current_version=None if live is None else int(live),
         versions=tuple(
             AgentVersionDoc(
-                version=int(v.version), definition=FrozenAgent.model_validate(v.definition)
+                version=int(v.version),
+                definition=recorded(FrozenAgent.model_validate(v.definition), v.release_generation),
             )
             for v in versions
         ),

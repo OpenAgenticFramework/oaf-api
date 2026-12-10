@@ -2917,6 +2917,9 @@ def create_internal_app(
     # (OpenAgenticFramework#627). The same reader M1's bound read uses above.
     m08_workflows.use_run_workflows(RunWorkflowsReader(engine, authorizer))
     m08_internal.mount(app.state.internal, workflows=m08_workflows, snapshots=m08_workflows)
+    # Kept on the app so a test can see what the runner's frozen reads are built with (#34).
+    app.state.agents = m06_agents
+    app.state.workflows = m08_workflows
     # M15's definition read (glue#377, oaf-orchestrator#6): M9 asks for an assistant run's
     # definition at every claim, under that run's own credential. M1's answer about who the
     # credential is comes from this listener's authorizer; nothing else of M15 is needed.

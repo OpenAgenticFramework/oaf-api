@@ -43,7 +43,9 @@ from typing import Any, Protocol
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m05_tools import BUILTIN_TOOL_IDS, PlatformPackage, ReleaseGeneration
+from oaf_kernel.contracts.m06_agents import FrozenAgent
 from oaf_kernel.contracts.m07_engines import EngineDescriptorFile
+from oaf_kernel.contracts.m08_workflows import FrozenWorkflow
 from oaf_kernel.db import maintenance_transaction
 from oaf_kernel.db.scope import scoped_transaction
 from oaf_kernel.errors import ApiError
@@ -66,6 +68,7 @@ from oaf_api.m05_tools.platform_install import (
 __all__ = [
     "BACKFILL_TABLES",
     "CurrentGeneration",
+    "recorded",
     "hold_generation",
     "backfill_main",
     "backfill_frozen_generations",
@@ -100,11 +103,24 @@ class CurrentGeneration(Protocol):
     async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration: ...
 
 
+def recorded[F: (FrozenAgent, FrozenWorkflow)](frozen: F, column: str | None) -> F:
+    """A stored frozen object with the generation its row records (OpenAgenticFramework#34).
+
+    The column is the record: the backfill writes it and never the document, so a version
+    published before generations existed has a document without one. Every read that serves a
+    stored frozen object goes through this, so a version reads the same everywhere."""
+    if column is None:
+        return frozen
+    return frozen.model_copy(update={"release_generation": column})
+
+
 async def hold_generation(conn: AsyncConnection, generation: str | None) -> None:
     """The shared side of ``RELEASE_LOCK``, taken by every write that stores a generation, in
-    that write's transaction: a collection (OpenAgenticFramework#35), which takes the lock
-    exclusively, cannot run between choosing the generation and storing it. Nothing when no
-    generation is being stored."""
+    that write's transaction, before the row is written. A collection (OpenAgenticFramework#35)
+    takes the lock exclusively, so none runs between here and the commit. The generation was read
+    before the transaction, so one could have run before this; checking that the generation is
+    still storable, under this lock, is #35's and belongs here. Nothing when no generation is
+    being stored."""
     if generation is None:
         return
     await conn.execute(

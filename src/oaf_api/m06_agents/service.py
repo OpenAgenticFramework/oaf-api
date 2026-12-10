@@ -180,7 +180,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
-from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation
+from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.locks import (
     held_lock,
@@ -2213,11 +2213,7 @@ class PostgresAgents:
         if self._generations is not None and found.release_generation is None:
             logger.error("a frozen agent row has no release generation: was the backfill run?")
             raise ApiError("platform.internal", status=500)
-        frozen = FrozenAgent.model_validate(found.definition)
-        if found.release_generation is not None:
-            # The column is the record: a backfilled row's document predates the field.
-            frozen = frozen.model_copy(update={"release_generation": found.release_generation})
-        return frozen
+        return recorded(FrozenAgent.model_validate(found.definition), found.release_generation)
 
     async def _resolve(self, ctx: TenantContext, row: Any) -> "_Resolved":
         """The model, its provider's protocol and the engine descriptor the draft names.
@@ -2998,7 +2994,7 @@ class PostgresAgents:
             found = (
                 await conn.execute(
                     text(
-                        f"SELECT version, definition, created_by, created_at "
+                        f"SELECT version, definition, created_by, created_at, release_generation "
                         f"FROM {SCHEMA}.agent_versions WHERE agent_id = :a AND version = :v"
                     ),
                     {"a": row.id, "v": version},
@@ -3009,7 +3005,9 @@ class PostgresAgents:
         return AgentVersion(
             agent_id=from_uuid(row.id, "agt"),
             version=found.version,
-            definition=FrozenAgent.model_validate(found.definition),
+            definition=recorded(
+                FrozenAgent.model_validate(found.definition), found.release_generation
+            ),
             created_by=found.created_by,
             created_at=found.created_at,
         )
