@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""M1's routes for the signed-in user (M01 section 3): ``getCurrentUser``, ``updateCurrentUser`` and
-``listMyMemberships``, served by ``oaf-api`` through the public gateway (oaf-api#131).
+"""M1's routes for the signed-in user (M01 section 3): ``getCurrentUser``, ``updateCurrentUser``,
+``listMyMemberships`` and ``createMyWorkspace``, served by ``oaf-api`` through the public gateway
+(oaf-api#131).
 
-**Whose record.** Every one of the three is ``session`` only, refused for any other credential with
+**Whose record.** Every one of the four is ``session`` only, refused for any other credential with
 ``auth.credential_kind_not_accepted`` before a transaction opens, and none takes a user, a
 membership or a tenant from the request. The user is the session's subject, read inside the
 definers that serve them:
@@ -16,6 +17,10 @@ definers that serve them:
 * A141 ``my_workspaces`` is M2's definer, reached through M2's service: the membership id,
   the workspace's name, the role and the state of each of the caller's memberships, never a tenant
   id.
+* ``createMyWorkspace`` is M2's ``create_my_workspace``, reached the same way: the new workspace's
+  owner is the session's subject, and whether the installation lets this person create one is
+  asked inside that definer (``oaf.may_create_workspace()``, which ``may_create_workspace`` here
+  reads too, so the UI offers the action only when it would be accepted).
 
 **The profile write and its audit commit together.** ``updateCurrentUser`` records
 ``identity.user.updated`` with the changed field **names** only -- never a value, never the email --
@@ -25,6 +30,7 @@ on the update's own connection, so a failed audit leaves the profile as it was.
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol, cast
 
@@ -67,6 +73,7 @@ _MY_MEMBERSHIP = text(
     "SELECT p.membership_id, p.role FROM oaf.member_profiles() p WHERE p.user_id = :user"
 )
 _IS_OPERATOR = text("SELECT oaf.current_credential_is_operator()")
+_MAY_CREATE_WORKSPACE = text("SELECT oaf.may_create_workspace()")
 
 # ---------------------------------------------------------------------------------- views
 
@@ -83,6 +90,9 @@ class CurrentUser(BaseModel):
     membership_id: str
     is_operator: bool
     two_factor_enrolled: bool
+    # Whether the installation lets this person create a workspace of their own (the operator's
+    # workspace-creation setting): the same answer createMyWorkspace's definer would give.
+    may_create_workspace: bool
 
 
 def _no_default(schema: dict[str, Any]) -> None:
@@ -148,6 +158,21 @@ class MyMembershipPage(Page[MyMembership]):
     model_config = ConfigDict(title="MyMembershipPage")
 
 
+class WorkspaceCreate(BaseModel):
+    """``createMyWorkspace``'s body. ``name`` is trimmed, then 1 to 200 characters; ``language``
+    is the workspace's default language, the caller's own when absent."""
+
+    model_config = ConfigDict(extra="forbid", title="WorkspaceCreate")
+
+    name: str = Field(min_length=1, max_length=NAME_MAX)
+    language: Literal["en", "es"] | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _trimmed(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
 # ---------------------------------------------------------------------------------- service
 
 
@@ -159,6 +184,10 @@ class Workspaces(Protocol):
     ) -> list[MyWorkspace]: ...
 
     async def get_tenant_state(self, ctx: TenantContext) -> TenantState: ...
+
+    async def create_my_workspace(
+        self, ctx: TenantContext, name: str, language: str
+    ) -> MyWorkspace: ...
 
 
 def _session_only(ctx: TenantContext) -> None:
@@ -191,10 +220,20 @@ def _cursor_after(cursor: str | None, ctx: TenantContext) -> uuid.UUID | None:
 class Me:
     """The signed-in user's own record and memberships. One instance per process."""
 
-    def __init__(self, engine: AsyncEngine, audit: AuditLog, workspaces: Workspaces) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        audit: AuditLog,
+        workspaces: Workspaces,
+        key_jobs: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self._engine = engine
         self._audit = audit
         self._workspaces = workspaces
+        # One best-effort pass of M3's key worker (``app.run_key_jobs``), run right after a new
+        # workspace commits so it is keyed at once rather than at the worker's next scheduled
+        # pass. None without a vault: the workspace then waits for the worker, as a sign-up's does.
+        self._key_jobs = key_jobs
 
     async def _current(self, conn: AsyncConnection, profile: Any) -> CurrentUser:
         """The response, from A139's (or A140's) row and the session's own tenant."""
@@ -206,6 +245,7 @@ class Me:
         if member is None:
             raise err("auth.forbidden")
         operator = (await conn.execute(_IS_OPERATOR)).scalar_one()
+        may_create = (await conn.execute(_MAY_CREATE_WORKSPACE)).scalar_one()
         return CurrentUser(
             user_id=user_id(profile.user_id),
             name=profile.name,
@@ -216,6 +256,7 @@ class Me:
             membership_id=membership_id(member.membership_id),
             is_operator=bool(operator),
             two_factor_enrolled=bool(profile.two_factor_enrolled),
+            may_create_workspace=bool(may_create),
         )
 
     async def get_current_user(self, ctx: TenantContext) -> CurrentUser:
@@ -293,6 +334,45 @@ class Me:
             next_cursor=None if last is None else encode_cursor({"after": last.hex}, ctx),
         )
 
+    async def create_my_workspace(self, ctx: TenantContext, body: WorkspaceCreate) -> MyMembership:
+        """A workspace of the caller's own, which the caller owns; then one key-worker pass.
+
+        A restore session reads only, and a session in a deleted workspace may only restore, as
+        ``updateCurrentUser`` has it. The language defaults to the caller's own.
+        """
+        _session_only(ctx)
+        if (await self._workspaces.get_tenant_state(ctx)).state == "deleted":
+            raise err("tenant.deleted")
+        language: str | None = body.language
+        async with scoped_transaction(self._engine, ctx) as conn:
+            if await is_restore_session(conn):
+                raise err("auth.forbidden")
+            if language is None:
+                profile = (await conn.execute(_MY_PROFILE)).first()
+                language = profile.language if profile is not None else "en"
+        assert language is not None
+        created = await self._workspaces.create_my_workspace(ctx, body.name, language)
+        state: MembershipState = "setting_up"
+        if self._key_jobs is not None:
+            await self._key_jobs()
+            # Read back rather than assumed: the pass is best effort and may have left the job.
+            for row in await self._workspaces.list_my_workspaces(
+                ctx, _before(created.membership_id), 1
+            ):
+                if row.membership_id == created.membership_id:
+                    state = cast(MembershipState, row.state)
+        return MyMembership(
+            membership_id=membership_id(created.membership_id),
+            workspace_name=created.workspace_name,
+            role="owner",
+            state=state,
+        )
+
+
+def _before(membership: uuid.UUID) -> uuid.UUID:
+    """The membership id just below ``membership``, so a one-row page after it is that row."""
+    return uuid.UUID(int=membership.int - 1)
+
 
 # ---------------------------------------------------------------------------------- routes
 
@@ -338,6 +418,13 @@ async def list_my_memberships(
     ] = None,
 ) -> Page[MyMembership]:
     return await me.list_my_memberships(ctx, limit, cursor)
+
+
+@router.post(
+    "/me/workspaces", operation_id="createMyWorkspace", status_code=201, response_model=MyMembership
+)
+async def create_my_workspace(ctx: Ctx, me: Service, body: WorkspaceCreate) -> MyMembership:
+    return await me.create_my_workspace(ctx, body)
 
 
 def install_me(app: FastAPI, gateway: ApiGateway, *, me: Me) -> None:

@@ -322,6 +322,7 @@ async def test_get_current_user_answers_the_sessions_own_record_only(
             "membership_id": harness.membership("Ana.Mixed@Example.com", "A"),
             "is_operator": False,
             "two_factor_enrolled": False,
+            "may_create_workspace": True,
         }
         status, other = await served.call("GET", "/v1/me", bea)
         assert status == 200

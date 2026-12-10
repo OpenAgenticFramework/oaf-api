@@ -119,6 +119,9 @@ DEFINER_CODES: dict[str, int] = {
     "tenant.grace_expired": 410,
     # A62 (oaf-api#217): the owner deletes the buyers first. 409 as M02 section 5 gives it.
     "tenant.has_buyers": 409,
+    # A178: the installation operator has kept workspace creation to themselves. 403 as M1's
+    # table has it.
+    "auth.operator_required": 403,
     # A67-A70 and oaf-api#138's reads: section 5's support-grant and delegation codes.
     **ACCESS_CODES,
 }
@@ -248,6 +251,12 @@ _EXPORT_SETTINGS = text(
 _MY_WORKSPACES = text(
     "SELECT membership_id, workspace_name, role, state "
     "  FROM m02_tenancy.my_workspaces(:after, :limit)"
+)
+# A signed-in person's own workspace (createMyWorkspace). The user is the session's subject inside
+# the definer; nothing here names a user or a tenant.
+_CREATE_MY_WORKSPACE = text(
+    "SELECT tenant_id, lifecycle_id, membership_id "
+    "  FROM m02_tenancy.create_my_workspace(:name, :language)"
 )
 _DELETE_CURRENT = text(
     f"SELECT {_LIFECYCLE_FIELDS} FROM m02_tenancy.delete_current_tenant(:confirm)"
@@ -1016,6 +1025,31 @@ class PostgresTenancy(PublisherAccessMixin):
             )
             for r in rows
         ]
+
+    async def create_my_workspace(
+        self, ctx: TenantContext, name: str, language: str
+    ) -> MyWorkspace:
+        """A signed-in person's own workspace: the tenant, its owner membership and the job that
+        keys it, in one transaction, through ``create_my_workspace``.
+
+        The definer asks the installation's workspace-creation setting itself and refuses with
+        ``auth.operator_required``; any credential but a session is refused there with a
+        privilege fault, so the route checks the kind first. The answer is the new membership as
+        ``listMyMemberships`` would show it, ``setting_up`` until M3's key worker has keyed it.
+        """
+        async with scoped_transaction(self._engine, ctx) as conn:
+            try:
+                row = (
+                    await conn.execute(_CREATE_MY_WORKSPACE, {"name": name, "language": language})
+                ).one()
+            except DBAPIError as exc:
+                raise _definer_error(exc) or exc from exc
+        return MyWorkspace(
+            membership_id=row.membership_id,
+            workspace_name=name,
+            role="owner",
+            state="setting_up",
+        )
 
     async def _audit_installation(
         self,

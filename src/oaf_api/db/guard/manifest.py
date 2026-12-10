@@ -2316,6 +2316,9 @@ M01_CURRENT_RUN_ON_BEHALF_OF = "m01_identity/0048_current_run_on_behalf_of"
 # OpenAgenticFramework/oaf-ui#28: ``invitations.code_hash`` and ``code_guesses``, and
 # ``oaf.take_invitation_code_guess``, for the invitation code of an install with no email delivery.
 M01_INVITATION_CODE = "m01_identity/0049_invitation_code"
+# The installation's workspace-creation setting: ``workspace_creation``,
+# ``oaf.write_workspace_creation`` and ``oaf.may_create_workspace``, for ``createMyWorkspace``.
+M01_WORKSPACE_CREATION = "m01_identity/0050_workspace_creation"
 # A13 replaced in place and handed to the cross-tenant minter (oaf-api#298).
 M01_CLAIM_CREDENTIAL = "m01_identity/0023_run_credential_for_a_claim"
 # M1's phase 2 landing revision (oaf-api#26, ``PHASE_HEADS``): A13 ends the run's previous claim,
@@ -2565,6 +2568,8 @@ M01_FILES_MAINTENANCE = "m01_identity/0032_files_maintenance_login"
 M02_FILES_MAINTENANCE = "m02_tenancy/0025_files_maintenance_login"
 # oaf-api#415: a file_link's own workspace state for M1's admission, read from tenant_links.
 M02_LINK_TENANT_STATE = "m02_tenancy/0027_link_tenant_state"
+# ``m02_tenancy.create_my_workspace``: a signed-in person creates a workspace of their own.
+M02_CREATE_MY_WORKSPACE = "m02_tenancy/0032_create_my_workspace"
 M03_FILES_MAINTENANCE = "m03_vault/0020_files_maintenance_login"
 M04_FILES_MAINTENANCE = "m04_providers/0005_files_maintenance_login"
 M05_FILES_MAINTENANCE = "m05_tools/0003_files_maintenance_login"
@@ -4098,6 +4103,20 @@ DEFINERS: tuple[DefinerPin, ...] = (
     # and answered.
     _pin("oaf.current_credential_person()", KEY_REVOKER, {APP}, "s", 2, M01_CREDENTIAL_PERSON),
     _pin("oaf.write_signup_policy(text,text[])", SETTINGS_WRITER, {APP}, "v", 1, M01_KEYS),  # A133
+    # A176 and A177: the operator's workspace-creation setting, written as A133 writes the sign-up
+    # policy, and the predicate M2's create_my_workspace (A178) asks so that M2 reads no M1 table.
+    # Same owner and the same kind of column grant as A133.
+    _pin(
+        "oaf.write_workspace_creation(text)", SETTINGS_WRITER, {APP}, "v", 1, M01_WORKSPACE_CREATION
+    ),
+    _pin(
+        "oaf.may_create_workspace()",
+        SETTINGS_WRITER,
+        {APP, TENANCY},
+        "s",
+        1,
+        M01_WORKSPACE_CREATION,
+    ),
     # oaf-api#228 (coordinator rulings, 2026-11-05). STABLE: both read. session_of answers who a
     # presented session is, for oaf-auth, which reads no credential itself; the policy answers
     # for the presenting session's own membership only.
@@ -4372,6 +4391,16 @@ DEFINERS: tuple[DefinerPin, ...] = (
         1,
         M02_FIRST_WORKSPACE_KEY,
         replaces=M02_DEFINERS,
+    ),
+    # A178, a signed-in person's own workspace (createMyWorkspace): session only, the owner is the
+    # subject, the installation's setting asked inside the body; written as a sign-up's workspace.
+    _pin(
+        "m02_tenancy.create_my_workspace(text,text)",
+        TENANCY,
+        {APP},
+        "v",
+        1,
+        M02_CREATE_MY_WORKSPACE,
     ),
     _pin("m02_tenancy.create_buyer_tenant(text,text)", TENANCY, {APP}, "v", 1, M02_DEFINERS),
     _pin("m02_tenancy.list_buyer_tenants(text,integer,text)", TENANCY, {APP}, "s", 1, M02_DEFINERS),

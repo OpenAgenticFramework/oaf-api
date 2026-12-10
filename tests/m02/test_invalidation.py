@@ -67,6 +67,9 @@ READS = (
     "start_export",
     "get_export",
     "create_personal_tenant",
+    # A178: a new workspace of the caller's own. Like create_personal_tenant it makes a tenant no
+    # live bearer holds yet, so no admission changes and there is nothing to announce.
+    "create_my_workspace",
     "delegation_actions",
 )
 # PublisherAccess and SupportGrants (oaf-api#138, mixed in from ``access.py``). None changes a
