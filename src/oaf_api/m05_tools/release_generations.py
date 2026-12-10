@@ -272,12 +272,14 @@ class PostgresReleaseGenerations:
         return _row_to_generation(row)
 
     async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
-        """The current generation; ``platform.unavailable`` when none is recorded."""
+        """The current generation; ``release.no_current_generation`` (404) when none is recorded.
+        A state, not an outage: ``platform.unavailable`` would tell the caller to try again, and M9
+        could not tell this from a real one (oaf-kernel#31)."""
         _admit(ctx, CURRENT_KINDS)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = (await conn.execute(text(f"{_SELECT} WHERE is_current"))).one_or_none()
         if row is None:
-            raise ApiError("platform.unavailable", status=503)
+            raise ApiError("release.no_current_generation", status=404)
         return _row_to_generation(row)
 
     async def package_tools(

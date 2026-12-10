@@ -102,7 +102,7 @@ async def test_both_reads_answer_the_stored_generations(
     assert old.engine_descriptors[0].image_digest == "sha256:" + "01" * 32
 
 
-async def test_a_missing_generation_is_internal_and_no_current_is_unavailable(
+async def test_a_missing_generation_is_internal_and_no_current_has_its_own_code(
     harness: RealRunnerBoxStartHarness,
 ) -> None:
     run = await harness.context("t1", "run")
@@ -110,8 +110,11 @@ async def test_a_missing_generation_is_internal_and_no_current_is_unavailable(
     with bind_credential(run):
         assert (
             await _code(orchestrator.current_release_generation(CurrentReleaseGenerationQuery()))
-            == "platform.unavailable"
+            == "release.no_current_generation"
         )
+        with pytest.raises(ApiError) as missing:
+            await orchestrator.current_release_generation(CurrentReleaseGenerationQuery())
+        assert missing.value.status == 404
         assert (
             await _code(orchestrator.get_release_generation(GetReleaseGeneration(generation=OLD)))
             == "platform.internal"
