@@ -1699,6 +1699,8 @@ def create_app(
             triggers=triggers_client,
             # A declared input, once every reader is on the kernel that has it (#593).
             input_schemas=settings.agent_input_schema,
+            # The current release generation at publish and at a test snapshot (#34).
+            generations=PostgresReleaseGenerations(engine),
         )
         app.state.agents = agents
         # M4's ``deleteProvider`` counts the published agent versions that use a provider through
@@ -1760,6 +1762,7 @@ def create_app(
             triggers=triggers_client,
             scopes=PostgresCredentials(engine),
             workflow_image_version=settings.workflow_image_version,
+            generations=PostgresReleaseGenerations(engine),
         )
         # ``listTargetConnections`` reads its target through M6 and M8 (OpenAgenticFramework#671).
         # Release 2's writes add the edit, M1's (slice 1c).
@@ -2851,6 +2854,8 @@ def create_internal_app(
         # An allowed host never names one of the installation's own services.
         platform_names=platform_service_names(settings),
         input_schemas=settings.agent_input_schema,
+        # get_frozen serves the recorded generation, and refuses a row without one (#34).
+        generations=PostgresReleaseGenerations(engine),
     )
     run_tools = (
         RunToolsUnavailable()
@@ -2899,7 +2904,12 @@ def create_internal_app(
     # under a test run's ``run`` credential reads only the snapshot its recorded scope names, so it
     # is given M1's run scopes.
     m08_workflows = PostgresWorkflows(
-        engine, audit, authorizer, library=default_library(), scopes=credentials
+        engine,
+        audit,
+        authorizer,
+        library=default_library(),
+        scopes=credentials,
+        generations=PostgresReleaseGenerations(engine),
     )
     # ``classify_change`` (OpenAgenticFramework#597) reads the workflow as the assistant's
     # ``workflows.get`` does, bound to its conversation's workflows. Unbound, that set was empty in
@@ -2907,6 +2917,9 @@ def create_internal_app(
     # (OpenAgenticFramework#627). The same reader M1's bound read uses above.
     m08_workflows.use_run_workflows(RunWorkflowsReader(engine, authorizer))
     m08_internal.mount(app.state.internal, workflows=m08_workflows, snapshots=m08_workflows)
+    # Kept on the app so a test can see what the runner's frozen reads are built with (#34).
+    app.state.agents = m06_agents
+    app.state.workflows = m08_workflows
     # M15's definition read (glue#377, oaf-orchestrator#6): M9 asks for an assistant run's
     # definition at every claim, under that run's own credential. M1's answer about who the
     # credential is comes from this listener's authorizer; nothing else of M15 is needed.

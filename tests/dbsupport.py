@@ -16,6 +16,7 @@ one install.
 """
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -191,6 +192,35 @@ def migrate_cli(database_url: str) -> subprocess.CompletedProcess[str]:
     return result
 
 
+#: The release generation every test database starts with as current, as ``migrate-api``'s
+#: ``oaf-release-record`` leaves a real install (OpenAgenticFramework#34): publish reads it, so a
+#: database without one answers ``platform.unavailable`` to every publish through ``create_app``.
+TEST_GENERATION = "sha256:" + "7e" * 32
+
+
+def record_test_generation(database: str) -> None:
+    """``TEST_GENERATION`` as the current generation of ``database``, its engines the harness's
+    descriptors. A test about recording or reading generations clears it first
+    (``clear_release_generations``)."""
+    from tests.m06.harness import MINIMAL, MINIMAL_GIT, MINIMAL_MEMORY
+
+    engines = {
+        "engines": [d.model_dump(mode="json") for d in (MINIMAL, MINIMAL_GIT, MINIMAL_MEMORY)]
+    }
+    with admin(database) as c:
+        c.execute(
+            "INSERT INTO m05_tools.installation_release_generations VALUES "
+            "(%s, %s::jsonb, '[]'::jsonb, now(), true)",
+            (TEST_GENERATION, json.dumps(engines)),
+        )
+
+
+def clear_release_generations(database: str) -> None:
+    """No generation at all, as on an install before its first ``oaf-release-record``."""
+    with admin(database) as c:
+        c.execute("DELETE FROM m05_tools.installation_release_generations")
+
+
 class Install:
     """The roster on the test cluster and a migrated template database."""
 
@@ -218,6 +248,7 @@ class Install:
         result = migrate_cli(self.url("oaf_owner", TEMPLATE_DB))
         if result.returncode != 0:
             raise RuntimeError(f"migrating the template failed:\n{result.stderr}")
+        record_test_generation(TEMPLATE_DB)
         self.built = True
 
     def teardown(self) -> None:

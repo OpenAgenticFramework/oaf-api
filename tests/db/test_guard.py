@@ -1100,7 +1100,29 @@ def test_the_m09_cap_triggers_are_pinned_with_a_function_the_chain_describes() -
     }
     for pin in MANIFEST.triggers:
         if pin.table.startswith("m09_orchestrator."):
-            assert (pin.migration, _trigger_function_digest(pin)) == expected[pin.function], pin
+            assert (pin.migration, _trigger_function_digest(pin, pin.migration)) == (
+                expected[pin.function]
+            ), pin
+
+
+def test_a_frozen_row_trigger_is_owed_its_old_body_until_its_replacement_has_run() -> None:
+    """OpenAgenticFramework#34 replaced the frozen-row triggers' functions in place. Each pin
+    names both revisions, and the two bodies differ, so a database between them is held to the
+    body it has and one past the replacement to the new one."""
+    frozen = [
+        p
+        for p in MANIFEST.triggers
+        if p.function
+        in ("m06_agents.frozen_definition_immutable()", "m08_workflows.frozen_workflow_immutable()")
+    ]
+    assert sorted({(p.replaces, p.migration) for p in frozen}) == [
+        ("m06_agents/0006_agents_phase3", "m06_agents/0017_frozen_release_generation"),
+        ("m08_workflows/0001_workflows", "m08_workflows/0010_frozen_release_generation"),
+    ]
+    for pin in frozen:
+        old = _trigger_function_digest(pin, pin.replaces)
+        new = _trigger_function_digest(pin, pin.migration)
+        assert old is not None and new is not None and old != new, pin
 
 
 def test_guard_passes_the_fixture_with_its_trigger(

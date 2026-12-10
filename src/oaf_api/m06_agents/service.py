@@ -142,7 +142,11 @@ from oaf_kernel.contracts.m06_agents import (
 from oaf_kernel.contracts.m06_agents import (
     AgentExample as KernelExample,
 )
-from oaf_kernel.contracts.m07_engines import EngineDescriptor, get_engine, validate_settings
+from oaf_kernel.contracts.m07_engines import (
+    EngineDescriptor,
+    get_engine_in,
+    validate_settings,
+)
 from oaf_kernel.contracts.m09_orchestrator import (
     ConfirmedCall,
     LedgerEntry,
@@ -176,6 +180,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
+from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.locks import (
     held_lock,
@@ -934,6 +939,7 @@ class PostgresAgents:
         clock: Callable[[], datetime] | None = None,
         triggers: FollowsTriggers | None = None,
         input_schemas: bool = False,
+        generations: CurrentGeneration | None = None,
     ) -> None:
         """``tools`` and ``connections`` are M5's (slice 2, S10-6) and required: a process that
         built M6 without them would refuse every tool for a reason nobody could see.
@@ -957,6 +963,12 @@ class PostgresAgents:
         self._platform_names = platform_names
         self._clock = clock or (lambda: datetime.now(UTC))
         self._triggers = triggers
+        # M05's release generations (OpenAgenticFramework#34, ruling U6-11). ``create_app`` always
+        # binds them: a draft is checked against the current generation's descriptors and the
+        # frozen object records that generation, and a frozen row without one is
+        # ``platform.internal``. Unbound, as in harnesses built before the generations existed,
+        # the descriptor file decides and nothing is recorded.
+        self._generations = generations
         # Whether a draft may declare a non-null ``input_schema`` (``Settings.agent_input_schema``,
         # OpenAgenticFramework#593 rollout order).
         self._input_schemas = input_schemas
@@ -1989,6 +2001,7 @@ class PostgresAgents:
             frozen = _frozen(
                 current, resolved, children, knowledge, input_schemas=self._input_schemas
             )
+            await hold_generation(conn, frozen.release_generation)
             # Serialised against ``deleteProvider`` in this same transaction: M4's defaults row
             # lock, and the pinned providers re-checked under it. Fails closed without M4 bound:
             # "I could not take the lock" is not "nothing can delete the provider".
@@ -2023,8 +2036,8 @@ class PostgresAgents:
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.agent_versions (tenant_id, agent_id, version, "
-                        "definition, created_by) VALUES (:t, :a, :v, :d, :by) "
-                        "RETURNING created_at"
+                        "definition, created_by, release_generation) "
+                        "VALUES (:t, :a, :v, :d, :by, :g) RETURNING created_at"
                     ),
                     {
                         "t": _ten(ctx),
@@ -2032,6 +2045,7 @@ class PostgresAgents:
                         "v": version,
                         "d": _json(frozen.model_dump(mode="json")),
                         "by": ctx.actor.id,
+                        "g": frozen.release_generation,
                     },
                 )
             ).one()
@@ -2181,6 +2195,26 @@ class PostgresAgents:
             knowledge = (from_uuid(row.knowledge_set_id, "kset"), mode)
         return tuple(children), knowledge
 
+    async def _generation_descriptors(
+        self, ctx: TenantContext
+    ) -> tuple[Sequence[EngineDescriptor], str | None]:
+        """The descriptors a draft is checked against and the generation it records: the current
+        generation's, from one read, or the descriptor file and none when no generations are
+        bound (OpenAgenticFramework#34 point 1)."""
+        if self._generations is None:
+            return self._engines.descriptors(), None
+        current = await self._generations.current_release_generation(ctx)
+        return current.engine_descriptors, current.generation
+
+    def _served(self, found: Any) -> FrozenAgent:
+        """A stored frozen row as ``get_frozen`` and ``get_test_snapshot`` serve it. With
+        generations bound, a row that still has none is ``platform.internal``: a missed backfill
+        fails loudly instead of falling back to the current release (M06 point 1)."""
+        if self._generations is not None and found.release_generation is None:
+            logger.error("a frozen agent row has no release generation: was the backfill run?")
+            raise ApiError("platform.internal", status=500)
+        return recorded(FrozenAgent.model_validate(found.definition), found.release_generation)
+
     async def _resolve(self, ctx: TenantContext, row: Any) -> "_Resolved":
         """The model, its provider's protocol and the engine descriptor the draft names.
 
@@ -2204,6 +2238,9 @@ class PostgresAgents:
             raise ApiError("request.validation", status=400, details={"field": "engine"})
         provider_id = from_uuid(row.model_provider_id, "prv")
         settings = AgentEngineSettings(**(row.engine_settings or {}))
+        # One read of the current generation: the descriptors the draft is checked against and the
+        # generation the frozen object records cannot name two releases (M06 point 1).
+        descriptors, generation = await self._generation_descriptors(ctx)
         # M4 decides whether the model exists at all, and what its provider speaks.
         model = await self._models.get_model(outside, provider_id, row.model_name)
         protocol = await self._models.get_provider_protocol(outside, provider_id)
@@ -2211,7 +2248,7 @@ class PostgresAgents:
         # the provider protocols it can speak (``engine.provider_unsupported``, slice amendment
         # S0-3). ``protocol`` is passed rather than left ``None``, which is what makes the second
         # half of this check run at all.
-        descriptor = get_engine(self._engines.descriptors(), row.engine_id, row.engine_version)
+        descriptor = get_engine_in(descriptors, row.engine_id, row.engine_version)
         # The reasoning strategy is an engine setting as well as a model mode (M07 ruling 2): an
         # engine that does not list it cannot honour it, and an unsupported setting is the
         # agent's refusal (``agent.setting_unsupported``, naming the settings).
@@ -2347,6 +2384,7 @@ class PostgresAgents:
                     raise
         return _Resolved(
             provider_id=provider_id,
+            release_generation=generation,
             children=children,
             context_windows=tuple(info.context_window for _, info in models),
             fallback=tuple(m for m, _ in fallback),
@@ -2956,7 +2994,7 @@ class PostgresAgents:
             found = (
                 await conn.execute(
                     text(
-                        f"SELECT version, definition, created_by, created_at "
+                        f"SELECT version, definition, created_by, created_at, release_generation "
                         f"FROM {SCHEMA}.agent_versions WHERE agent_id = :a AND version = :v"
                     ),
                     {"a": row.id, "v": version},
@@ -2967,7 +3005,9 @@ class PostgresAgents:
         return AgentVersion(
             agent_id=from_uuid(row.id, "agt"),
             version=found.version,
-            definition=FrozenAgent.model_validate(found.definition),
+            definition=recorded(
+                FrozenAgent.model_validate(found.definition), found.release_generation
+            ),
             created_by=found.created_by,
             created_at=found.created_at,
         )
@@ -3162,7 +3202,7 @@ class PostgresAgents:
             found = (
                 await conn.execute(
                     text(
-                        f"SELECT definition FROM {SCHEMA}.agent_versions "
+                        f"SELECT definition, release_generation FROM {SCHEMA}.agent_versions "
                         "WHERE agent_id = :a AND version = :v"
                     ),
                     {"a": _names_nothing(ref.agent_id), "v": ref.version},
@@ -3183,7 +3223,7 @@ class PostgresAgents:
             raise ApiError("agent.not_found", status=404)
         if found is None:
             raise ApiError("agent.version_not_found", status=404)
-        return FrozenAgent.model_validate(found.definition)
+        return self._served(found)
 
     # --- section 2: test snapshots and the approval view (slice 2 of oaf-api#47) -------------
 
@@ -3276,12 +3316,13 @@ class PostgresAgents:
                 frozen = _frozen(
                     current, resolved, children, knowledge, input_schemas=self._input_schemas
                 )
+                await hold_generation(conn, frozen.release_generation)
                 created = (
                     await conn.execute(
                         text(
                             f"INSERT INTO {SCHEMA}.agent_test_snapshots (tenant_id, agent_id, "
-                            "draft_revision, definition, created_by) "
-                            "VALUES (:t, :a, :r, :d, :by) RETURNING id"
+                            "draft_revision, definition, created_by, release_generation) "
+                            "VALUES (:t, :a, :r, :d, :by, :g) RETURNING id"
                         ),
                         {
                             "t": _ten(ctx),
@@ -3289,6 +3330,7 @@ class PostgresAgents:
                             "r": current.draft_revision,
                             "d": _json(frozen.model_dump(mode="json")),
                             "by": ctx.actor.id,
+                            "g": frozen.release_generation,
                         },
                     )
                 ).one()
@@ -3335,8 +3377,8 @@ class PostgresAgents:
             found = (
                 await conn.execute(
                     text(
-                        f"SELECT agent_id, definition FROM {SCHEMA}.agent_test_snapshots "
-                        "WHERE id = :s"
+                        f"SELECT agent_id, definition, release_generation "
+                        f"FROM {SCHEMA}.agent_test_snapshots WHERE id = :s"
                     ),
                     {"s": snapshot},
                 )
@@ -3375,7 +3417,7 @@ class PostgresAgents:
                 if exc.code in ("auth.forbidden", "agent.not_found"):
                     raise missing from None
                 raise
-        return FrozenAgent.model_validate(found.definition)
+        return self._served(found)
 
     async def release_test_snapshot(self, ctx: TenantContext, snapshot_id: str) -> None:
         """Drop a test snapshot's retention of the child versions it pinned, once its run has
@@ -3620,6 +3662,9 @@ class _Resolved:
     #: The resolved fallback list (6.4) and the allowed hosts as checked at publish (6.10).
     fallback: tuple[ModelChoice, ...] = ()
     allowed_hosts: tuple[str, ...] = ()
+    #: The current release generation the draft was checked against (OpenAgenticFramework#34);
+    #: ``None`` only when no generations are bound.
+    release_generation: str | None = None
 
 
 def _child_not_published(agent_id: str) -> ApiError:
@@ -3639,6 +3684,7 @@ def _frozen(
     long_lived = bool(row.long_lived)
     kind_default = default_limits(long_lived=long_lived)
     return FrozenAgent(
+        release_generation=resolved.release_generation,
         configuration=AgentConfiguration(
             name=row.name,
             prompt=row.prompt,

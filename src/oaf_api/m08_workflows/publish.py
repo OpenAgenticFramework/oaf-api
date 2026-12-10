@@ -268,6 +268,9 @@ class Resolved:
     #: (P4S-39). One entry per quick node, filled in step 6 and never changed afterwards.
     quick_agent_engines: dict[str, str] = field(default_factory=dict)
     bound_connections: list[str] = field(default_factory=list)
+    #: The current release generation the draft was checked against (OpenAgenticFramework#34);
+    #: ``None`` only when no generations are bound.
+    release_generation: str | None = None
 
     def child_ids(self) -> list[str]:
         ids = list(self.subworkflows.values())

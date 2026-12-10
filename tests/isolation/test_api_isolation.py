@@ -55,6 +55,7 @@ from pydantic import SecretStr
 from oaf_api.app import create_app
 from oaf_api.m12_outside_doors.openapi_document import checked_in_text
 from oaf_api.settings import Settings
+from tests.dbsupport import TEST_GENERATION
 from tests.isolation.conftest import Tenant, World
 
 # Parameters whose name looks like an id but does not name a tenant's resource, keyed by
@@ -1969,8 +1970,15 @@ def _plant_test_snapshot(world: World, owner: Tenant) -> str:
     )
     world.su.execute(
         "INSERT INTO m08_workflows.workflow_test_snapshots (tenant_id, id, workflow_id, "
-        "draft_revision, frozen, created_by) VALUES (%s, %s, %s, 1, %s::jsonb, 'usr_planted')",
-        (owner.uuid, to_uuid(snapshot, "wfs"), to_uuid(theirs, "wf"), frozen.model_dump_json()),
+        "draft_revision, frozen, created_by, release_generation) "
+        "VALUES (%s, %s, %s, 1, %s::jsonb, 'usr_planted', %s)",
+        (
+            owner.uuid,
+            to_uuid(snapshot, "wfs"),
+            to_uuid(theirs, "wf"),
+            frozen.model_dump_json(),
+            TEST_GENERATION,  # as a freeze records it (OpenAgenticFramework#34)
+        ),
     )
     return snapshot
 

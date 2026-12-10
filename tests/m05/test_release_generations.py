@@ -30,7 +30,7 @@ from oaf_api.m05_tools.release_generations import (
     read_platform_packages,
     record_release_generation,
 )
-from tests.dbsupport import Install, admin
+from tests.dbsupport import Install, admin, clear_release_generations
 from tests.m05.platform_packages import (
     PLATFORM_ROOT,
     PlatformInstaller,
@@ -55,6 +55,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 # --- the id, no database --------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_generation_yet(request: pytest.FixtureRequest) -> None:
+    """These tests record and read generations themselves, so each database starts with none,
+    not with the test databases' ``TEST_GENERATION``."""
+    if "fresh_db" in request.fixturenames:
+        clear_release_generations(request.getfixturevalue("fresh_db"))
 
 
 def test_canonical_json_sorts_keys_by_utf16_and_writes_no_whitespace() -> None:
