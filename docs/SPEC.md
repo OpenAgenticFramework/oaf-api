@@ -240,13 +240,14 @@ operation (ADR 0009).
   `handleProviderCallback`, `completeLogin`†, `refreshSession`†, `switchTenant`†, `stepUp`†, `logout`†,
   `logoutEverywhere`†, `createRestoreSession`†, `requestPasswordReset`, `confirmPasswordReset`.
 - Public (served by the API): `/v1/me*` (`getCurrentUser`, `updateCurrentUser`, `listMyMemberships`,
-  `startTwoFactorEnrollment`, `confirmTwoFactorEnrollment`, `removeTwoFactor`), `listMembers`,
+  `createMyWorkspace`, `startTwoFactorEnrollment`, `confirmTwoFactorEnrollment`, `removeTwoFactor`), `listMembers`,
   `updateMemberRole`, `removeMember`, `listInvitations`, `createInvitation`, `revokeInvitation`,
   `acceptInvitation`, `createPasswordResetLink`, `listRoles`, `listTeams`, `createTeam`, `getTeam`, `updateTeam`,
   `deleteTeam`, `addTeamMember`, `removeTeamMember`, `getResourceAccess`, `setResourceAccess`,
   `getTenantAuthPolicy`, `updateTenantAuthPolicy`, `listApiKeys`, `createApiKey`, `updateApiKey`,
   `revokeApiKey`, `rotateCurrentApiKey`; operator `getSignInSettings`, `configureSignInProvider`,
-  `testSignInProvider`, `getSignUpPolicy`, `updateSignUpPolicy`, `getAuthSettings`,
+  `testSignInProvider`, `getSignUpPolicy`, `updateSignUpPolicy`, `getWorkspaceCreation`,
+  `updateWorkspaceCreation`, `getAuthSettings`,
   `updateAuthSettings` (added by P1-22 Step 0).
 - Events: `identity.user.signed_up`, `identity.member.added|removed|role_changed`,
   `identity.invitation.created|accepted|revoked`, `identity.team.created|updated|deleted`,

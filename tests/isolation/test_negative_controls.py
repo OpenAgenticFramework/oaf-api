@@ -189,6 +189,10 @@ CROSSINGS: dict[str, str] = {
     # (``tests/isolation/test_event_definers.py``). So none of them is a crossing.
     "m01_identity.write_membership_events(uuid)": "one membership's events, by membership id",
     "m02_tenancy.create_buyer_tenant(text,text)": "creates a tenant, so it predates having one",
+    "m02_tenancy.create_my_workspace(text,text)": (
+        "a signed-in person creates a workspace of their own: a new tenant the session's subject "
+        "owns; the user is the subject, never an argument"
+    ),
     "m02_tenancy.create_personal_tenant(text,text,uuid,text)": (
         "sign-up: creates the tenant the caller will belong to"
     ),

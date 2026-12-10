@@ -1553,7 +1553,11 @@ def create_app(
         if tenant_keys is not None:
             background.append(scheduled_email_delivery(parts["email"], engine))
         install_identity(app, gateway, identity=parts["identity"], authorizer=parts["authorizer"])
-        install_me(app, gateway, me=Me(engine, parts["audit"], cast(PostgresTenancy, reads)))
+        install_me(
+            app,
+            gateway,
+            me=Me(engine, parts["audit"], cast(PostgresTenancy, reads), key_jobs=key_jobs),
+        )
         # M1's API-key and operator routes (oaf-api#16), on the same conditions and the same
         # ``Identity`` as the member routes. Wired here rather than merely exposed: oaf-api#197
         # makes a route installer that no process calls a **failure**, because an uncalled

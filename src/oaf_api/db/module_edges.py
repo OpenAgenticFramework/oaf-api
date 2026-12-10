@@ -86,6 +86,8 @@ PINNED_OAF_TABLES: dict[str, frozenset[str]] = {
         {"tenant_links", "lifecycle_ops"}
     ),
     "m02_tenancy.create_buyer_tenant(text,text)": frozenset({"tenant_links", "lifecycle_ops"}),
+    # A signed-in person's own workspace: the same two rows A56 writes.
+    "m02_tenancy.create_my_workspace(text,text)": frozenset({"tenant_links", "lifecycle_ops"}),
     # The three reading and suspending definers write no lifecycle row: oaf.lifecycle_ops carries
     # op IN ('create', 'delete', 'restore') and a suspension is none of those.
     "m02_tenancy.list_buyer_tenants(text,integer,text)": frozenset({"tenant_links"}),

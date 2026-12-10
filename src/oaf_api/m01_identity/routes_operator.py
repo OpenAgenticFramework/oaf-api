@@ -3,7 +3,8 @@
 
 """M1's installation-operator routes (M01 section 3), served through the public gateway.
 
-``getSignInSettings``, ``getSignUpPolicy`` and ``updateSignUpPolicy``. Every one of them goes
+``getSignInSettings``, ``getSignUpPolicy``, ``updateSignUpPolicy``, ``getWorkspaceCreation`` and
+``updateWorkspaceCreation``. Every one of them goes
 through ``require_operator`` with ``recent_second_factor=True`` and declares **no action**: an
 operator operation is authorised by being the operator, not by a role in a tenant (M01 section 3's
 Actions table, as M2's four operator routes do it).
@@ -71,6 +72,8 @@ _SETTINGS = text(
     "SELECT signup_mode, signup_email_domains, sign_in_providers "
     "FROM m01_identity.installation_auth_settings"
 )
+_WORKSPACE_CREATION = text("SELECT workspace_creation FROM m01_identity.installation_auth_settings")
+_WRITE_WORKSPACE_CREATION = text("SELECT oaf.write_workspace_creation(:mode)")
 _WRITE_SIGNUP_POLICY = text("SELECT oaf.write_signup_policy(:mode, CAST(:domains AS text[]))")
 _WRITE_SIGN_IN_PROVIDER = text(
     "SELECT oaf.write_sign_in_provider(:provider, :client_id, :issuer, CAST(:handle AS uuid))"
@@ -153,6 +156,21 @@ class SignUpPolicyChange(BaseModel):
         list[Annotated[str, Field(min_length=1, max_length=DOMAIN_MAX)]],
         Field(max_length=DOMAINS_MAX),
     ]
+
+
+WorkspaceCreationMode = Literal["anyone", "operator"]
+
+
+class WorkspaceCreation(BaseModel):
+    """``getWorkspaceCreation``'s and ``updateWorkspaceCreation``'s body and response: who may
+    create a workspace once signed in. ``anyone`` (the default) lets every signed-in person create
+    one; ``operator`` keeps it to the installation operator. Sign-up is not affected: the sign-up
+    policy still decides who may make an account, and an account made by sign-up still gets its
+    own workspace unless it came through an invitation."""
+
+    model_config = ConfigDict(extra="forbid", title="WorkspaceCreation")
+
+    mode: WorkspaceCreationMode
 
 
 class SignInProvider(BaseModel):
@@ -275,6 +293,26 @@ class Operator:
         return SignUpPolicy(
             signup_mode=row.signup_mode, signup_email_domains=list(row.signup_email_domains)
         )
+
+    async def get_workspace_creation(self, ctx: TenantContext) -> WorkspaceCreation:
+        await self._admit(ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            mode = (await conn.execute(_WORKSPACE_CREATION)).scalar_one()
+        return WorkspaceCreation(mode=mode)
+
+    async def update_workspace_creation(
+        self, ctx: TenantContext, change: WorkspaceCreation
+    ) -> WorkspaceCreation:
+        """Through ``oaf.write_workspace_creation``, which refuses a non-operator from inside its
+        own body as A133 does; checked here first for the contract's error code."""
+        await self._admit(ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            try:
+                await conn.execute(_WRITE_WORKSPACE_CREATION, {"mode": change.mode})
+            except DBAPIError as exc:
+                raise _definer_error(exc) or exc from exc
+            mode = (await conn.execute(_WORKSPACE_CREATION)).scalar_one()
+        return WorkspaceCreation(mode=mode)
 
     async def get_sign_in_settings(self, ctx: TenantContext) -> SignInSettings:
         """Each configured provider's kind, and nothing of its secret.
@@ -420,6 +458,18 @@ async def update_sign_up_policy(
     ctx: Ctx, service: Service, body: SignUpPolicyChange
 ) -> SignUpPolicy:
     return await service.update_sign_up_policy(ctx, body)
+
+
+@router.get("/operator/workspace-creation", operation_id="getWorkspaceCreation")
+async def get_workspace_creation(ctx: Ctx, service: Service) -> WorkspaceCreation:
+    return await service.get_workspace_creation(ctx)
+
+
+@router.put("/operator/workspace-creation", operation_id="updateWorkspaceCreation")
+async def update_workspace_creation(
+    ctx: Ctx, service: Service, body: WorkspaceCreation
+) -> WorkspaceCreation:
+    return await service.update_workspace_creation(ctx, body)
 
 
 @router.get("/operator/sign-in-settings", operation_id="getSignInSettings")

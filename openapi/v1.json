@@ -5048,6 +5048,10 @@
             "title": "Language",
             "type": "string"
           },
+          "may_create_workspace": {
+            "title": "May Create Workspace",
+            "type": "boolean"
+          },
           "membership_id": {
             "title": "Membership Id",
             "type": "string"
@@ -5094,7 +5098,8 @@
           "role",
           "membership_id",
           "is_operator",
-          "two_factor_enrolled"
+          "two_factor_enrolled",
+          "may_create_workspace"
         ],
         "title": "CurrentUser",
         "type": "object"
@@ -18377,6 +18382,57 @@
         "title": "Workspace",
         "type": "object"
       },
+      "WorkspaceCreate": {
+        "additionalProperties": false,
+        "description": "``createMyWorkspace``'s body. ``name`` is trimmed, then 1 to 200 characters; ``language``\nis the workspace's default language, the caller's own when absent.",
+        "properties": {
+          "language": {
+            "anyOf": [
+              {
+                "enum": [
+                  "en",
+                  "es"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "WorkspaceCreate",
+        "type": "object"
+      },
+      "WorkspaceCreation": {
+        "additionalProperties": false,
+        "description": "``getWorkspaceCreation``'s and ``updateWorkspaceCreation``'s body and response: who may\ncreate a workspace once signed in. ``anyone`` (the default) lets every signed-in person create\none; ``operator`` keeps it to the installation operator. Sign-up is not affected: the sign-up\npolicy still decides who may make an account, and an account made by sign-up still gets its\nown workspace unless it came through an invitation.",
+        "properties": {
+          "mode": {
+            "enum": [
+              "anyone",
+              "operator"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "WorkspaceCreation",
+        "type": "object"
+      },
       "WorkspaceRunCap": {
         "additionalProperties": false,
         "description": "``setWorkspaceRunCap``: ``{cap | null}``; null puts the tenant back on the installation\ndefault. The one M09 operation that names a tenant, by its path (allow-listed, ruling R9).",
@@ -27623,6 +27679,57 @@
         "summary": "confirmTwoFactorEnrollment"
       }
     },
+    "/v1/me/workspaces": {
+      "post": {
+        "operationId": "createMyWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyMembership"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Create My Workspace",
+        "tags": [
+          "identity"
+        ]
+      }
+    },
     "/v1/members": {
       "get": {
         "operationId": "listMembers",
@@ -30439,6 +30546,86 @@
         "summary": "Get Installation Version",
         "tags": [
           "setup"
+        ]
+      }
+    },
+    "/v1/operator/workspace-creation": {
+      "get": {
+        "operationId": "getWorkspaceCreation",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceCreation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Get Workspace Creation",
+        "tags": [
+          "identity"
+        ]
+      },
+      "put": {
+        "operationId": "updateWorkspaceCreation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceCreation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceCreation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Update Workspace Creation",
+        "tags": [
+          "identity"
         ]
       }
     },

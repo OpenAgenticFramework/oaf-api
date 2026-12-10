@@ -390,7 +390,8 @@ class Reply:
 # auth.credential_kind_not_accepted.
 #   listApiKeys                        200  the caller's own keys, behind the wall; empty or not,
 #                                           it never carries another tenant's
-#   getSignUpPolicy, getSignInSettings 403  neither caller is the installation operator. A session
+#   getSignUpPolicy, getSignInSettings,
+#   getWorkspaceCreation               403  neither caller is the installation operator. A session
 #                                           gets auth.operator_required from require_operator; an
 #                                           API key gets auth.credential_kind_not_accepted from the
 #                                           route, because an operator operation is a person's
@@ -552,6 +553,8 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     "listSupportGrants": 200,
     "listApiKeys": 200,
     "getSignUpPolicy": 403,
+    # The operator's workspace-creation setting: neither caller is the operator.
+    "getWorkspaceCreation": 403,
     "getSignInSettings": 403,
     # M18 (oaf-api#29). getFile took the victim's tenant id as its file_id and answers
     # file.not_found; listFiles is called without its two required owner filters (the sweep fills
@@ -919,8 +922,11 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # credential and no id: the invitation code of an install with no email delivery.
     # Plus changePassword, a POST served by oaf-auth like the two-factor three: no id, it acts on
     # the presenting session's own user.
-    assert len(every) == 318, sorted(every)
-    assert len(operations("get")) == 120, [o.operation_id for o in operations("get")]
+    # Plus createMyWorkspace, a POST with no id (the owner is the session's subject), and the
+    # operator's getWorkspaceCreation and updateWorkspaceCreation, a GET (row above) and a PUT,
+    # neither taking an id.
+    assert len(every) == 321, sorted(every)
+    assert len(operations("get")) == 121, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
     # still declares. An exemption for something that no longer exists is an exemption nobody will
