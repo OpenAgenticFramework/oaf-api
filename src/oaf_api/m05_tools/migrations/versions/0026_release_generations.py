@@ -5,7 +5,8 @@
 
 ``installation_release_generations`` holds one row per release generation: its content-digest
 id, the release's whole ``engines.json``, the ``oaf`` packages it ships, when it was recorded, and
-``is_current``, true on at most one row. Installation scope: no tenant column, outside tenant RLS.
+``is_current``, true on exactly one row once any row exists (the index allows at most one; the
+step keeps one). Installation scope: no tenant column, outside tenant RLS.
 
 * **Created empty.** Only ``oaf-release-record`` fills it, after every migration has run (point
   3), so no migration reads it, this one included.

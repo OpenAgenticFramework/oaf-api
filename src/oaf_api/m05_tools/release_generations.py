@@ -13,9 +13,9 @@ whose file no running process has.
 **``oaf-release-record``** is the last step of ``migrate-api``: the schema migrations, then
 ``oaf-platform-install``, then this. As the migrate login only, it reads the release's
 ``engines.json`` from ``OAF_ENGINES_DESCRIPTOR`` and the platform packages the image carries (the
-same mounts ``oaf-platform-install`` installs, verified the same way), checks every one is stored
-with that digest, and in one transaction inserts the generation when it is absent and makes it the
-current one. It prints ``release generation: <generation> (recorded|already recorded)``. A package
+same mounts ``oaf-platform-install`` installs, refused on the same checks), checks every one is
+stored with that digest, and in one transaction inserts the generation when it is absent and
+makes it the current one. It prints ``release generation: <generation> (recorded|already recorded)``. A package
 that is not stored, or a descriptor file that does not parse, exits non-zero, so ``migrate-api``
 fails and no service starts. A release that names no platform root carries no platform package,
 so its generation lists none.
@@ -42,13 +42,14 @@ from pathlib import Path
 from typing import Any
 
 from oaf_kernel.context import TenantContext
-from oaf_kernel.contracts.m05_tools import PlatformPackage, ReleaseGeneration
+from oaf_kernel.contracts.m05_tools import BUILTIN_TOOL_IDS, PlatformPackage, ReleaseGeneration
 from oaf_kernel.contracts.m07_engines import EngineDescriptorFile
 from oaf_kernel.db import maintenance_transaction
 from oaf_kernel.db.scope import scoped_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.packages import safe_extract, verify_package
 from oaf_kernel.packages.extract import DEFAULT_LIMITS, ExtractLimits
+from oaf_kernel.packages.manifest import check_platform_version, tool_descriptors
 from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -227,17 +228,20 @@ async def read_platform_packages(
     directory: Path,
     platform_root: str | None,
     *,
+    platform_version: str,
     limits: ExtractLimits = DEFAULT_LIMITS,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[PlatformPackage]:
-    """The platform packages the image carries: each mount under ``directory``, extracted and
-    verified against the platform root exactly as ``oaf-platform-install`` does, as
-    ``(publisher, name, version, identity digest)``. None without a platform root."""
+    """The platform packages the image carries: each mount under ``directory``, extracted,
+    verified against the platform root and refused on the same checks ``oaf-platform-install``
+    makes (name, root, platform version, built-in tool ids), as ``(publisher, name, version,
+    identity digest)``, each copy once. An empty list without a platform root. Two mounts of one
+    name and version with different digests are refused: install would refuse the second."""
     if platform_root is None or platform_root == UNSET_ROOT:
         return []
     async with maintenance_transaction(engine) as conn:
         policy = await _platform_policy(conn, platform_root)
-    found = []
+    found: dict[tuple[str, str, str], PlatformPackage] = {}
     for mount in platform_mounts(directory):
         with tempfile.TemporaryDirectory(prefix="oaf-release-") as scratch:
             tree = safe_extract(mount / "package.oafx", Path(scratch) / "tree", limits=limits)
@@ -245,18 +249,27 @@ async def read_platform_packages(
                 tree, _envelopes(mount, "*.sig"), _envelopes(mount, "*.cert"), policy, now=clock()
             )
         manifest = verified.manifest
-        if manifest.name not in PLATFORM_PACKAGES:
-            raise ReleaseRecordError(f"{mount.name}: not a platform package ({manifest.name})")
+        if manifest.name not in PLATFORM_PACKAGES or verified.signer.root_fingerprint != (
+            platform_root
+        ):
+            raise ApiError("package.manifest_invalid", status=400)
+        check_platform_version(manifest, platform_version)
+        if any(
+            d.tool_id in BUILTIN_TOOL_IDS for d in tool_descriptors(manifest, verified.identity)
+        ):
+            raise ApiError("package.manifest_invalid", status=400)
         publisher, name = manifest.name.split("/", 1)
-        found.append(
-            PlatformPackage(
-                publisher=publisher,
-                name=name,
-                version=manifest.version,
-                identity_digest=verified.identity,
-            )
+        package = PlatformPackage(
+            publisher=publisher,
+            name=name,
+            version=manifest.version,
+            identity_digest=verified.identity,
         )
-    return found
+        held = found.get(_package_key(package))
+        if held is not None and held != package:
+            raise ApiError("package.version_conflict", status=409)
+        found[_package_key(package)] = package
+    return list(found.values())
 
 
 async def _check_stored(conn: AsyncConnection, packages: Sequence[PlatformPackage]) -> None:
@@ -284,8 +297,8 @@ async def record_release_generation(
     *,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> RecordedGeneration:
-    """Point 2 in one transaction, on the migrate login: check every package is stored, insert
-    the generation when it is absent, make it the current one."""
+    """Point 2's step in one transaction, on the migrate login: check every package is stored,
+    insert the generation when it is absent, make it the current one."""
     EngineDescriptorFile.model_validate(engines)
     generation = generation_id(engines, packages)
     listed = [p.model_dump(mode="json") for p in sorted(packages, key=_package_key)]
@@ -357,7 +370,10 @@ async def run_once(settings: Any) -> RecordedGeneration:
     engine = login_engine(conninfo.get_secret_value(), pool_pre_ping=True)
     try:
         packages = await read_platform_packages(
-            engine, settings.platform_packages_dir, settings.platform_root_fingerprint
+            engine,
+            settings.platform_packages_dir,
+            settings.platform_root_fingerprint,
+            platform_version=settings.version,
         )
         return await record_release_generation(engine, engines, packages)
     finally:

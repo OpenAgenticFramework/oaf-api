@@ -193,7 +193,7 @@ def _rows(fresh_db: str) -> list[tuple[Any, ...]]:
 
 async def _record(installer: PlatformInstaller, engines: Any = ENGINES) -> RecordedGeneration:
     packages = await read_platform_packages(
-        installer.engine, installer.mounts, PLATFORM_ROOT.fingerprint
+        installer.engine, installer.mounts, PLATFORM_ROOT.fingerprint, platform_version="99.0.0"
     )
     return await record_release_generation(installer.engine, engines, packages)
 
@@ -254,6 +254,8 @@ async def test_release_record_fails_when_a_named_package_is_not_stored(
         await _record(installer)
     assert _rows(fresh_db) == []
     # A stored copy of the same version with another digest is refused the same way.
+    stored = await installer.run()
+    assert stored[0].identity_digest != ASSISTANT.identity_digest
     with pytest.raises(ReleaseRecordError, match="not stored"):
         await record_release_generation(installer.engine, ENGINES, [ASSISTANT])
     assert _rows(fresh_db) == []
@@ -265,7 +267,12 @@ async def test_a_release_with_no_platform_root_records_engines_only(
 ) -> None:
     signed_mount(installer.mounts, assistant_manifest("1.0.0"))
     for root in (None, UNSET_ROOT):
-        assert await read_platform_packages(installer.engine, installer.mounts, root) == []
+        assert (
+            await read_platform_packages(
+                installer.engine, installer.mounts, root, platform_version="99.0.0"
+            )
+            == []
+        )
     done = await record_release_generation(installer.engine, ENGINES, [])
     assert _rows(fresh_db) == [(done.generation, ENGINES, [], True)]
 
@@ -309,3 +316,37 @@ async def test_the_table_holds_one_current_row_and_a_well_formed_id(
                 "('sha256:short', '{}', '[]', now(), false)"
             )
     assert [r[0] for r in _rows(fresh_db)] == [first.generation]
+
+
+@pytest.mark.asyncio
+async def test_the_same_copy_in_two_mounts_is_listed_once(
+    installer: PlatformInstaller, fresh_db: str
+) -> None:
+    """Install stores it once, so the generation lists it once: the same release laid out with
+    one mount or two is one generation."""
+    import shutil
+
+    digest = signed_mount(installer.mounts, assistant_manifest("1.0.0"))
+    one = await read_platform_packages(
+        installer.engine, installer.mounts, PLATFORM_ROOT.fingerprint, platform_version="99.0.0"
+    )
+    shutil.copytree(installer.mounts / digest.removeprefix("sha256:"), installer.mounts / "copy")
+    two = await read_platform_packages(
+        installer.engine, installer.mounts, PLATFORM_ROOT.fingerprint, platform_version="99.0.0"
+    )
+    assert [p.identity_digest for p in two] == [digest]
+    assert generation_id(ENGINES, two) == generation_id(ENGINES, one)
+
+
+@pytest.mark.asyncio
+async def test_a_mount_install_would_refuse_is_refused_here_too(
+    installer: PlatformInstaller, fresh_db: str
+) -> None:
+    """A platform version newer than this release is refused by install, and by the record."""
+    from oaf_kernel.errors import ApiError
+
+    signed_mount(installer.mounts, assistant_manifest("1.0.0"))
+    with pytest.raises(ApiError):
+        await read_platform_packages(
+            installer.engine, installer.mounts, PLATFORM_ROOT.fingerprint, platform_version="0.0.1"
+        )
