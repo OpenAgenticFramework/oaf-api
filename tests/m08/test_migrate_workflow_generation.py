@@ -39,7 +39,7 @@ from oaf_api.m05_tools.release_generations import (
 )
 from oaf_api.m08_workflows.migrate import WorkflowMigrations
 from oaf_api.m08_workflows.types import WorkflowTestCreate
-from tests.dbsupport import Install
+from tests.dbsupport import Install, clear_release_generations
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER
 from tests.m08.harness import RealWorkflowsHarness
 
@@ -121,6 +121,8 @@ async def harness(install: Install, fresh_db: str) -> AsyncIterator[RealWorkflow
 async def world(
     harness: RealWorkflowsHarness, install: Install, fresh_db: str
 ) -> AsyncIterator[World]:
+    # The template's current test generation is not one of this world's.
+    clear_release_generations(fresh_db)
     owner = login_engine(install.url("oaf_owner", fresh_db))
     made = World(harness, owner)
     try:
