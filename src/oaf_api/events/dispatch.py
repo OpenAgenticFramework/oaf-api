@@ -28,6 +28,7 @@ from typing import Any
 from oaf_kernel.context import TenantContext
 
 from oaf_api.events.reader import InlineHandler, SubjectOf, default_subject
+from oaf_api.m02_tenancy.access import SupportGrantRequestMail
 from oaf_api.m02_tenancy.outbox import TenancyEventSource
 from oaf_api.m06_agents.events import RUN_ENDED
 from oaf_api.m13_observability.consumers import (
@@ -37,6 +38,7 @@ from oaf_api.m13_observability.consumers import (
     PURGE_STALLED,
     RUN_FAILED,
     SPEND_LIMIT_PASSED,
+    SUPPORT_GRANT_REQUESTED,
     TENANT_CREATED,
     WATCHER_STOPPED,
     AlertConsumer,
@@ -124,7 +126,8 @@ def phase_two(
 ) -> Dispatch:
     """Phase one, plus each phase 2 consumer whose emitter is in ``emitters`` (those with a source
     wired in): M9 -> ``workflow_failed``, M11 -> ``watcher_stopped``, M18 -> the stalled-purge
-    installation entry."""
+    installation entry. M2's ``tenancy.support_grant.requested`` mail rides along with
+    ``tenancy.buyer.restored``: same emitter, same kind of job."""
     handlers, subs = _phase_two_parts(members, email, buyers, alerts, emitters)
     return Dispatch(M13, handlers, tuple(subs))
 
@@ -137,8 +140,17 @@ def _phase_two_parts(
     emitters: frozenset[str],
 ) -> tuple[dict[str, Handler], list[Subscription]]:
     mail = BuyerRestoredMail(members, email, buyers)
-    handlers: dict[str, Handler] = {BUYER_RESTORED: mail.deliver}
-    subs = [Subscription(M13, TenancyEventSource.name, frozenset({BUYER_RESTORED}))]
+    # M2's support request: a job bound to the buyer mails its owners and admins (M02 section 4).
+    support = SupportGrantRequestMail(members, email)
+    handlers: dict[str, Handler] = {
+        BUYER_RESTORED: mail.deliver,
+        SUPPORT_GRANT_REQUESTED: support.deliver,
+    }
+    subs = [
+        Subscription(
+            M13, TenancyEventSource.name, frozenset({BUYER_RESTORED, SUPPORT_GRANT_REQUESTED})
+        )
+    ]
     if M09 in emitters:
         handlers[RUN_FAILED] = alerts.handler("workflow_failed", "workflow")
         subs.append(Subscription(M13, M09, frozenset({RUN_FAILED})))

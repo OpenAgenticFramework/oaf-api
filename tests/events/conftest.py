@@ -151,6 +151,11 @@ class World:
             self._stack.push_async_callback(client.aclose)
         return worker
 
+    @property
+    def publisher_owner(self) -> TenantContext:
+        """A session of the publisher's first owner."""
+        return self._publisher_owner
+
     async def publisher_deletes_buyer(self) -> None:
         await self.h.tenancy.delete_buyer_tenant(self._publisher_owner, self.buyer)
 

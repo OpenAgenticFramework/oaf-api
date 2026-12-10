@@ -90,6 +90,8 @@ logger = logging.getLogger(__name__)
 
 #: The one event M13 consumes in phase 1 (architecture section 1: phase 1 subscribes to M2 only).
 BUYER_RESTORED = "tenancy.buyer.restored"
+#: M2's support request, mailed to the buyer's owners and admins (contract M02 section 4).
+SUPPORT_GRANT_REQUESTED = "tenancy.support_grant.requested"
 #: Phase 2's three (contract M13 section 4).
 RUN_FAILED = "run.run.failed"
 WATCHER_STOPPED = "trigger.watcher.stopped"
