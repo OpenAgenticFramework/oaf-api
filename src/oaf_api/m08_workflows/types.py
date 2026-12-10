@@ -294,6 +294,19 @@ class OverrideFailingTests(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class MigrateWorkflowGenerationRequest(BaseModel):
+    """``migrateWorkflowGeneration``'s optional body (OpenAgenticFramework#35): the generation to
+    move to (the current one when omitted) and ``override_failing_tests`` as ``publishWorkflow``
+    takes it. ``approved_action_id`` is accepted for the contract's shape; no assistant run is
+    admitted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_generation: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    override_failing_tests: OverrideFailingTests | None = None
+    approved_action_id: str | None = Field(default=None, min_length=1, max_length=80)
+
+
 class PublishWorkflowRequest(BaseModel):
     """``publishWorkflow``'s body. ``approved_action_id`` is the meta assistant's approved
     ``assistant_change`` (R20, R26), required from its ``run (on-behalf-of)`` and used once."""

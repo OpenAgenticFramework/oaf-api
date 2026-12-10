@@ -8795,6 +8795,49 @@
         "title": "MigrateAgentGenerationRequest",
         "type": "object"
       },
+      "MigrateWorkflowGenerationRequest": {
+        "additionalProperties": false,
+        "description": "``migrateWorkflowGeneration``'s optional body (OpenAgenticFramework#35): the generation to\nmove to (the current one when omitted) and ``override_failing_tests`` as ``publishWorkflow``\ntakes it. ``approved_action_id`` is accepted for the contract's shape; no assistant run is\nadmitted.",
+        "properties": {
+          "approved_action_id": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Action Id"
+          },
+          "override_failing_tests": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OverrideFailingTests"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_generation": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Generation"
+          }
+        },
+        "title": "MigrateWorkflowGenerationRequest",
+        "type": "object"
+      },
       "ModelCannotUseTools": {
         "additionalProperties": false,
         "description": "The tenant's default assistant model lacks tool calling in M04's catalogue (rule 2).",
@@ -38675,6 +38718,103 @@
           }
         },
         "summary": "Get Workflow Version",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/v1/workflows/{workflow_id}/versions/{version}/migrate": {
+      "post": {
+        "description": "A new version made from published version ``version``, frozen against a newer\nrelease generation (the current one by default), all or nothing\n(OpenAgenticFramework#35). The old version keeps running. A refusal for missing\npieces is ``workflow.migration_refused`` naming each.",
+        "operationId": "migrateWorkflowGeneration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MigrateWorkflowGenerationRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowVersion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Migrate Workflow Generation",
         "tags": [
           "workflows"
         ]

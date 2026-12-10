@@ -421,7 +421,11 @@ async def test_no_upgrade_step_migrates_an_agent(world: World) -> None:
         for path in ROOT.glob("src/oaf_api/**/*.py")
         if ".migrate(" in path.read_text("utf-8") or "AgentMigrations(" in path.read_text("utf-8")
     )
-    assert callers == ["src/oaf_api/app.py", "src/oaf_api/m06_agents/routes.py"]
+    assert callers == [
+        "src/oaf_api/app.py",
+        "src/oaf_api/m06_agents/routes.py",
+        "src/oaf_api/m08_workflows/routes.py",
+    ]
 
 
 async def test_migrating_to_the_same_or_an_older_generation_is_refused(world: World) -> None:

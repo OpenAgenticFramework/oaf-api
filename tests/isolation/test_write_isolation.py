@@ -2228,7 +2228,7 @@ def _workflow_of(world: World, owner: Tenant) -> tuple[str, str]:
     return from_uuid(row[0], "wf"), str(row[1])
 
 
-def _workflow_case(body: dict[str, Any] | None) -> Prepare:
+def _workflow_case(body: dict[str, Any] | None, extra: dict[str, str] | None = None) -> Prepare:
     """M6's two draft writes (oaf-api#57, as M6's oaf-api#291).
 
     **The control is reduced, and here is exactly why.** Both routes require ``If-Match`` and
@@ -2262,7 +2262,8 @@ def _workflow_case(body: dict[str, Any] | None) -> Prepare:
                 "UPDATE m08_workflows.edit_locks SET holder_user_id = %s WHERE workflow_id = %s",
                 (holder, _uuid_of(mine)),
             )
-            answer = await send(client, method, bearer, fill(template, {"workflow_id": mine}), body)
+            path = fill(template, {"workflow_id": mine, **(extra or {})})
+            answer = await send(client, method, bearer, path, body)
             assert (answer.status, answer.code) == (412, "workflow.stale_draft"), (
                 template,
                 credential,
@@ -2271,7 +2272,7 @@ def _workflow_case(body: dict[str, Any] | None) -> Prepare:
             )
 
         return Setup(
-            mine={},
+            mine=dict(extra or {}),
             targets=_single("workflow_id", theirs, "wf", them, (404, "workflow.not_found")),
             body=body,
             control=control,
@@ -3803,6 +3804,10 @@ CASES: dict[Key, Case] = {
     # oaf-api#58: publish requires If-Match as a draft write does, so its control reaches the
     # precondition (``_workflow_case``); stop's succeeds on a published workflow of the caller's.
     ("POST", WORKFLOW + "/publish"): Case("publishWorkflow", _workflow_case({})),
+    # OpenAgenticFramework#35: as publish, on version 1 of the caller's own workflow.
+    ("POST", WORKFLOW + "/versions/{version}/migrate"): Case(
+        "migrateWorkflowGeneration", _workflow_case({}, {"version": "1"})
+    ),
     ("POST", WORKFLOW + "/stop"): Case("stopWorkflow", _workflow_lifecycle_case("stop")),
     ("POST", WORKFLOW + "/rollback"): Case(
         "rollbackWorkflow", _workflow_lifecycle_case("rollback")

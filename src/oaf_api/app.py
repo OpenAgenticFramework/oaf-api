@@ -176,6 +176,7 @@ from oaf_api.m06_agents.threads import PostgresThreads
 from oaf_api.m06_agents.triggers import TriggersClient
 from oaf_api.m06_agents.types import AgentDraftChange
 from oaf_api.m08_workflows import internal as m08_internal
+from oaf_api.m08_workflows.migrate import WorkflowMigrations
 from oaf_api.m08_workflows.preview import ExpressionPreviews
 from oaf_api.m08_workflows.routes import install_workflows
 from oaf_api.m08_workflows.routes_tests import install_workflow_tests
@@ -1797,7 +1798,14 @@ def create_app(
             # is (OpenAgenticFramework#370); M15 resolves the set once it is bound below.
             run_workflows=workflows.workflows_of_run,
         )
-        install_workflows(gateway, workflows, samples, previews)
+        # ``migrateWorkflowGeneration`` (OpenAgenticFramework#35), with M06's: its tests run
+        # through M9 under the caller's credential.
+        workflow_migrations = WorkflowMigrations(
+            workflows,
+            PostgresReleaseGenerations(engine),
+            runs=None if runs_client is None else _OrchestratorTestRuns(runs_client),
+        )
+        install_workflows(gateway, workflows, samples, previews, workflow_migrations)
         # M8's tests (oaf-api#60): test runs through M9 under the caller's credential, over the
         # same client as M6's; without the service token the routes that start a run answer 503.
         workflow_tests = PostgresWorkflowTests(
