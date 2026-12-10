@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import re
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import psycopg
@@ -81,6 +82,29 @@ async def test_a_buyer_name_with_line_breaks_stays_on_one_line_in_the_body(world
         assert flat in body, body
         assert not any(line.startswith("https://") for line in body.splitlines()), body
         assert sum(line.startswith("Subject:") for line in body.splitlines()) == 1, body
+
+
+async def test_a_support_request_mails_the_buyers_owners_and_admins_once(world: World) -> None:
+    """The publisher asks the buyer for support access: the worker runs one job in the buyer,
+    which queues one ``support_grant_requested`` mail to each of the buyer's owners and admins and
+    to nobody else -- not the buyer's builder, and not the publisher's own people."""
+    h = world.h
+    admin = await h.member(world.buyer, "admin")
+    builder = await h.member(world.buyer, "builder")
+    expected = {await world.buyer_owner_email(), await h.email_of(admin.actor.id)}
+    await h.tenancy.request(
+        world.publisher_owner, world.buyer, ["definitions.read"], timedelta(hours=24), "ticket"
+    )
+    assert await world.worker.drain() == 1
+    assert await world.worker.drain() == 0  # a second pass sends nothing
+    sent = world.email_outbox(template="support_grant_requested")
+    assert sorted(m.to for m in sent) == sorted(expected)
+    assert await h.email_of(builder.actor.id) not in {m.to for m in sent}
+    assert not world.publisher_owner_and_admin_emails() & {m.to for m in sent}
+    assert world.event_jobs() == [("done", 1, None)]
+    # The body is whole: the template takes no placeholder and none is left standing.
+    for _language, body in world.email_bodies(template="support_grant_requested").values():
+        assert not _PLACEHOLDER.search(body)
 
 
 def _restored_event(world: World) -> uuid.UUID:

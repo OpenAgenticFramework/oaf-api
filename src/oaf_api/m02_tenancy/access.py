@@ -32,8 +32,8 @@ tenant with ``auth.forbidden``, which would hide the code the contract names.
 * The request email is not sent by ``request``. Ruled 2026-11-01 (M02 section 4): the publisher's
   request never reads the buyer's members; ``tenancy.support_grant.requested`` is written into the
   buyer's stream by A67, and its consumer, a ``job`` bound to the buyer, sends the mail. That
-  consumer is ``SupportGrantRequestMail`` below; the event-job dispatcher that hands it a job
-  credential is not in this repository yet.
+  consumer is ``SupportGrantRequestMail`` below; the module event worker runs it as M13's job
+  (``events.dispatch``).
 """
 
 from collections.abc import Callable, Sequence
@@ -43,7 +43,7 @@ from uuid import UUID
 
 from oaf_kernel.audit import AuditEntry
 from oaf_kernel.context import TenantContext
-from oaf_kernel.contracts.m01_identity import MemberContact, Role
+from oaf_kernel.contracts.m01_identity import MemberContact
 from oaf_kernel.contracts.m02_tenancy import (
     DelegationToken,
     PublisherAction,
@@ -185,8 +185,8 @@ class MembersWithRole(Protocol):
     """M1's ``list_members_with_role`` (M02 *Depends on*)."""
 
     async def list_members_with_role(
-        self, ctx: TenantContext, roles: Sequence[Role]
-    ) -> list[MemberContact]: ...
+        self, ctx: TenantContext, roles: list[Literal["owner", "admin"]]
+    ) -> Sequence[MemberContact]: ...
 
 
 class SendsEmail(Protocol):
@@ -746,17 +746,21 @@ class SupportGrantRequestMail:
         self._members = members
         self._email = email
 
-    async def deliver(self, ctx: TenantContext) -> list[SendResult]:
+    async def deliver(self, ctx: TenantContext, event_id: UUID | None = None) -> list[SendResult]:
+        """One message to each owner and admin of the job's tenant. ``event_id`` is the worker's
+        handler argument; the mail needs nothing from the event, so it is not read."""
         _kind(ctx, frozenset({"job"}))
         contacts = await self._members.list_members_with_role(ctx, ["owner", "admin"])
         results = []
-        for contact in contacts:
+        # One message per address: a member listed twice still gets one email.
+        for address in sorted({c.email for c in contacts}):
+            contact = next(c for c in contacts if c.email == address)
             language: Literal["en", "es"] = "es" if contact.language == "es" else "en"
             results.append(
                 await self._email.send_email(
                     ctx,
                     "support_grant_requested",
-                    contact.email,
+                    address,
                     language,
                     dict(SUPPORT_GRANT_REQUESTED_PARAMS),
                 )
