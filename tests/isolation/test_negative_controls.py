@@ -752,6 +752,8 @@ PENDING_AT_PHASE_1 = frozenset(
         "oaf.queue_depth()",
         # A15, pinned at phase 1 against its 0003d (oaf-orchestrator#3): the same reason.
         "oaf.enqueue_due_waits()",
+        # Pinned at phase 1 against its 0004e (OpenAgenticFramework#35): the same reason.
+        "oaf.generations_in_use()",
     }
 )
 
