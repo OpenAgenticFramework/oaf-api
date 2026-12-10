@@ -267,7 +267,12 @@ class AgentMigrations:
         agents._admit("migrate_agent_generation", ctx)
         await agents._authorizer.authorize(ctx, PUBLISH, _target(agent_id))
 
-        # 1. the agent and the source version.
+        # 1. the agent and the source version. Any published version may be the source, not only
+        #    the live one: M06 *Amendments (2026-12-10, OpenAgenticFramework#35)* point 1 makes
+        #    "a new version from a published one" (``/versions/{version}/migrate``), and the new
+        #    version "becomes the agent's current published version exactly as a publish makes
+        #    one". Moving an older version forward is how a person keeps a rolled-back version on
+        #    a newer release.
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await agents._load(conn, agent_id)
             agents._fresh(row, if_match)
