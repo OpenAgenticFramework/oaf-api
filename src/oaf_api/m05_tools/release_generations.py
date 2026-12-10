@@ -116,17 +116,34 @@ def recorded[F: (FrozenAgent, FrozenWorkflow)](frozen: F, column: str | None) ->
 
 async def hold_generation(conn: AsyncConnection, generation: str | None) -> None:
     """The shared side of ``RELEASE_LOCK``, taken by every write that stores a generation, in
-    that write's transaction, before the row is written. A collection (OpenAgenticFramework#35)
-    takes the lock exclusively, so none runs between here and the commit. The generation was read
-    before the transaction, so one could have run before this; checking that the generation is
-    still storable, under this lock, is #35's and belongs here. Nothing when no generation is
-    being stored."""
+    that write's transaction: a collection (OpenAgenticFramework#35), which takes the lock
+    exclusively, cannot run between choosing the generation and storing it. Nothing when no
+    generation is being stored.
+
+    **And the generation is checked under the lock** (OpenAgenticFramework#35). A write reads the
+    current generation before its transaction; a release can make another one current and a
+    collection can mark the old one ``collecting`` in between. Storing it then would name a
+    generation the collection may already have decided nothing uses. So a generation that is
+    marked, or no longer stored, refuses the write with ``platform.unavailable``: the caller
+    tries again and reads the new current generation."""
     if generation is None:
         return
     await conn.execute(
         text("SELECT pg_advisory_xact_lock_shared(:a, :b)"),
         {"a": RELEASE_LOCK[0], "b": RELEASE_LOCK[1]},
     )
+    marked = (
+        await conn.execute(
+            text(
+                "SELECT collecting FROM m05_tools.installation_release_generations "
+                "WHERE generation = :g"
+            ),
+            {"g": generation},
+        )
+    ).scalar_one_or_none()
+    if marked is None or marked:
+        logger.warning("a write was refused: generation %s is being collected or gone", generation)
+        raise ApiError("platform.unavailable", status=503)
 
 
 class ReleaseRecordError(Exception):
@@ -368,6 +385,22 @@ async def record_release_generation(
                 },
             )
         ).scalar_one_or_none()
+        # A generation an operator's collection has marked can never become current
+        # (OpenAgenticFramework#35, M05 2026-12-10 point 1): refused, and the step can be run
+        # again once the collection has finished.
+        if (
+            await conn.execute(
+                text(
+                    "SELECT collecting FROM m05_tools.installation_release_generations "
+                    "WHERE generation = :g"
+                ),
+                {"g": generation},
+            )
+        ).scalar_one():
+            raise ReleaseRecordError(
+                f"release generation {generation} is being collected by "
+                "oaf-admin collect-generations; run this step again when it has finished"
+            )
         await conn.execute(
             text(
                 "UPDATE m05_tools.installation_release_generations SET is_current = false "
