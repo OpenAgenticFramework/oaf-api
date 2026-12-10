@@ -867,6 +867,8 @@ def _deployment(settings: Settings) -> Deployment:
         ui_origins=tuple(settings.allowed_origins),
         cross_site=settings.cross_site_ui,
         version=settings.version,
+        release_pieces=settings.release_pieces,
+        build_commit=settings.build_commit,
     )
 
 

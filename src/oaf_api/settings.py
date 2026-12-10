@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     # ``latest: null`` without making a request at all.
     release_feed_url: str | None = None
     build_commit: str = "dev"
+    # The release's pieces as ``{"release", "pieces": [{"name", "version", "image"}]}``, written by
+    # the compose generator from ``release.yaml`` (contract M17, 2026-12-10). Unset, the version
+    # operation lists no pieces.
+    release_pieces: str | None = None
     # The gateway's forwards on the internal network (Ruling I3): /v1/auth/ to oaf-auth and the
     # operator egress-allowlist routes to oaf-runner.
     auth_url: str = "http://auth:8001"

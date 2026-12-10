@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -34,8 +35,8 @@ from oaf_api.m17_setup.routes import (
     setup_router,
 )
 from oaf_api.m17_setup.runner_check import RunnerCheckOverM10
-from oaf_api.m17_setup.service import maintenance_id
-from tests.m17.harness import API_ORIGIN, LINK, UI_ORIGIN, World
+from oaf_api.m17_setup.service import Deployment, PostgresSetup, maintenance_id
+from tests.m17.harness import API_ORIGIN, DEPLOYMENT, LINK, UI_ORIGIN, World
 
 PASSWORD = "planted-password-1"
 
@@ -547,7 +548,101 @@ async def test_the_version_notice_answers_the_running_version_and_no_latest_by_d
     async with await _client(app) as http:
         reply = await http.get("/v1/operator/version")
     assert reply.status_code == 200
-    assert reply.json() == {"current": "0.1.0-test", "latest": None, "changelog": None}
+    assert reply.json() == {
+        "current": "0.1.0-test",
+        "latest": None,
+        "changelog": None,
+        "release": None,
+        "pieces": [],
+    }
+
+
+PINNED_API = "0.1.0-test+8a39a00"
+RELEASE_PIECES = json.dumps(
+    {
+        "release": "2026.12.7",
+        "pieces": [
+            {"name": "api", "version": PINNED_API, "image": "ghcr.io/x/oaf-api@sha256:" + "a" * 64},
+            {
+                "name": "runner",
+                "version": "0.4.0+2599981",
+                "image": "ghcr.io/x/oaf-runner@sha256:" + "b" * 64,
+            },
+        ],
+    }
+)
+
+
+async def _version_with(world: World, deployment: Deployment) -> dict[str, Any]:
+    app = FastAPI()
+    install_error_handler(app)
+    app.include_router(
+        setup_router(
+            PostgresSetup(world.engine, deployment),
+            world.operators,
+            SetupHooksNotBuilt(),
+            world.keys,
+            NoProviderTests(),
+            NoReleaseFeed(),
+        ),
+        prefix="/v1",
+    )
+    app.dependency_overrides[current_context] = lambda: world.operator()
+    async with await _client(app) as http:
+        reply = await http.get("/v1/operator/version")
+    assert reply.status_code == 200
+    body: dict[str, Any] = reply.json()
+    return body
+
+
+async def test_version_lists_the_release_pins_and_the_apis_own_report(world: World) -> None:
+    """The pins come from the release; only the api reports a running version, its own. The
+    runner's pin is never shown as running."""
+    body = await _version_with(
+        world, replace(DEPLOYMENT, release_pieces=RELEASE_PIECES, build_commit="8a39a00" + "0" * 33)
+    )
+    assert body["release"] == "2026.12.7"
+    assert body["pieces"] == [
+        {
+            "name": "api",
+            "pinned_version": PINNED_API,
+            "pinned_image": "ghcr.io/x/oaf-api@sha256:" + "a" * 64,
+            "reported_version": "0.1.0-test",
+            "reported_commit": "8a39a00" + "0" * 33,
+            "status": "matches",
+        },
+        {
+            "name": "runner",
+            "pinned_version": "0.4.0+2599981",
+            "pinned_image": "ghcr.io/x/oaf-runner@sha256:" + "b" * 64,
+            "reported_version": None,
+            "reported_commit": None,
+            "status": "not_reported",
+        },
+    ]
+
+
+async def test_version_marks_the_api_as_differing_when_its_commit_is_not_the_pinned_one(
+    world: World,
+) -> None:
+    """An image swapped by hand: the api runs another commit than the release pins."""
+    body = await _version_with(
+        world, replace(DEPLOYMENT, release_pieces=RELEASE_PIECES, build_commit="7649a36" + "0" * 33)
+    )
+    api = body["pieces"][0]
+    assert (api["reported_commit"], api["status"]) == ("7649a36" + "0" * 33, "differs")
+
+
+@pytest.mark.parametrize(
+    "raw", [None, "", "not json", '{"release": "x"}', '{"pieces": [{"name": "api"}]}']
+)
+async def test_version_without_the_release_list_answers_no_pieces_not_an_error(
+    world: World, raw: str | None
+) -> None:
+    body = await _version_with(
+        world, replace(DEPLOYMENT, release_pieces=raw, build_commit="8a39a00")
+    )
+    assert (body["release"], body["pieces"]) == (None, [])
 
 
 async def test_the_version_notice_reports_a_newer_release_and_a_feed_it_cannot_read(
@@ -559,6 +654,8 @@ async def test_the_version_notice_reports_a_newer_release_and_a_feed_it_cannot_r
         "current": "0.1.0-test",
         "latest": "0.2.0",
         "changelog": "* a thing",
+        "release": None,
+        "pieces": [],
     }
     world.feed.unreachable = True
     unreachable = await operator.get("/v1/operator/version")
