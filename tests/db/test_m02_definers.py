@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator
 
 import psycopg
 import pytest
+from psycopg.rows import namedtuple_row
 from sqlalchemy.engine import make_url
 
 from tests.dbsupport import ADMIN_URL, url_for
@@ -2437,3 +2438,138 @@ def test_control_without_the_parent_lock_the_race_commits_both(
         deleting.close()
     assert _deletion(seeded, PUBLISHER)[:2] == ("deleted", "deleted")
     assert _deletion(seeded, BUYER)[:2] == ("active", "active")
+
+
+# ------------------------------------------------------------- the operator's directory
+
+
+DIRECTORY_WS = "SELECT * FROM m02_tenancy.operator_workspace_directory(NULL, 50, %s, %s)"
+DIRECTORY_USERS = "SELECT * FROM oaf.operator_user_directory(NULL, 50, %s, %s)"
+
+
+@pytest.fixture
+def directory(seeded: psycopg.Connection) -> psycopg.Connection:
+    """Memberships across three workspaces, an enrolled factor and one sign-in on record."""
+    seeded.execute(
+        "INSERT INTO oaf.memberships (user_id, tenant_id, role) VALUES "
+        "(%s, %s, 'owner'), (%s, %s, 'owner'), (%s, %s, 'owner'), (%s, %s, 'viewer')",
+        (
+            OWNER_USER,
+            PUBLISHER,
+            OWNER_USER,
+            OUTSIDER,
+            OPERATOR_USER,
+            OPERATOR_WS,
+            OPERATOR_USER,
+            OUTSIDER,
+        ),
+    )
+    seeded.execute(
+        "UPDATE m02_tenancy.tenants SET name = 'Acme Research' WHERE id = %s", (OUTSIDER,)
+    )
+    seeded.execute(
+        "UPDATE m01_identity.users SET email_verified_at = now() WHERE id = %s", (OPERATOR_USER,)
+    )
+    seeded.execute(
+        "INSERT INTO m01_identity.two_factor (user_id, sealed_seed, installation_key_version, "
+        "enrolled_at) VALUES (%s, '\\x00', 1, now())",
+        (OPERATOR_USER,),
+    )
+    seeded.execute(
+        "INSERT INTO m01_identity.refresh_tokens (hash, user_id, family_id, idle_expires_at, "
+        "absolute_expires_at, auth_time, auth_method) VALUES (%s, %s, gen_random_uuid(), "
+        "now() + interval '1 day', now() + interval '1 day', "
+        "timestamptz '2026-12-01 10:00+00', 'password')",
+        ("9" * 64, OPERATOR_USER),
+    )
+    seeded.commit()
+    return seeded
+
+
+def test_only_an_operator_session_reaches_the_directory(
+    directory: psycopg.Connection, fresh_db: str
+) -> None:
+    """Both directions, for both definers: a workspace owner's session and the operator's own API
+    key are refused 42501, and the operator's session reads every workspace and every user."""
+    for statement in (DIRECTORY_WS, DIRECTORY_USERS):
+        for tenant, kind in ((PUBLISHER, "session"), (OPERATOR_WS, "api_key")):
+            with _caller(fresh_db, tenant, kind) as conn:
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    conn.execute(statement, (None, None))
+                conn.rollback()
+    with _caller(fresh_db, OPERATOR_WS, "session") as conn:
+        assert len(conn.execute(DIRECTORY_WS, (None, None)).fetchall()) == 4
+        assert len(conn.execute(DIRECTORY_USERS, (None, None)).fetchall()) == 2
+        conn.rollback()
+
+
+def test_the_workspace_directory_counts_members_and_names_owners(
+    directory: psycopg.Connection, fresh_db: str
+) -> None:
+    with _caller(fresh_db, OPERATOR_WS, "session") as conn:
+        rows = {r.id: r for r in _named(conn, DIRECTORY_WS, (None, None))}
+        outsider = rows[uuid.UUID(OUTSIDER)]
+        assert outsider.name == "Acme Research"
+        assert outsider.member_count == 2
+        assert outsider.owner_ids == [uuid.UUID(OWNER_USER)]
+        assert rows[uuid.UUID(BUYER)].member_count == 0
+        assert rows[uuid.UUID(BUYER)].owner_ids == []
+        # Search is a case-insensitive substring of the name; ids narrow to those workspaces.
+        found = _named(conn, DIRECTORY_WS, ("acme", None))
+        assert [r.id for r in found] == [uuid.UUID(OUTSIDER)]
+        found = _named(conn, DIRECTORY_WS, (None, [uuid.UUID(BUYER), uuid.UUID(PUBLISHER)]))
+        assert sorted(str(r.id) for r in found) == sorted([BUYER, PUBLISHER])
+        conn.rollback()
+
+
+def test_the_user_directory_answers_state_factor_sign_in_and_memberships(
+    directory: psycopg.Connection, fresh_db: str
+) -> None:
+    with _caller(fresh_db, OPERATOR_WS, "session") as conn:
+        rows = {r.user_id: r for r in _named(conn, DIRECTORY_USERS, (None, None))}
+        op = rows[uuid.UUID(OPERATOR_USER)]
+        assert (op.state, op.two_factor_enrolled) == ("active", True)
+        assert op.last_sign_in_at is not None and op.last_sign_in_at.year == 2026
+        assert sorted((m["workspace_id"], m["role"]) for m in op.memberships) == sorted(
+            [(OPERATOR_WS, "owner"), (OUTSIDER, "viewer")]
+        )
+        owner = rows[uuid.UUID(OWNER_USER)]
+        assert (owner.state, owner.two_factor_enrolled, owner.last_sign_in_at) == (
+            "unverified",
+            False,
+            None,
+        )
+        assert [r.user_id for r in _named(conn, DIRECTORY_USERS, ("OP@EXAMPLE", None))] == [
+            uuid.UUID(OPERATOR_USER)
+        ]
+        assert [
+            r.user_id for r in _named(conn, DIRECTORY_USERS, (None, [uuid.UUID(OWNER_USER)]))
+        ] == [uuid.UUID(OWNER_USER)]
+        conn.rollback()
+
+
+def test_the_user_directory_answers_no_secret_column(directory: psycopg.Connection) -> None:
+    """The declared result shape, so a column added later fails here whatever a call selects."""
+    columns = [
+        r[0]
+        for r in directory.execute(
+            "SELECT unnest(p.proargnames[array_length(p.proargtypes, 1) + 1:]) "
+            "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+            "WHERE n.nspname = 'oaf' AND p.proname = 'operator_user_directory'"
+        )
+    ]
+    assert columns == [
+        "user_id",
+        "name",
+        "email",
+        "state",
+        "created_at",
+        "two_factor_enrolled",
+        "last_sign_in_at",
+        "memberships",
+    ]
+
+
+def _named(conn: psycopg.Connection, statement: str, params: tuple[object, ...]) -> list:  # type: ignore[type-arg]
+    cur = conn.cursor(row_factory=namedtuple_row)
+    return cur.execute(statement, params).fetchall()

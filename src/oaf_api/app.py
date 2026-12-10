@@ -107,6 +107,8 @@ from oaf_api.m01_identity.routes_members import install_identity
 from oaf_api.m01_identity.routes_operator import Operator, install_operator_routes
 from oaf_api.m01_identity.service import Identity
 from oaf_api.m01_identity.trigger_actions import TRIGGER_ACTIONS
+from oaf_api.m01_identity.user_directory import PostgresUserDirectory
+from oaf_api.m02_tenancy.directory import PostgresWorkspaceDirectory
 from oaf_api.m02_tenancy.export import ExportSources, OrchestratorExportRuns
 from oaf_api.m02_tenancy.outbox import TenancyOutbox
 from oaf_api.m02_tenancy.routes import Authorizes, install_tenancy
@@ -250,6 +252,7 @@ from oaf_api.m18_files.routes import files_router
 from oaf_api.m18_files.service import ACTIONS as M18_ACTIONS
 from oaf_api.m18_files.service import PostgresFiles, RunView
 from oaf_api.m18_files.store_local import LocalDiskStore
+from oaf_api.operator_directory import OperatorDirectory, install_operator_directory
 from oaf_api.process_logging import install_masking_on_process
 from oaf_api.scheduler.jobs import (
     email_delivery_schedule,
@@ -1575,6 +1578,17 @@ def create_app(
             gateway,
             operator=Operator(
                 engine, PostgresOperatorCheck(engine), tenant_keys, audit=parts["audit"]
+            ),
+        )
+        # The operator's directory: every workspace and every user, read only, each module's
+        # definer behind the same operator check as the routes above.
+        install_operator_directory(
+            app,
+            gateway,
+            directory=OperatorDirectory(
+                PostgresOperatorCheck(engine),
+                PostgresUserDirectory(engine),
+                PostgresWorkspaceDirectory(engine),
             ),
         )
         # M4's provider, model, defaults and spend-limit routes (oaf-api#17), on the same

@@ -1,6 +1,6 @@
 [project]
 name = "oaf-api"
-version = "0.8.6"
+version = "0.8.7"
 description = "OpenAgenticFramework API"
 requires-python = ">=3.12"
 dependencies = [

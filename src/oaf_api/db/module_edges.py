@@ -101,6 +101,10 @@ PINNED_OAF_TABLES: dict[str, frozenset[str]] = {
     # oaf.memberships by the subject, and each sign-up's pending key from oaf.lifecycle_ops, which
     # is what makes a workspace answer ``setting_up``. It writes nothing.
     "m02_tenancy.my_workspaces(uuid,integer)": frozenset({"memberships", "lifecycle_ops"}),
+    # The operator's workspace directory: each workspace's member count and owner ids.
+    "m02_tenancy.operator_workspace_directory(uuid,integer,text,uuid[])": frozenset(
+        {"memberships"}
+    ),
     # README A61-A63 (ruling R21; oaf-api#124): the deletion and restore definers verify and keep
     # the same authority row in step and write a delete or restore lifecycle row. The two a tenant
     # runs on itself also read oaf.memberships, because only an owner's session is admitted (C61).

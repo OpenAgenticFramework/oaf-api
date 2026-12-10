@@ -397,6 +397,10 @@ class Reply:
 #                                           route, because an operator operation is a person's
 #                                           decision (ADR 0020 point 4). Both are 403 and both are
 #                                           reached only after admission
+#   listWorkspaceDirectory,
+#   listUserDirectory                  403  the same: auth.operator_required for a session that is
+#                                           not the operator, auth.credential_kind_not_accepted
+#                                           for an API key
 EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     "getHealth": 200,
     "getOpenApiDocument": 200,
@@ -556,6 +560,9 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     # The operator's workspace-creation setting: neither caller is the operator.
     "getWorkspaceCreation": 403,
     "getSignInSettings": 403,
+    # The operator's directory: neither caller is the installation operator.
+    "listWorkspaceDirectory": 403,
+    "listUserDirectory": 403,
     # M18 (oaf-api#29). getFile took the victim's tenant id as its file_id and answers
     # file.not_found; listFiles is called without its two required owner filters (the sweep fills
     # only id parameters it can see in a path, and the filters are query), so it is a validation
@@ -925,8 +932,10 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # Plus createMyWorkspace, a POST with no id (the owner is the session's subject), and the
     # operator's getWorkspaceCreation and updateWorkspaceCreation, a GET (row above) and a PUT,
     # neither taking an id.
-    assert len(every) == 321, sorted(every)
-    assert len(operations("get")) == 121, [o.operation_id for o in operations("get")]
+    # Plus listWorkspaceDirectory and listUserDirectory, the operator's directory: two GETs, no
+    # id, rows above; both refuse anyone who is not the installation operator.
+    assert len(every) == 323, sorted(every)
+    assert len(operations("get")) == 123, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
     # still declares. An exemption for something that no longer exists is an exemption nobody will
