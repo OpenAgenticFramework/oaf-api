@@ -22,6 +22,7 @@ from argon2 import PasswordHasher
 from oaf_kernel.contracts.m13_observability import SendResult
 from oaf_kernel.errors import ApiError
 from oaf_kernel.internal.idempotency import bound_idempotency_key
+from oaf_kernel.pagination import PageParams
 from oaf_kernel.testing.m01_identity import PASSWORD as SUITE_PASSWORD
 from pydantic import SecretStr
 
@@ -414,6 +415,38 @@ async def test_emailed_invitation_link_is_under_the_ui_origin(harness: RealM01Ha
     await harness.invite("ana@example.com", "builder")
     [sent] = [m for m in harness.observability.outbox if m.template == "invitation"]
     assert sent.params["link"].startswith(f"{UI_ORIGIN}/auth/invitation#token=")
+
+
+async def test_an_invitation_whose_mail_was_given_up_on_says_so(harness: RealM01Harness) -> None:
+    """The invitation stores the id M13 gave its mail, and ``listInvitations`` shows the reason
+    once M13 gives up on that mail. The other invitation, whose mail is fine, shows nothing."""
+    await harness.set_email_configured(True)
+    await harness.invite("ana@example.com", "builder")
+    await harness.invite("bea@example.com", "builder")
+    mail = {m.to: m.id for m in harness.observability.outbox if m.template == "invitation"}
+    stored = dict(
+        harness.su.execute(
+            "SELECT email, email_id FROM m01_identity.invitations WHERE email LIKE '%%@example.com'"
+        ).fetchall()
+    )
+    assert {e: f"eml_{u.hex}" for e, u in stored.items()} == mail
+    by = await harness.member_context("inviter-a@example.com", "A")
+
+    async def listed() -> dict[str, str | None]:
+        page = await harness.identity.list_invitations(by, PageParams())
+        return {i.email: i.delivery_error for i in page.items}
+
+    assert await listed() == {"ana@example.com": None, "bea@example.com": None}
+    harness.observability.give_up_on(mail["ana@example.com"], "smtp_refused")
+    assert await listed() == {"ana@example.com": "smtp_refused", "bea@example.com": None}
+    # A revoked invitation is not pending, so its old mail is no longer the admin's problem.
+    [ana] = [
+        i
+        for i in (await harness.identity.list_invitations(by, PageParams())).items
+        if i.email == "ana@example.com"
+    ]
+    await harness.identity.revoke_invitation(by, ana.invitation_id)
+    assert (await listed())["ana@example.com"] is None
 
 
 async def test_copyable_invitation_link_is_under_the_ui_origin(harness: RealM01Harness) -> None:

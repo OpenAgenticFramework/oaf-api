@@ -500,7 +500,10 @@ async def test_the_untenanted_sender_queues_with_no_credential_and_refuses_one(
 
     queued = await listener.post("send_untenanted_email", _mail("verify_email"), service="auth")
     assert queued.status_code == 200, queued.text
-    assert queued.json() == {"status": "queued"}
+    answer = queued.json()
+    assert answer["status"] == "queued"
+    # The id of the queued row, so a caller can later ask whether it was delivered.
+    assert set(answer) == {"status", "email_id"} and answer["email_id"].startswith("eml_")
     assert [(m.sender, m.tenant_id) for m in harness.outbox()] == [("send_untenanted_email", None)]
     # The row, and not only the recording wrapper's note of what it was handed: without this the
     # whole test would pass against a sender that answered "queued" and wrote nothing.

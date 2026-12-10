@@ -23,12 +23,12 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal, Protocol, cast
 
 from oaf_kernel.audit import AuditEntry
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import ROLE_ORDER, Role, TargetRef
-from oaf_kernel.contracts.m13_observability import AuditLog, Email
+from oaf_kernel.contracts.m13_observability import AuditLog, Email, EmailOutcomes
 from oaf_kernel.db import scoped_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import from_uuid, to_uuid
@@ -61,6 +61,14 @@ from oaf_api.m01_identity.reset_token import new_admin_reset_token
 from oaf_api.m01_identity.sessions import RecordedOrigins, ui_link
 
 logger = logging.getLogger(__name__)
+
+# M13's ``SendResult.email_id`` prefix (contract M13 section 2).
+EMAIL_ID_PREFIX = "eml"
+
+
+class InvitationMail(Email, EmailOutcomes, Protocol):
+    """M13 as M1 uses it: the sender, and what became of an invitation's mail."""
+
 
 MEMBER_KINDS = frozenset({"session", "api_key"})
 SESSION_ONLY = frozenset({"session"})
@@ -139,6 +147,10 @@ class InvitationView(BaseModel):
     # returned by ``createInvitation`` alone, and only beside ``link`` when email delivery is not
     # configured. Only its argon2 hash is stored, so ``listInvitations`` can never carry it.
     code: str | None = None
+    # Set on a pending invitation whose mail M13 gave up on: the reason word
+    # (``smtp_connect_failed``, ``smtp_auth_refused``...). The invited person never got the link,
+    # so the admin knows to invite again or share it another way.
+    delivery_error: str | None = None
 
 
 class ResetLinkView(BaseModel):
@@ -248,10 +260,15 @@ _INSERT_INVITATION = text(
 # a refusal read from the database's are two answers to one question, and the pair that a caller
 # sees is "pending" beside a 410. One reading, in the transaction that read the row.
 _LIST_INVITATIONS = text(
-    "SELECT id, email, role, team_ids, expires_at, accepted_at, revoked_at, "
+    "SELECT id, email, role, team_ids, expires_at, accepted_at, revoked_at, email_id, "
     "expires_at <= now() AS expired "
     "FROM m01_identity.invitations WHERE tenant_id = oaf.current_tenant() "
     "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) ORDER BY id LIMIT :n"
+)
+# The id of the invitation's mail (``SendResult.email_id``), written once the send returns.
+_SET_INVITATION_EMAIL = text(
+    "UPDATE m01_identity.invitations SET email_id = CAST(:email_id AS uuid) "
+    "WHERE tenant_id = oaf.current_tenant() AND id = CAST(:id AS uuid)"
 )
 _REVOKE_INVITATION = text(
     "UPDATE m01_identity.invitations SET revoked_at = now() "
@@ -457,7 +474,7 @@ class Identity:
         tenancy: TenancyReads,
         registry: ActionRegistry,
         audit: AuditLog,
-        email: Email,
+        email: InvitationMail,
         origins: RecordedOrigins,
     ) -> None:
         self._engine = engine
@@ -891,6 +908,8 @@ class Identity:
         if configured:
             result = await self._email.send_email(ctx, "invitation", email, "en", {"link": link})
             sent = result.status == "queued"
+            if result.email_id is not None:
+                await self._remember_invitation_email(ctx, row.id, result.email_id)
         return InvitationView(
             invitation_id=invitation,
             email=email,
@@ -913,6 +932,18 @@ class Identity:
                 await conn.execute(_LIST_INVITATIONS, {"after": after, "n": params.limit})
             ).all()
         items = []
+        # Ask M13 once for the whole page which pending invitations' mail was given up on.
+        pending_mail = [
+            from_uuid(r.email_id, EMAIL_ID_PREFIX)
+            for r in rows
+            if r.email_id is not None
+            and r.accepted_at is None
+            and r.revoked_at is None
+            and not r.expired
+        ]
+        undelivered = (
+            await self._email.undelivered_emails(ctx, pending_mail) if pending_mail else {}
+        )
         for r in rows:
             current: Literal["pending", "accepted", "revoked", "expired"] = (
                 "accepted"
@@ -933,12 +964,34 @@ class Identity:
                     team_ids=[from_uuid(t, "team") for t in r.team_ids],
                     state=current,
                     expires_at=r.expires_at,
+                    delivery_error=None
+                    if r.email_id is None or current != "pending"
+                    else undelivered.get(from_uuid(r.email_id, EMAIL_ID_PREFIX)),
                 )
             )
         last = rows[-1].id if rows else None
         return Page[InvitationView](
             items=items, next_cursor=None if last is None else _next(rows, params, ctx, last)
         )
+
+    async def _remember_invitation_email(
+        self, ctx: TenantContext, invitation: uuid.UUID, email_id: str
+    ) -> None:
+        """Store the invitation mail's id, so ``listInvitations`` can say if it never left.
+
+        After the send, in its own transaction, because M1 closes its transaction before it asks
+        for mail. The invitation and its mail already exist by now, so a failure here is logged
+        and not raised: refusing the call would tell the admin the invite failed when it did not,
+        and the only loss is that this one invitation cannot be marked undelivered.
+        """
+        try:
+            email_uuid = to_uuid(email_id, EMAIL_ID_PREFIX)
+            async with scoped_transaction(self._engine, ctx) as conn:
+                await conn.execute(
+                    _SET_INVITATION_EMAIL, {"email_id": str(email_uuid), "id": str(invitation)}
+                )
+        except Exception as exc:  # noqa: BLE001 - see the docstring
+            logger.error("invitation mail id not stored: %s", type(exc).__name__)
 
     async def revoke_invitation(self, ctx: TenantContext, invitation: str) -> None:
         self._kinds(ctx, MEMBER_KINDS)

@@ -168,6 +168,31 @@ async def test_a_message_given_up_on_is_shown_to_the_operator_and_audited(
     assert "dropped@example.test" not in str(dropped[0]) + str(after)
 
 
+async def test_the_send_names_its_message_and_says_once_it_was_given_up_on(
+    harness: RealObservabilityHarness,
+) -> None:
+    """``send_untenanted_email`` answers the message's id, and ``undelivered_emails`` names it,
+    with its reason, only once the last attempt failed. An id M13 never issued is left out."""
+    from oaf_api.m13_observability.email import MAX_ATTEMPTS
+
+    ctx = await harness.operator_context()
+    async with LocalSmtpServer(refuse_rcpt=True) as smtp:
+        await configure(harness, smtp.port)
+        result = await sender(harness).send_untenanted_email(
+            "verify_email", "gone@example.test", "en", {"link": "https://ui.example.test/x"}
+        )
+        assert result.status == "queued" and result.email_id is not None
+        [row_id] = harness.su.execute("SELECT id FROM m13_observability.outgoing_email").fetchone()
+        assert result.email_id == f"eml_{row_id.hex}"
+        unknown = "eml_" + "0" * 32
+        assert await sender(harness).deliver_queued() == 0
+        assert await sender(harness).undelivered_emails(ctx, [result.email_id]) == {}
+        for _ in range(MAX_ATTEMPTS - 1):
+            await sender(harness).deliver_queued()
+    answer = await sender(harness).undelivered_emails(ctx, [result.email_id, unknown, "bad"])
+    assert answer == {result.email_id: "smtp_refused"}
+
+
 async def test_a_retry_that_has_attempts_left_is_not_reported(
     harness: RealObservabilityHarness,
 ) -> None:
