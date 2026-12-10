@@ -43,6 +43,7 @@ answer and never the wall.
 import logging
 import math
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Protocol
 
@@ -314,10 +315,25 @@ class MaintenanceRecordPage(Page[MaintenanceRecord]):
     model_config = ConfigDict(title="MaintenanceRecordPage")
 
 
+class VersionPiece(BaseModel):
+    """One piece of the release: what the release pins, and what the running piece reports about
+    itself (contract M17, 2026-12-10). ``reported_*`` are null when the piece cannot say; its pin is
+    never presented as running."""
+
+    name: str
+    pinned_version: str
+    pinned_image: str
+    reported_version: str | None = None
+    reported_commit: str | None = None
+    status: Literal["matches", "differs", "not_reported"]
+
+
 class InstallationVersion(BaseModel):
     current: str
     latest: str | None = None
     changelog: str | None = None
+    release: str | None = None
+    pieces: list[VersionPiece] = []
 
 
 class UpgradeCheckProblem(BaseModel):
@@ -877,10 +893,13 @@ def setup_router(
     async def get_installation_version(ctx: Ctx) -> InstallationVersion:
         await operators.require_operator(ctx, recent_second_factor=True)
         latest = await feed.latest()
+        versions = setup.release_versions()
         return InstallationVersion(
             current=setup.deployment_version(),
             latest=None if latest is None else latest.version,
             changelog=None if latest is None else latest.changelog,
+            release=versions.release,
+            pieces=[VersionPiece(**asdict(piece)) for piece in versions.pieces],
         )
 
     @router.get(

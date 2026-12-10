@@ -7033,6 +7033,25 @@
               }
             ],
             "title": "Latest"
+          },
+          "pieces": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VersionPiece"
+            },
+            "title": "Pieces",
+            "type": "array"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release"
           }
         },
         "required": [
@@ -17290,6 +17309,62 @@
           "master_keys"
         ],
         "title": "VaultStatus",
+        "type": "object"
+      },
+      "VersionPiece": {
+        "description": "One piece of the release: what the release pins, and what the running piece reports about\nitself (contract M17, 2026-12-10). ``reported_*`` are null when the piece cannot say; its pin is\nnever presented as running.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "pinned_image": {
+            "title": "Pinned Image",
+            "type": "string"
+          },
+          "pinned_version": {
+            "title": "Pinned Version",
+            "type": "string"
+          },
+          "reported_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Commit"
+          },
+          "reported_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Version"
+          },
+          "status": {
+            "enum": [
+              "matches",
+              "differs",
+              "not_reported"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "pinned_version",
+          "pinned_image",
+          "status"
+        ],
+        "title": "VersionPiece",
         "type": "object"
       },
       "WatcherSpec": {

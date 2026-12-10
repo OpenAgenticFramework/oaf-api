@@ -56,6 +56,7 @@ from sqlalchemy.sql.elements import TextClause
 
 from oaf_api.m03_vault.masking import MASK
 from oaf_api.m17_setup import origins as origin_rules
+from oaf_api.m17_setup.versions import ReleaseVersions, release_versions
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +191,10 @@ class Deployment:
     ui_origins: tuple[str, ...]
     cross_site: bool
     version: str
+    # The release's pins as the compose generator wrote them (``OAF_RELEASE_PIECES``), and the
+    # commit baked into this image (``OAF_BUILD_COMMIT``): the version operation's pieces.
+    release_pieces: str | None = None
+    build_commit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -344,6 +349,11 @@ class PostgresSetup:
     def deployment_version(self) -> str:
         """The version this installation is running, for the version notice."""
         return self._deployment.version
+
+    def release_versions(self) -> ReleaseVersions:
+        """The release's pins and what each piece reports about itself."""
+        d = self._deployment
+        return release_versions(d.release_pieces, own_version=d.version, own_commit=d.build_commit)
 
     # --- the setup link -----------------------------------------------------------------------
 
