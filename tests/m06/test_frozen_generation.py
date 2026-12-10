@@ -33,6 +33,7 @@ from oaf_api.m05_tools.release_generations import (
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from oaf_api.settings import Settings
+from tests.dbsupport import clear_release_generations
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER, RealAgentsHarness
 
 OLD = "sha256:" + "a1" * 32
@@ -216,6 +217,7 @@ async def test_the_backfill_gives_every_frozen_row_without_one_the_current_gener
 async def test_the_backfill_refuses_when_no_generation_is_current(
     harness: RealAgentsHarness,
 ) -> None:
+    clear_release_generations(harness.database)  # as before the first oaf-release-record
     ctx = await harness.context("t1", "session", "builder")
     agent = await _draft(harness, ctx, MINIMAL)
     await _publish(harness, ctx, agent)

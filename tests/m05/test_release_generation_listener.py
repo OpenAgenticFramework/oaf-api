@@ -23,13 +23,21 @@ from oaf_kernel.db import bind_credential
 from oaf_kernel.errors import ApiError
 
 from oaf_api.m05_tools.release_generations import PostgresReleaseGenerations
-from tests.dbsupport import Install, admin
+from tests.dbsupport import Install, admin, clear_release_generations
 from tests.m05.runner_harness import RealRunnerBoxStartHarness
 
 pytestmark = pytest.mark.asyncio
 
 OLD = "sha256:" + "a1" * 32
 NEW = "sha256:" + "b2" * 32
+
+
+@pytest.fixture(autouse=True)
+def _no_generation_yet(request: pytest.FixtureRequest) -> None:
+    """These tests record and read generations themselves, so each database starts with none,
+    not with the test databases' ``TEST_GENERATION``."""
+    if "fresh_db" in request.fixturenames:
+        clear_release_generations(request.getfixturevalue("fresh_db"))
 
 
 def _engines(image: str) -> dict[str, object]:
