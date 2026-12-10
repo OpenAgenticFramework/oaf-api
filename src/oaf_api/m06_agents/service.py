@@ -320,6 +320,9 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     # The meta assistant's ``run (on-behalf-of)`` publishes and freezes a test snapshot only with
     # an approved action for exactly that call (section 3, R14, R26; ``_consume_approval``).
     "publish_agent": _ASSISTED,
+    # ``migrateAgentGeneration`` (OpenAgenticFramework#35): a person's act; no assistant tool
+    # wraps it, so a run is not admitted.
+    "migrate_agent_generation": _PUBLIC,
     # Section 2: a run reaches a pinned child, and a trigger firing is a job (ruling R6) that
     # reaches the one agent version its own trigger pins (``trigger_pin``, oaf-kernel#218).
     "get_frozen": frozenset({"run", "session", "api_key", "delegation", "job"}),
@@ -4078,6 +4081,11 @@ async def failing_tests(conn: AsyncConnection, agent_row_id: uuid.UUID, revision
             text(
                 f"SELECT t.id, (SELECT r.passed FROM {SCHEMA}.agent_test_results r "
                 "WHERE r.test_id = t.id AND r.draft_revision = :rev AND r.passed IS NOT NULL "
+                # An outcome on a migration's candidate is about that candidate, never the draft
+                # (OpenAgenticFramework#35).
+                f"AND NOT EXISTS (SELECT 1 FROM {SCHEMA}.agent_test_snapshots s "
+                "WHERE s.migration_source_version IS NOT NULL "
+                "AND r.snapshot_id = 'snap_' || replace(s.id::text, '-', '')) "
                 "ORDER BY r.completed_at DESC NULLS LAST, r.id DESC LIMIT 1) AS passed "
                 f"FROM {SCHEMA}.agent_tests t WHERE t.agent_id = :a ORDER BY t.created_at, t.id"
             ),

@@ -280,6 +280,39 @@ class PostgresReleaseGenerations:
             raise ApiError("platform.unavailable", status=503)
         return _row_to_generation(row)
 
+    async def package_tools(
+        self, ctx: TenantContext, package: PlatformPackage
+    ) -> frozenset[tuple[str, int]]:
+        """The ``(tool_id, schema_version)`` pairs one stored platform package copy declares, from
+        its stored manifest (OpenAgenticFramework#35: a migration checks each re-pinned tool
+        against the target generation's copy). Empty when that copy, with that digest, is not
+        stored."""
+        _admit(ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT manifest FROM m05_tools.installation_packages "
+                        "WHERE publisher = :p AND name = :n AND version = :v "
+                        "AND identity_digest = :d"
+                    ),
+                    {
+                        "p": package.publisher,
+                        "n": package.name,
+                        "v": package.version,
+                        "d": package.identity_digest,
+                    },
+                )
+            ).one_or_none()
+        if row is None:
+            return frozenset()
+        manifest = row.manifest if isinstance(row.manifest, dict) else json.loads(row.manifest)
+        return frozenset(
+            (str(t["name"]), int(t["schema_version"]))
+            for t in manifest.get("tools", [])
+            if isinstance(t, dict) and "name" in t and "schema_version" in t
+        )
+
 
 # --- the step -------------------------------------------------------------------------------------
 

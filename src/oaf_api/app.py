@@ -163,6 +163,7 @@ from oaf_api.m06_agents import internal as m06_internal
 from oaf_api.m06_agents.engines import FileEngines, load_descriptors
 from oaf_api.m06_agents.knowledge import OrchestratorIngestion, PostgresKnowledge
 from oaf_api.m06_agents.memory import PostgresMemory
+from oaf_api.m06_agents.migrate import AgentMigrations
 from oaf_api.m06_agents.routes import install_agents
 from oaf_api.m06_agents.routes_knowledge import install_knowledge
 from oaf_api.m06_agents.routes_tests import install_agent_tests
@@ -1709,7 +1710,12 @@ def create_app(
         m04.providers.use_agents(agents)
         # M6's memory routes (oaf-api#50), over the same authorizer: it decides ``agent.read``
         # and ``note.delete`` on the agent named and answers who the caller is as a thread owner.
-        install_agents(gateway, agents, PostgresMemory(engine, parts["authorizer"]))
+        # ``migrateAgentGeneration`` (OpenAgenticFramework#35): a published version moved to a
+        # newer release generation by a person; its tests run through M9, bound below.
+        agent_migrations = AgentMigrations(agents, PostgresReleaseGenerations(engine))
+        install_agents(
+            gateway, agents, PostgresMemory(engine, parts["authorizer"]), agent_migrations
+        )
         # M6's agent tests (oaf-api#51): test runs through M9, bound below once oaf-orchestrator's
         # internal client exists; until then the routes that start or read a run answer 503.
         agent_tests = PostgresAgentTests(engine, agents)
@@ -1729,6 +1735,7 @@ def create_app(
         if runs_client is not None:
             closers.append(runs_client.aclose)
             agent_tests.use_runs(_OrchestratorTestRuns(runs_client))
+            agent_migrations.use_runs(_OrchestratorTestRuns(runs_client))
         # M6's avatar (oaf-api#487): the file is read through M18 under the caller's own
         # credential, the same check a knowledge file source gets. Bound here because M6 is built
         # before M18; until bound, a draft write naming an avatar refuses rather than storing a
