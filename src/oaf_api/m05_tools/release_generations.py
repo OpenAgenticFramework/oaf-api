@@ -468,12 +468,18 @@ async def backfill_frozen_generations(engine: AsyncEngine) -> tuple[int, str]:
             raise ReleaseRecordError("no release generation is current: run oaf-release-record")
         rows = 0
         for table in BACKFILL_TABLES:
+            # Every tenant's rows. The tables force the tenant wall on their owner too, and this
+            # login has no credential, so the wall is lifted for this one update and put back in
+            # the same transaction: a failure anywhere rolls both back, and ``migrate-api`` runs
+            # while no service does. The guard checks the wall is forced after every pass.
+            await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
             done = await conn.execute(
                 text(
                     f"UPDATE {table} SET release_generation = :g WHERE release_generation IS NULL"
                 ),
                 {"g": generation},
             )
+            await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
             rows += done.rowcount or 0
     return rows, generation
 

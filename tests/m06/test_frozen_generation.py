@@ -104,7 +104,7 @@ async def test_publish_records_the_current_generation_and_checks_the_draft_again
     _plant(harness, NEW, OTHER)
     ctx = await harness.context("t1", "session", "builder")
     on_file_only = await _draft(harness, ctx, MINIMAL)
-    assert await _code(_publish(harness, ctx, on_file_only)) == "agent.engine_not_found"
+    assert await _code(_publish(harness, ctx, on_file_only)) == "engine.not_found"
 
     agent = await _draft(harness, ctx, OTHER)
     published = await _publish(harness, ctx, agent)
@@ -186,6 +186,15 @@ async def test_the_backfill_gives_every_frozen_row_without_one_the_current_gener
         assert await backfill_frozen_generations(owner) == (0, NEW)
     finally:
         await owner.dispose()
+    # The wall the backfill lifted for its update is forced again on all four tables.
+    forced = harness.su.execute(
+        "SELECT c.relname, c.relforcerowsecurity FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE (n.nspname, c.relname) IN (('m06_agents', 'agent_versions'), "
+        "('m06_agents', 'agent_test_snapshots'), ('m08_workflows', 'workflow_versions'), "
+        "('m08_workflows', 'workflow_test_snapshots')) ORDER BY 1"
+    ).fetchall()
+    assert [f for _, f in forced] == [True] * 4, forced
     old_ref = AgentVersionRef(id=old_agent, version=1)
     assert (await harness.service.get_frozen(ctx, old_ref)).release_generation == NEW
     assert (await harness.service.get_test_snapshot(ctx, snapshot)).release_generation == NEW
@@ -225,7 +234,7 @@ async def test_a_frozen_row_admits_only_the_one_backfill_update(
     harness: RealAgentsHarness, start_null: bool, change: str
 ) -> None:
     """The immutability trigger admits the backfill's update alone: a missing generation set
-    once, nothing else changed. Everything else is refused as before, to the owner as well."""
+    once, nothing else changed. Everything else is refused as before, by every login."""
     _bind(harness)
     _plant(harness, NEW, MINIMAL)
     ctx = await harness.context("t1", "session", "builder")
@@ -239,17 +248,17 @@ async def test_a_frozen_row_admits_only_the_one_backfill_update(
             (row,),
         )
         harness.su.execute("SET session_replication_role = DEFAULT")
-    url = harness.install.url("oaf_owner", harness.database).replace("+psycopg", "")
-    with psycopg.connect(url, autocommit=True) as owner:
-        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="immutable"):
-            owner.execute(
-                f"UPDATE m06_agents.agent_versions SET {change} WHERE agent_id = %s", (row,)
-            )
-        if start_null:  # the control: the backfill's own update goes through
-            owner.execute(
-                "UPDATE m06_agents.agent_versions SET release_generation = %s WHERE agent_id = %s",
-                (OLD, row),
-            )
+    # The cluster administrator: past the tenant wall, so the row is reached, and still refused.
+    with pytest.raises(psycopg.errors.InsufficientPrivilege, match="immutable"):
+        harness.su.execute(
+            f"UPDATE m06_agents.agent_versions SET {change} WHERE agent_id = %s", (row,)
+        )
+    if start_null:  # the control: the backfill's own update goes through
+        done = harness.su.execute(
+            "UPDATE m06_agents.agent_versions SET release_generation = %s WHERE agent_id = %s",
+            (OLD, row),
+        )
+        assert done.rowcount == 1
 
 
 def test_the_api_process_binds_release_generations_for_agents_and_workflows(
