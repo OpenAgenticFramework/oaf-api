@@ -6484,6 +6484,18 @@
             ],
             "title": "Output Schema"
           },
+          "release_generation": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Generation"
+          },
           "runner_labels": {
             "default": [],
             "items": {
@@ -6578,6 +6590,18 @@
             },
             "title": "Quick Agent Engines",
             "type": "object"
+          },
+          "release_generation": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Generation"
           },
           "settings": {
             "$ref": "#/components/schemas/WorkflowSettings"
