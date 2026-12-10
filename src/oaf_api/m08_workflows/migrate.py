@@ -107,7 +107,11 @@ class WorkflowMigrations:
         flows._admit("migrate_workflow_generation", ctx)
         await flows._authorized(ctx, PUBLISH, workflow_id)
 
-        # 1. the workflow, the source version, its tests.
+        # 1. the workflow, the source version, its tests. Any published version may be the
+        #    source, not only the live one: M08 *Amendments (2026-12-10, OpenAgenticFramework#35)*
+        #    point 1 is "M06's operation for a frozen graph", and M06 point 1 makes "a new version
+        #    from a published one" that "becomes the ... current published version exactly as a
+        #    publish makes one".
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await flows._load(conn, workflow_id)
             flows._fresh(row, if_match)
