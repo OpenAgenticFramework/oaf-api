@@ -11,6 +11,10 @@ then prints the image digests no remaining generation names and a ``docker image
 each: removing an image is the operator's act, because one still used outside this install cannot
 be seen from here.
 
+It first prints each stored generation's engine images, which a host with no registry access must
+pre-load: the runner pulls an older generation's image by its digest only when it can reach the
+registry. That listing is printed even when the collection cannot run.
+
 Exit 0 when it ran; non-zero when a module could not answer and nothing was collected.
 
 **M09's answer.** The collection asks the orchestrator which generations its unfinished runs name.
@@ -30,6 +34,7 @@ from oaf_api.m05_tools.generation_collection import (
     GenerationCollector,
     RunGenerations,
     UnavailableRunGenerations,
+    stored_generation_images,
 )
 
 __all__ = [
@@ -37,6 +42,7 @@ __all__ = [
     "add_parser",
     "collect_generations",
     "print_collection",
+    "print_stored_images",
     "refused_text",
 ]
 
@@ -60,6 +66,20 @@ def add_parser(commands: Any, maint_role: str) -> None:
         action="store_true",
         help=f"refuse rather than ask for the {maint_role} password",
     )
+
+
+def print_stored_images(stored: list[tuple[str, bool, list[str]]], *, out: TextIO) -> None:
+    """Each stored generation's engine images, for an operator whose host cannot reach the
+    registry: the runner pulls a missing one by its digest when a run needs it, so such a host
+    must hold every image a generation it keeps names."""
+    if not stored:
+        return
+    print("engine images each stored generation names (pre-load these on a host with no", file=out)
+    print("registry access):", file=out)
+    for generation, current, images in stored:
+        print(f"  {generation}{' (current)' if current else ''}", file=out)
+        for image in images:
+            print(f"    {image}", file=out)
 
 
 def print_collection(found: GenerationCollection, *, collected: bool, out: TextIO) -> None:
@@ -91,6 +111,9 @@ async def collect_generations(
     ``CollectionRefused`` when a module could not answer (nothing was collected)."""
     engine = login_engine(conninfo)
     try:
+        # First, and on its own read: an operator gets the images to pre-load even when the
+        # collection below cannot run.
+        print_stored_images(await stored_generation_images(engine), out=out)
         collector = GenerationCollector(
             engine, runs if runs is not None else UnavailableRunGenerations(M09_NOT_SERVED)
         )

@@ -422,7 +422,29 @@ async def test_collect_generations_with_yes_collects_an_unused_generation_and_li
     assert f"kept: {g3} (current)\n" in text
     # X was named only by the two collected; Y is still named by G3, so it is not listed.
     assert f"docker image rm <repository>@{IMAGE_X}\n" in text
-    assert IMAGE_Y not in text
+    assert f"docker image rm <repository>@{IMAGE_Y}" not in text
+
+
+@pytest.mark.asyncio
+async def test_collect_generations_lists_each_stored_generations_images_to_pre_load(
+    install: Install, fresh_db: str, owner: AsyncEngine
+) -> None:
+    g1, g2, g3 = await _three(owner)
+    out = io.StringIO()
+    await collect_generations(
+        url_for("oaf_maint", maint_password(install), fresh_db), yes=False, out=out, runs=Runs()
+    )
+    listing = out.getvalue().split("would collect:")[0]
+    assert listing.splitlines()[2:] == [
+        f"  {g1}",
+        f"    {IMAGE_X}",
+        f"  {g2}",
+        f"    {IMAGE_X}",
+        f"    {IMAGE_Y}",
+        f"  {g3} (current)",
+        f"    {IMAGE_Y}",
+        f"    {IMAGE_Z}",
+    ]
 
 
 @pytest.mark.asyncio
@@ -460,8 +482,11 @@ def test_collect_generations_exits_non_zero_when_the_orchestrator_cannot_answer(
         oaf_admin.MAINT_URL_ENV, url_for("oaf_maint", maint_password(install), fresh_db)
     )
     assert oaf_admin.main(["collect-generations", "--yes", "--no-prompt"]) == 1
-    err = capsys.readouterr().err
+    captured = capsys.readouterr()
+    err = captured.err
     assert "nothing collected: M09 could not answer" in err
+    # The images to pre-load are listed even though the collection could not run.
+    assert f"    {IMAGE_Z}\n" in captured.out
     with admin(fresh_db) as su:
         assert su.execute(
             "SELECT count(*) FROM m05_tools.installation_release_generations"
