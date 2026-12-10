@@ -1465,11 +1465,12 @@ _TG_ROW, _TG_BEFORE, _TG_INSTEAD = 1, 2, 64
 _TG_EVENTS = {"INSERT": 4, "DELETE": 8, "UPDATE": 16, "TRUNCATE": 32}
 
 
-def _trigger_function_digest(pin: TriggerPin) -> str | None:
-    """The digest the pinned function's body is owed, or ``None`` when nothing describes it."""
-    if pin.migration is None:
+def _trigger_function_digest(pin: TriggerPin, revision: str | None) -> str | None:
+    """The digest the pinned function's body is owed as ``revision`` wrote it, or ``None`` when
+    nothing describes it."""
+    if revision is None:
         return pin.function_digest
-    found = expected_functions(pin.migration)
+    found = expected_functions(revision)
     expected = None if found is None else found.get(pin.function)
     if expected is None or expected.security_definer:
         return None
@@ -1488,9 +1489,14 @@ def _check_triggers(conn: Connection, manifest: Manifest, delivery: _Delivery) -
     changes no privilege, and a ``WHEN`` clause or a column list narrows it without removing it.
     """
     out: list[str] = []
-    functions: dict[str, TriggerPin] = {}
+    functions: dict[str, tuple[TriggerPin, str | None]] = {}
     for pin in manifest.triggers:
-        if not delivery.done(pin.migration):
+        # Owed from the revision that created it; a replacement in place changes only the body.
+        if delivery.done(pin.migration):
+            revision = pin.migration
+        elif pin.replaces is not None and delivery.done(pin.replaces):
+            revision = pin.replaces
+        else:
             continue
         where = f"trigger {pin.table}.{pin.name}"
         schema, _, table = pin.table.partition(".")
@@ -1507,7 +1513,7 @@ def _check_triggers(conn: Connection, manifest: Manifest, delivery: _Delivery) -
             out.append(f"{where}: in the manifest but missing")
             continue
         row = rows[0]
-        functions.setdefault(pin.function, pin)
+        functions.setdefault(pin.function, (pin, revision))
         if row.tgenabled != "O":
             out.append(f"{where}: enabled={row.tgenabled!r} (pinned 'O')")
         tgtype = int(row.tgtype)
@@ -1527,7 +1533,7 @@ def _check_triggers(conn: Connection, manifest: Manifest, delivery: _Delivery) -
             out.append(f"{where}: fires on a column list (pinned every column)")
         if row.function != pin.function:
             out.append(f"{where}: calls {row.function} (pinned {pin.function})")
-    for signature, pin in sorted(functions.items()):
+    for signature, (pin, revision) in sorted(functions.items(), key=lambda item: item[0]):
         where = f"trigger function {signature}"
         found = _rows(
             conn,
@@ -1544,11 +1550,11 @@ def _check_triggers(conn: Connection, manifest: Manifest, delivery: _Delivery) -
             out.append(f"{where}: is a definer (pinned not)")
         if fn.language != "plpgsql":
             out.append(f"{where}: language {fn.language} (plpgsql required)")
-        want = _trigger_function_digest(pin)
+        want = _trigger_function_digest(pin, revision)
         if want is None:
-            out.append(f"{where}: not described as a non-definer function by {pin.migration}")
+            out.append(f"{where}: not described as a non-definer function by {revision}")
         elif body_digest(fn.body) != want:
-            out.append(f"{where}: body does not match what {pin.migration or 'the pin'} wrote")
+            out.append(f"{where}: body does not match what {revision or 'the pin'} wrote")
     return out
 
 

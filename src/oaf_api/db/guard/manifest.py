@@ -367,6 +367,11 @@ class TriggerPin:
     function: str  # the regprocedure text, e.g. ``m09_orchestrator.run_caps_operator_only()``
     migration: str | None
     function_digest: str | None = None
+    # The earlier revision that created the trigger and its function, when ``migration`` replaces
+    # the function in place (``CREATE OR REPLACE``), as ``DefinerPin.replaces``: the trigger is
+    # owed from ``replaces`` on, with the body ``replaces`` wrote until ``migration`` has run and
+    # the body ``migration`` wrote from then (OpenAgenticFramework#34: the frozen-row triggers).
+    replaces: str | None = None
 
 
 @dataclass(frozen=True)
@@ -6118,7 +6123,9 @@ TRIGGERS += tuple(
         timing="BEFORE",
         events=events,
         function="m06_agents.frozen_definition_immutable()",
-        migration=M06_TABLES,
+        # OpenAgenticFramework#34: the backfill's one update is admitted from here on.
+        migration="m06_agents/0017_frozen_release_generation",
+        replaces=M06_TABLES,
     )
     for table, events in _M06_FROZEN_EVENTS
 )
@@ -6175,7 +6182,9 @@ TRIGGERS += tuple(
         timing="BEFORE",
         events=events,
         function="m08_workflows.frozen_workflow_immutable()",
-        migration=M08_WORKFLOWS,
+        # OpenAgenticFramework#34: the backfill's one update is admitted from here on.
+        migration="m08_workflows/0010_frozen_release_generation",
+        replaces=M08_WORKFLOWS,
     )
     for table, events in _M08_FROZEN_EVENTS
 )

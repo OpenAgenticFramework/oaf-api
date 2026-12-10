@@ -128,11 +128,12 @@ async def test_the_runner_cannot_ask_for_the_current_generation(
         ).generation == NEW
 
 
-async def test_in_process_reads_admit_a_run_and_the_operators_screens_only(
+async def test_in_process_reads_admit_each_operations_kinds_only(
     harness: RealRunnerBoxStartHarness, fresh_db: str
 ) -> None:
-    """M05 point 5: kinds run, session and api_key. A delegation or a job is refused before
-    anything is read."""
+    """M05 point 5: a stored generation is read by kinds run, session and api_key; a delegation
+    or a job is refused before anything is read. The current one is also read under
+    ``start_run``'s other two kinds, delegation and job (oaf-kernel 8f3d201)."""
     _plant(fresh_db, NEW, "sha256:" + "02" * 32, current=True)
     reads = PostgresReleaseGenerations(harness.engine)
     for kind in ("run", "session", "api_key"):
@@ -141,5 +142,5 @@ async def test_in_process_reads_admit_a_run_and_the_operators_screens_only(
         assert (await reads.get_release_generation(ctx, NEW)).generation == NEW
     for kind in ("delegation", "job"):
         ctx = await harness.context("t1", kind)
-        assert await _code(reads.current_release_generation(ctx)) == "auth.forbidden"
+        assert (await reads.current_release_generation(ctx)).generation == NEW
         assert await _code(reads.get_release_generation(ctx, NEW)) == "auth.forbidden"

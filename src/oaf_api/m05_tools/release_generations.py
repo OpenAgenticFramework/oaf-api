@@ -69,6 +69,7 @@ __all__ = [
     "hold_generation",
     "backfill_main",
     "backfill_frozen_generations",
+    "CURRENT_KINDS",
     "READ_KINDS",
     "RELEASE_LOCK",
     "PostgresReleaseGenerations",
@@ -88,6 +89,9 @@ logger = logging.getLogger(__name__)
 RELEASE_LOCK = (5, 2)
 #: Who may read a generation (M05 point 5): a run, and the operator's session or API key.
 READ_KINDS = frozenset({"run", "session", "api_key"})
+#: Who may read the current one: those, and ``start_run``'s other kinds, since M9 reads it there
+#: (oaf-kernel 8f3d201): a trigger starts a run as ``job``, a delegated start is ``delegation``.
+CURRENT_KINDS = READ_KINDS | {"delegation", "job"}
 
 
 class CurrentGeneration(Protocol):
@@ -208,8 +212,8 @@ _SELECT = (
 )
 
 
-def _admit(ctx: TenantContext) -> None:
-    if ctx.credential not in READ_KINDS:
+def _admit(ctx: TenantContext, kinds: frozenset[str] = READ_KINDS) -> None:
+    if ctx.credential not in kinds:
         raise ApiError("auth.forbidden", status=403)
 
 
@@ -236,7 +240,7 @@ class PostgresReleaseGenerations:
 
     async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
         """The current generation; ``platform.unavailable`` when none is recorded."""
-        _admit(ctx)
+        _admit(ctx, CURRENT_KINDS)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = (await conn.execute(text(f"{_SELECT} WHERE is_current"))).one_or_none()
         if row is None:
