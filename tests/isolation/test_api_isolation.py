@@ -935,7 +935,9 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # neither taking an id.
     # Plus listWorkspaceDirectory and listUserDirectory, the operator's directory: two GETs, no
     # id, rows above; both refuse anyone who is not the installation operator.
-    assert len(every) == 323, sorted(every)
+    # Plus migrateAgentGeneration (OpenAgenticFramework#35), a POST taking an agent id and a
+    # version, with a case in the write suite.
+    assert len(every) == 324, sorted(every)
     assert len(operations("get")) == 123, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
