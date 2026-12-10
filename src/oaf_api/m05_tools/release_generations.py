@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""Release generations: one record naming a release's engine descriptors and its ``oaf`` package
+digests together (contract M05 *Amendments (2026-12-09, OpenAgenticFramework#33)*, rulings U6-7 to
+U6-9).
+
+A run's box image came from the descriptor file in one process image and its ``oaf`` package
+digests from this module's store, two sources moved by two steps. A generation stores both halves
+under one id, so a run (and, from OpenAgenticFramework#34, a frozen version) can name a release
+whose file no running process has.
+
+**``oaf-release-record``** is the last step of ``migrate-api``: the schema migrations, then
+``oaf-platform-install``, then this. As the migrate login only, it reads the release's
+``engines.json`` from ``OAF_ENGINES_DESCRIPTOR`` and the platform packages the image carries (the
+same mounts ``oaf-platform-install`` installs, refused on the same checks), checks every one is
+stored with that digest, and in one transaction inserts the generation when it is absent and makes
+it the current one. It prints ``release generation: <generation> (recorded|already recorded)``. A
+package that is not stored, or a descriptor file that does not parse, exits non-zero, so
+``migrate-api`` fails and no service starts. A release that names no platform root carries no
+platform package, so its generation lists none.
+
+**The id is a content digest**: ``sha256`` over the RFC 8785 canonical JSON of
+``{"engines": <the engines.json content>, "platform_packages": [...]}``, the packages sorted by
+publisher, name, version. Two releases with the same engines and packages are one generation.
+
+**No migration reads the table** (point 3): it is created empty and filled only here, after every
+migration, because on an existing install the generation does not exist until then.
+"""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from oaf_kernel.context import TenantContext
+from oaf_kernel.contracts.m05_tools import BUILTIN_TOOL_IDS, PlatformPackage, ReleaseGeneration
+from oaf_kernel.contracts.m07_engines import EngineDescriptorFile
+from oaf_kernel.db import maintenance_transaction
+from oaf_kernel.db.scope import scoped_transaction
+from oaf_kernel.errors import ApiError
+from oaf_kernel.packages import safe_extract, verify_package
+from oaf_kernel.packages.extract import DEFAULT_LIMITS, ExtractLimits
+from oaf_kernel.packages.manifest import check_platform_version, tool_descriptors
+from pydantic import SecretStr
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from oaf_api.m05_tools.platform_install import (
+    MIGRATE_ROLE,
+    PLATFORM_PACKAGES,
+    UNSET_ROOT,
+    _envelopes,
+    _platform_policy,
+    platform_mounts,
+)
+
+__all__ = [
+    "READ_KINDS",
+    "RELEASE_LOCK",
+    "PostgresReleaseGenerations",
+    "RecordedGeneration",
+    "ReleaseRecordError",
+    "canonical_json",
+    "generation_id",
+    "main",
+    "read_platform_packages",
+    "record_release_generation",
+]
+
+logger = logging.getLogger(__name__)
+
+#: The installation lock the release step takes to change the current generation, and that
+#: OpenAgenticFramework#35's collection takes to mark candidates (M05, 2026-12-10, point 1).
+RELEASE_LOCK = (5, 2)
+#: Who may read a generation (M05 point 5): a run, and the operator's session or API key.
+READ_KINDS = frozenset({"run", "session", "api_key"})
+
+
+class ReleaseRecordError(Exception):
+    """The release cannot be recorded; ``migrate-api`` must fail."""
+
+
+@dataclass(frozen=True)
+class RecordedGeneration:
+    generation: str
+    recorded: bool  # false when that generation was already stored
+
+
+# --- the id ---------------------------------------------------------------------------------------
+
+
+def _jcs(value: Any, out: list[str]) -> None:
+    if value is None or isinstance(value, bool):
+        out.append(json.dumps(value))
+    elif isinstance(value, int):
+        out.append(str(value))
+    elif isinstance(value, float):
+        # No descriptor or package field is a number with a fraction; RFC 8785's number form is
+        # not reproduced here, so one is refused rather than hashed in a form another reader
+        # would not reproduce.
+        raise ReleaseRecordError("a release generation holds a non-integer number")
+    elif isinstance(value, str):
+        out.append(json.dumps(value, ensure_ascii=False))
+    elif isinstance(value, Mapping):
+        out.append("{")
+        for i, key in enumerate(sorted(value, key=lambda k: str(k).encode("utf-16-be"))):
+            if not isinstance(key, str):
+                raise ReleaseRecordError("a release generation key is not a string")
+            if i:
+                out.append(",")
+            out.append(json.dumps(key, ensure_ascii=False))
+            out.append(":")
+            _jcs(value[key], out)
+        out.append("}")
+    elif isinstance(value, list | tuple):
+        out.append("[")
+        for i, item in enumerate(value):
+            if i:
+                out.append(",")
+            _jcs(item, out)
+        out.append("]")
+    else:
+        raise ReleaseRecordError(f"a release generation holds a {type(value).__name__}")
+
+
+def canonical_json(value: Any) -> bytes:
+    """RFC 8785 canonical JSON for the values a generation holds: objects with keys sorted by
+    UTF-16 code units, no whitespace, strings as JSON escapes them minimally. A non-integer
+    number is refused."""
+    out: list[str] = []
+    _jcs(value, out)
+    return "".join(out).encode("utf-8")
+
+
+def _package_key(p: PlatformPackage) -> tuple[str, str, str]:
+    return (p.publisher, p.name, p.version)
+
+
+def generation_id(engines: Any, packages: Sequence[PlatformPackage]) -> str:
+    """Point 1's content digest over the engines.json content and the sorted package list."""
+    listed = [
+        {
+            "publisher": p.publisher,
+            "name": p.name,
+            "version": p.version,
+            "identity_digest": p.identity_digest,
+        }
+        for p in sorted(packages, key=_package_key)
+    ]
+    body = {"engines": engines, "platform_packages": listed}
+    return "sha256:" + hashlib.sha256(canonical_json(body)).hexdigest()
+
+
+# --- the reads ------------------------------------------------------------------------------------
+
+
+def _row_to_generation(row: Any) -> ReleaseGeneration:
+    engines = row.engine_descriptors
+    if isinstance(engines, str):
+        engines = json.loads(engines)
+    packages = row.platform_packages
+    if isinstance(packages, str):
+        packages = json.loads(packages)
+    return ReleaseGeneration(
+        generation=row.generation,
+        engine_descriptors=EngineDescriptorFile.model_validate(engines).engines,
+        platform_packages=tuple(PlatformPackage.model_validate(p) for p in packages),
+        recorded_at=row.recorded_at,
+    )
+
+
+_SELECT = (
+    "SELECT generation, engine_descriptors, platform_packages, recorded_at "
+    "FROM m05_tools.installation_release_generations"
+)
+
+
+def _admit(ctx: TenantContext) -> None:
+    if ctx.credential not in READ_KINDS:
+        raise ApiError("auth.forbidden", status=403)
+
+
+class PostgresReleaseGenerations:
+    """``ReleaseGenerations``' two reads, on the API login (which holds SELECT and nothing else
+    on the table). ``collect_release_generations`` is OpenAgenticFramework#35's and not here."""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+
+    async def get_release_generation(
+        self, ctx: TenantContext, generation: str
+    ) -> ReleaseGeneration:
+        """One stored generation; ``platform.internal`` when it is not stored: a caller names a
+        generation something recorded, so a missing one is a bug, not a state."""
+        _admit(ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = (
+                await conn.execute(text(f"{_SELECT} WHERE generation = :g"), {"g": generation})
+            ).one_or_none()
+        if row is None:
+            raise ApiError("platform.internal", status=500)
+        return _row_to_generation(row)
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration:
+        """The current generation; ``platform.unavailable`` when none is recorded."""
+        _admit(ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = (await conn.execute(text(f"{_SELECT} WHERE is_current"))).one_or_none()
+        if row is None:
+            raise ApiError("platform.unavailable", status=503)
+        return _row_to_generation(row)
+
+
+# --- the step -------------------------------------------------------------------------------------
+
+
+async def read_platform_packages(
+    engine: AsyncEngine,
+    directory: Path,
+    platform_root: str | None,
+    *,
+    platform_version: str,
+    limits: ExtractLimits = DEFAULT_LIMITS,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> list[PlatformPackage]:
+    """The platform packages the image carries: each mount under ``directory``, extracted,
+    verified against the platform root and refused on the same checks ``oaf-platform-install``
+    makes (name, root, platform version, built-in tool ids), as ``(publisher, name, version,
+    identity digest)``, each copy once. An empty list without a platform root. Two mounts of one
+    name and version with different digests are refused: install would refuse the second."""
+    if platform_root is None or platform_root == UNSET_ROOT:
+        return []
+    async with maintenance_transaction(engine) as conn:
+        policy = await _platform_policy(conn, platform_root)
+    found: dict[tuple[str, str, str], PlatformPackage] = {}
+    for mount in platform_mounts(directory):
+        with tempfile.TemporaryDirectory(prefix="oaf-release-") as scratch:
+            tree = safe_extract(mount / "package.oafx", Path(scratch) / "tree", limits=limits)
+            verified = verify_package(
+                tree, _envelopes(mount, "*.sig"), _envelopes(mount, "*.cert"), policy, now=clock()
+            )
+        manifest = verified.manifest
+        if manifest.name not in PLATFORM_PACKAGES or verified.signer.root_fingerprint != (
+            platform_root
+        ):
+            raise ApiError("package.manifest_invalid", status=400)
+        check_platform_version(manifest, platform_version)
+        if any(
+            d.tool_id in BUILTIN_TOOL_IDS for d in tool_descriptors(manifest, verified.identity)
+        ):
+            raise ApiError("package.manifest_invalid", status=400)
+        publisher, name = manifest.name.split("/", 1)
+        package = PlatformPackage(
+            publisher=publisher,
+            name=name,
+            version=manifest.version,
+            identity_digest=verified.identity,
+        )
+        held = found.get(_package_key(package))
+        if held is not None and held != package:
+            raise ApiError("package.version_conflict", status=409)
+        found[_package_key(package)] = package
+    return list(found.values())
+
+
+async def _check_stored(conn: AsyncConnection, packages: Sequence[PlatformPackage]) -> None:
+    for p in packages:
+        held = (
+            await conn.execute(
+                text(
+                    "SELECT identity_digest FROM m05_tools.installation_packages "
+                    "WHERE publisher = :p AND name = :n AND version = :v"
+                ),
+                {"p": p.publisher, "n": p.name, "v": p.version},
+            )
+        ).scalar_one_or_none()
+        if held != p.identity_digest:
+            raise ReleaseRecordError(
+                f"platform package {p.publisher}/{p.name} {p.version} {p.identity_digest} "
+                "is not stored"
+            )
+
+
+async def record_release_generation(
+    engine: AsyncEngine,
+    engines: Any,
+    packages: Sequence[PlatformPackage],
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> RecordedGeneration:
+    """Point 2's step in one transaction, on the migrate login: check every package is stored,
+    insert the generation when it is absent, make it the current one."""
+    EngineDescriptorFile.model_validate(engines)
+    generation = generation_id(engines, packages)
+    listed = [p.model_dump(mode="json") for p in sorted(packages, key=_package_key)]
+    async with maintenance_transaction(engine) as conn:
+        await conn.execute(
+            text("SELECT pg_advisory_xact_lock(:a, :b)"),
+            {"a": RELEASE_LOCK[0], "b": RELEASE_LOCK[1]},
+        )
+        await _check_stored(conn, packages)
+        inserted = (
+            await conn.execute(
+                text(
+                    "INSERT INTO m05_tools.installation_release_generations "
+                    "(generation, engine_descriptors, platform_packages, recorded_at, is_current) "
+                    "VALUES (:g, CAST(:e AS jsonb), CAST(:p AS jsonb), :at, false) "
+                    "ON CONFLICT (generation) DO NOTHING RETURNING generation"
+                ),
+                {
+                    "g": generation,
+                    "e": json.dumps(engines),
+                    "p": json.dumps(listed),
+                    "at": clock(),
+                },
+            )
+        ).scalar_one_or_none()
+        await conn.execute(
+            text(
+                "UPDATE m05_tools.installation_release_generations SET is_current = false "
+                "WHERE is_current AND generation <> :g"
+            ),
+            {"g": generation},
+        )
+        await conn.execute(
+            text(
+                "UPDATE m05_tools.installation_release_generations SET is_current = true "
+                "WHERE generation = :g AND NOT is_current"
+            ),
+            {"g": generation},
+        )
+    return RecordedGeneration(generation=generation, recorded=inserted is not None)
+
+
+def _read_engines(path: Path | None) -> Any:
+    if path is None:
+        raise ReleaseRecordError("OAF_ENGINES_DESCRIPTOR names no engine descriptor file")
+    try:
+        content = json.loads(Path(path).read_text("utf-8"))
+        EngineDescriptorFile.model_validate(content)
+    except (OSError, ValueError) as exc:
+        raise ReleaseRecordError(
+            f"the engine descriptor file does not parse ({type(exc).__name__})"
+        ) from None
+    return content
+
+
+async def run_once(settings: Any) -> RecordedGeneration:
+    """Log in as the migrate login (refusing any other), then record the release."""
+    from oaf_api.app import check_database_login
+    from oaf_api.db.login import login_engine
+
+    if settings.database_role() != MIGRATE_ROLE:
+        raise SystemExit(
+            f"oaf-release-record must log in as {MIGRATE_ROLE!r}, not "
+            f"{settings.database_role()!r}: it runs in the migrate step, as the migrate login"
+        )
+    engines = _read_engines(settings.engines_descriptor)
+    conninfo = SecretStr(settings.database_conninfo())  # holds the password
+    await asyncio.to_thread(check_database_login, conninfo, MIGRATE_ROLE)
+    engine = login_engine(conninfo.get_secret_value(), pool_pre_ping=True)
+    try:
+        packages = await read_platform_packages(
+            engine,
+            settings.platform_packages_dir,
+            settings.platform_root_fingerprint,
+            platform_version=settings.version,
+        )
+        return await record_release_generation(engine, engines, packages)
+    finally:
+        await engine.dispose()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    from oaf_api.settings import Settings
+
+    parser = argparse.ArgumentParser(
+        prog="oaf-release-record",
+        description="Record this release's generation (the last step of migrate-api).",
+    )
+    parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO)
+    try:
+        done = asyncio.run(run_once(Settings()))
+    except ReleaseRecordError as exc:
+        print(f"oaf-release-record: refused: {exc}", file=sys.stderr)
+        return 1
+    except ApiError as exc:
+        print(f"oaf-release-record: refused: {exc.code}", file=sys.stderr)
+        return 1
+    outcome = "recorded" if done.recorded else "already recorded"
+    print(f"release generation: {done.generation} ({outcome})")
+    return 0

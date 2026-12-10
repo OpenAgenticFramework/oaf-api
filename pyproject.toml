@@ -37,6 +37,9 @@ oaf-files-maintenance = "oaf_api.m18_files.maintenance:main"
 # The migrate step's platform package install (oaf-api#556): after the migrations, as the migrate
 # login (oaf_owner) only, it installs the signed oaf/builtin and oaf/assistant the image carries.
 oaf-platform-install = "oaf_api.m05_tools.platform_install:main"
+# The migrate step's last command (OpenAgenticFramework#33): after oaf-platform-install, as the
+# migrate login only, it records this release's generation and makes it the current one.
+oaf-release-record = "oaf_api.m05_tools.release_generations:main"
 
 # oaf-migrate (oaf-kernel) finds the bootstrap step and the post-upgrade guard here.
 [project.entry-points."oaf_kernel.migrate_hooks"]
@@ -113,7 +116,7 @@ markers = [
 addopts = ["--strict-markers", "-rfs"]
 
 [tool.uv.sources]
-oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "04e91bb4ef143de263acde7b82bb2e0dc57781c2" }
+oaf-kernel = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git", rev = "0addd3f59f4fdf2e2b3489ccc9fc7cb1ceaa7260" }
 
 [dependency-groups]
 dev = [
