@@ -3593,7 +3593,13 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
         "0004b_queue_depth_for_worker",
         "0004c_setting_answer",
         "0004d_change_risk",
+        "0004e_run_release_generation",
     ], sorted(chain.revisions)
+    # 0004e (OpenAgenticFramework#33-#35): runs.release_generation and one new definer,
+    # oaf.generations_in_use(), for M05's collection.
+    parents, generation = chain.revisions["0004e_run_release_generation"]
+    assert parents == ("0004d_change_risk",), parents
+    assert set(generation) == {"oaf.generations_in_use()"}, generation
     # 0004d (OpenAgenticFramework#597): operation_ledger.change_risk, a column, no definer.
     parents, risk = chain.revisions["0004d_change_risk"]
     assert parents == ("0004c_setting_answer",), parents

@@ -1280,6 +1280,10 @@ M09_PENDING_ACTION_RUN_ID = "m09_orchestrator/0003x_pending_action_run_id"
 # oaf-orchestrator#147 (0004b): A30 ``oaf.queue_depth()`` granted to the run worker's login, which
 # pauses an idle long-lived run early while a run waits for a worker; no definer changes.
 M09_QUEUE_DEPTH_FOR_WORKER = "m09_orchestrator/0004b_queue_depth_for_worker"
+# OpenAgenticFramework#33-#35 (0004e): ``runs.release_generation``, and
+# ``oaf.generations_in_use()``, the generations live runs name, for M05's collection. Owned by
+# the fleet owner like A30, which gains ``SELECT (release_generation)`` on ``runs``.
+M09_RUN_RELEASE_GENERATION = "m09_orchestrator/0004e_run_release_generation"
 # oaf-triggers#16 (0004): M11's A76 replaced in place (dropped and created again: its result gains
 # ``subject_id``, the stopped watcher's id) and M11's A77, owned by its event-job role.
 M11_ALERT_READER = "m11_triggers/0004_watcher_alert_reader"
@@ -5155,6 +5159,16 @@ DEFINERS: tuple[DefinerPin, ...] = (
         1,
         M09_LIFECYCLE_PURGE_QUEUE,
         granted_later={WORKER: M09_QUEUE_DEPTH_FOR_WORKER},
+    ),
+    # Digests only, installation-wide, for M05's ``collect_release_generations`` through M9's
+    # ``generations_in_use`` (OpenAgenticFramework#35), served by the internal listener's login.
+    _pin(
+        "oaf.generations_in_use()",
+        FLEET,
+        {APP},
+        "s",
+        1,
+        M09_RUN_RELEASE_GENERATION,
     ),
     # Replaced in place again at 0003n (oaf-orchestrator#7) to renew a ``waiting`` run's lease
     # while its claim holds it; owner, grantee and volatility unchanged. A database before 0003n
