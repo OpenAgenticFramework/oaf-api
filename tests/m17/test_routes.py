@@ -634,7 +634,15 @@ async def test_version_marks_the_api_as_differing_when_its_commit_is_not_the_pin
 
 
 @pytest.mark.parametrize(
-    "raw", [None, "", "not json", '{"release": "x"}', '{"pieces": [{"name": "api"}]}']
+    "raw",
+    [
+        None,
+        "",
+        "not json",
+        '{"release": "x"}',
+        '{"pieces": [{"name": "api"}]}',
+        '{"pieces": [{"name": "api", "version": null, "image": "x"}]}',
+    ],
 )
 async def test_version_without_the_release_list_answers_no_pieces_not_an_error(
     world: World, raw: str | None

@@ -25,6 +25,9 @@ Status = Literal["matches", "differs", "not_reported"]
 #: The release piece this process is.
 SELF = "api"
 
+#: The shortest pin commit that names one commit (git's own short form).
+MIN_COMMIT = 7
+
 
 @dataclass(frozen=True)
 class VersionPiece:
@@ -45,14 +48,19 @@ class ReleaseVersions:
 def status_of(
     pinned_version: str, reported_version: str | None, reported_commit: str | None
 ) -> Status:
-    """``matches`` when the pin's commit (after ``+``) starts the reported commit, or, for a pin
-    with no commit, when the versions are equal; ``differs`` otherwise; ``not_reported`` with no
-    report at all."""
+    """``matches`` when the pin's commit (after ``+``, at least 7 characters) starts the reported
+    commit, or, for a pin with no commit, when the versions are equal; ``differs`` otherwise;
+    ``not_reported`` with no report at all. A pin commit shorter than 7 characters names no single
+    commit, so nothing matches it."""
     if reported_version is None and reported_commit is None:
         return "not_reported"
     _, plus, pinned_commit = pinned_version.partition("+")
     if plus and pinned_commit:
-        if reported_commit and reported_commit.lower().startswith(pinned_commit.lower()):
+        if (
+            len(pinned_commit) >= MIN_COMMIT
+            and reported_commit
+            and reported_commit.lower().startswith(pinned_commit.lower())
+        ):
             return "matches"
         return "differs"
     return "matches" if reported_version == pinned_version else "differs"
@@ -68,7 +76,9 @@ def release_versions(
         doc = json.loads(raw)
         release = doc.get("release")
         entries = doc["pieces"]
-        rows = [(str(e["name"]), str(e["version"]), str(e["image"])) for e in entries]
+        rows = [(e["name"], e["version"], e["image"]) for e in entries]
+        if not all(isinstance(v, str) and v for row in rows for v in row):
+            raise ValueError("a piece field is not a non-empty string")
     except (ValueError, KeyError, TypeError, AttributeError):
         log.warning("OAF_RELEASE_PIECES is not readable; the version operation lists no pieces")
         return ReleaseVersions(release=None, pieces=())

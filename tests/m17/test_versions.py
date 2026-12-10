@@ -18,6 +18,7 @@ from oaf_api.m17_setup.versions import status_of
         ("0.8.7", "0.8.7", None, "matches"),
         ("0.8.7", "0.8.5", "abc", "differs"),
         ("0.8.7+8a39a00", None, None, "not_reported"),
+        ("0.8.7+8a", "0.8.7", "8a39a00d" + "0" * 32, "differs"),
     ],
 )
 def test_a_report_matches_only_the_pin_it_was_built_from(
