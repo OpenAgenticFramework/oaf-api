@@ -2319,6 +2319,12 @@ M01_INVITATION_CODE = "m01_identity/0049_invitation_code"
 # The installation's workspace-creation setting: ``workspace_creation``,
 # ``oaf.write_workspace_creation`` and ``oaf.may_create_workspace``, for ``createMyWorkspace``.
 M01_WORKSPACE_CREATION = "m01_identity/0050_workspace_creation"
+# The operator's user directory (``listUserDirectory``): every user with their memberships, read
+# only, behind the operator check.
+M01_USER_DIRECTORY = "m01_identity/0051_operator_user_directory"
+# The operator's workspace directory (``listWorkspaceDirectory``): every workspace with its member
+# count and owner ids, read only, behind the operator check.
+M02_WORKSPACE_DIRECTORY = "m02_tenancy/0033_operator_ws_directory"
 # A13 replaced in place and handed to the cross-tenant minter (oaf-api#298).
 M01_CLAIM_CREDENTIAL = "m01_identity/0023_run_credential_for_a_claim"
 # M1's phase 2 landing revision (oaf-api#26, ``PHASE_HEADS``): A13 ends the run's previous claim,
@@ -3937,6 +3943,17 @@ DEFINERS: tuple[DefinerPin, ...] = (
         1,
         M01_INVITATION_CODE,
     ),
+    # A179: the operator's user directory (listUserDirectory). Refuses in its body
+    # unless A46 says the session is the operator's; reads global tables and oaf.memberships, none
+    # of which carry row-level security, so its owner does not bypass the wall.
+    _pin(
+        "oaf.operator_user_directory(uuid,integer,text,uuid[])",
+        OPERATOR_CHECK,
+        {APP},
+        "s",
+        1,
+        M01_USER_DIRECTORY,
+    ),
     # A3: executed by oaf_tenancy, owned by the minting role (Ruling I8).
     _pin("oaf.create_owner_membership(uuid)", MINTING, {TENANCY}, "v", 1, M01_DEFINERS),  # A3
     _pin("oaf.set_member_role(uuid,text)", OWNER, {APP}, "v", 1, M01_DEFINERS),  # A4
@@ -4464,6 +4481,16 @@ DEFINERS: tuple[DefinerPin, ...] = (
         "s",
         1,
         M02_DEFINERS,
+    ),
+    # A180: the operator's workspace directory (listWorkspaceDirectory): A66's rows plus each
+    # workspace's member count and owner ids, gated the same way.
+    _pin(
+        "m02_tenancy.operator_workspace_directory(uuid,integer,text,uuid[])",
+        TENANCY,
+        {APP},
+        "s",
+        1,
+        M02_WORKSPACE_DIRECTORY,
     ),
     _pin(
         "m02_tenancy.request_support_grant(uuid,text[],interval,text)",

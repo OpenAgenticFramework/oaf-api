@@ -209,6 +209,11 @@ CROSSINGS: dict[str, str] = {
     "m02_tenancy.list_workspaces_for_operator(text,integer,text)": (
         "the installation operator's console, gated by require_operator"
     ),
+    "m02_tenancy.operator_workspace_directory(uuid,integer,text,uuid[])": (
+        "the installation operator's workspace directory, gated by require_operator and by the "
+        "operator check in its body: each workspace's lifecycle row, member count and owner ids; "
+        "reads no workspace data"
+    ),
     "m02_tenancy.my_workspaces(uuid,integer)": (
         "listMyMemberships (A141, oaf-api#131): the session's own user's memberships, which sit "
         "in other tenants; the user is the subject, never an argument, and no row carries a "

@@ -248,7 +248,7 @@ operation (ADR 0009).
   `revokeApiKey`, `rotateCurrentApiKey`; operator `getSignInSettings`, `configureSignInProvider`,
   `testSignInProvider`, `getSignUpPolicy`, `updateSignUpPolicy`, `getWorkspaceCreation`,
   `updateWorkspaceCreation`, `getAuthSettings`,
-  `updateAuthSettings` (added by P1-22 Step 0).
+  `updateAuthSettings` (added by P1-22 Step 0), `listUserDirectory` (read only).
 - Events: `identity.user.signed_up`, `identity.member.added|removed|role_changed`,
   `identity.invitation.created|accepted|revoked`, `identity.team.created|updated|deleted`,
   `identity.share.changed`, `identity.api_key.created|revoked|role_changed`, `identity.session.revoked`,
@@ -275,8 +275,8 @@ operation (ADR 0009).
   `suspendBuyerTenant`, `reactivateBuyerTenant`, `deleteBuyerTenant`, `requestSupportGrant`,
   `listSupportGrants`, `listRequestedSupportGrants`, `approveSupportGrant`, `rejectSupportGrant`,
   `revokeSupportGrant`, `createDelegationToken`; operator `listWorkspacesForOperator`,
-  `suspendWorkspaceAsOperator`, `reactivateWorkspaceAsOperator`, `setWorkspacePublisherStatus`;
-  phase 5 `createInstallDelegation` (allowlist entry 14). `createBuyerApiKey` was removed (R34).
+  `suspendWorkspaceAsOperator`, `reactivateWorkspaceAsOperator`, `setWorkspacePublisherStatus`,
+  `listWorkspaceDirectory` (read only); phase 5 `createInstallDelegation` (allowlist entry 14). `createBuyerApiKey` was removed (R34).
 - Events: `tenancy.tenant.created|suspended|reactivated|deleted|restored|purged|publisher_status_changed`,
   `tenancy.buyer.restored`, `tenancy.support_grant.requested|approved|rejected|revoked|expired`,
   `tenancy.installation_access.granted|ended`.
