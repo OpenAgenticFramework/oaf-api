@@ -44,6 +44,7 @@ from oaf_api.m05_tools.api_catalogue import PostgresApiCatalogue
 from oaf_api.m05_tools.catalogue import PostgresToolCatalogue
 from oaf_api.m05_tools.mcp_routes import McpServerRoutes
 from oaf_api.m05_tools.refresh_worker import OAuthRefreshWorker
+from oaf_api.m05_tools.release_generations import PostgresReleaseGenerations
 from oaf_api.m05_tools.run_packages import RunPackageMounts
 from oaf_api.m18_files import internal as m18_internal
 from oaf_api.m18_files.paths import installation_path
@@ -130,6 +131,7 @@ class RealRunnerBoxStartHarness(RealToolsHarness):
             trust=self.trust,
             mcp=self.mcp_routes,
             tools=self.catalogue,
+            generations=PostgresReleaseGenerations(self.engine),
             catalogue=self.api_catalogue,
         )
         m18_internal.mount(

@@ -50,12 +50,15 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueImportIn,
     CatalogueImportView,
     ConnectionInfo,
+    CurrentReleaseGenerationQuery,
     GetConnection,
+    GetReleaseGeneration,
     McpServerRoute,
     McpServerRouteRequest,
     NeedsAttentionReported,
     PackageMounts,
     PackageMountsRequest,
+    ReleaseGeneration,
     ReportNeedsAttention,
     RequestTokenRefresh,
     RouteSpecs,
@@ -103,6 +106,16 @@ class CatalogueViews(Protocol):
 _CREATE_PENDING_ACTION = "createPendingAction"
 
 
+class GenerationReads(Protocol):
+    """``ReleaseGenerations``' two reads (OpenAgenticFramework#33)."""
+
+    async def get_release_generation(
+        self, ctx: TenantContext, generation: str
+    ) -> ReleaseGeneration: ...
+
+    async def current_release_generation(self, ctx: TenantContext) -> ReleaseGeneration: ...
+
+
 class ToolsInternal:
     """``ToolsInternalV1`` over the connections service this process already holds: one call
     each, so the listener and the in-process callers cannot drift apart."""
@@ -114,6 +127,7 @@ class ToolsInternal:
         trust: TrustSource,
         mcp: McpServerRoutes,
         tools: ToolDescriber,
+        generations: GenerationReads,
         catalogue: CatalogueViews | None = None,
     ) -> None:
         self._connections = connections
@@ -121,6 +135,7 @@ class ToolsInternal:
         self._trust = trust
         self._mcp = mcp
         self._tools = tools
+        self._generations = generations
         self._catalogue = catalogue
 
     async def get_connection(self, request: GetConnection) -> ConnectionInfo:
@@ -198,6 +213,20 @@ class ToolsInternal:
             _calling_context(), request.connection_id
         )
 
+    async def get_release_generation(self, request: GetReleaseGeneration) -> ReleaseGeneration:
+        """OpenAgenticFramework#33 and #34: a stored generation, for M9 at a claim and M10 at
+        ``start_box``; ``platform.internal`` when it is not stored."""
+        return await self._generations.get_release_generation(
+            _calling_context(), request.generation
+        )
+
+    async def current_release_generation(
+        self, request: CurrentReleaseGenerationQuery
+    ) -> ReleaseGeneration:
+        """OpenAgenticFramework#33 and #34: the current generation, for M9 at a run's first
+        claim; ``platform.unavailable`` when none is recorded."""
+        return await self._generations.current_release_generation(_calling_context())
+
 
 def _calling_context() -> TenantContext:
     """The context the adapter resolved for this call; unset only outside the listener, where
@@ -216,6 +245,7 @@ def mount(
     trust: TrustSource,
     mcp: McpServerRoutes,
     tools: ToolDescriber,
+    generations: GenerationReads,
     catalogue: CatalogueViews | None = None,
 ) -> None:
     """Serve ``ToolsInternalV1`` on an internal app's listener. Without ``catalogue``,
@@ -224,6 +254,6 @@ def mount(
     listener.mount(
         identity.module,
         identity.major,
-        ToolsInternal(connections, packages, trust, mcp, tools, catalogue),
+        ToolsInternal(connections, packages, trust, mcp, tools, generations, catalogue),
         ToolsInternalV1,
     )

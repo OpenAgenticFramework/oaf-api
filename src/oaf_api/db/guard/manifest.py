@@ -2214,6 +2214,10 @@ GLOBAL_TABLES = frozenset(
         # The API catalogue (OpenAgenticFramework#598): shipped entries pinned by digest, written
         # only by migrations; ``oaf_app`` holds SELECT alone.
         "m05_tools.api_catalogue",
+        # Release generations (OpenAgenticFramework#33): each release's engine descriptors and
+        # ``oaf`` package digests, no tenant column. Written by its owner, the migrate login, in
+        # ``oaf-release-record``; ``oaf_app`` holds SELECT alone.
+        "m05_tools.installation_release_generations",
         # The OpenTelemetry export row (oaf-api#36): endpoint, protocol and the switch, no
         # tenant column and no header secret. oaf_app holds SELECT and UPDATE (the operator's
         # routes, behind M1's check), oaf_auth SELECT alone (read at start).

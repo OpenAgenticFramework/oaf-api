@@ -146,6 +146,7 @@ from oaf_api.m05_tools.oauth import OAuthService, RunnerTokenEndpoint
 from oaf_api.m05_tools.openapi_import import OpenApiImports
 from oaf_api.m05_tools.packages import ExtensionPackages
 from oaf_api.m05_tools.refresh_worker import OAuthRefreshWorker, scheduled_oauth_refresh
+from oaf_api.m05_tools.release_generations import PostgresReleaseGenerations
 from oaf_api.m05_tools.routes import install_tools
 from oaf_api.m05_tools.routes_catalogue import install_api_catalogue_routes
 from oaf_api.m05_tools.routes_mcp import install_mcp_routes
@@ -2869,6 +2870,8 @@ def create_internal_app(
         mcp=mcp_routes,
         # M9's approval gate reads a pinned tool's descriptor (oaf-engines#30).
         tools=PostgresToolCatalogue(engine),
+        # M9 at a run's claims and M10 at box start read release generations (#33, #34).
+        generations=PostgresReleaseGenerations(engine),
         # M9's createPendingAction of an assistant's catalogue import reads its card here
         # (oaf-kernel#296). Only the view is served: the imports it is built over have no egress,
         # files or secrets on this listener, and nothing here imports.
