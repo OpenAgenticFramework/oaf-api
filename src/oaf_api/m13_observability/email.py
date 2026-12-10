@@ -43,7 +43,7 @@ from oaf_kernel.contracts.m13_observability import (
 )
 from oaf_kernel.db import current_tenant_context, no_tenant_transaction, scoped_transaction
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import new_id
+from oaf_kernel.ids import from_uuid, new_id, to_uuid
 from oaf_kernel.internal import current_connection
 from pydantic import SecretBytes
 from sqlalchemy import text
@@ -68,6 +68,8 @@ LANGUAGES: tuple[Literal["en", "es"], ...] = ("en", "es")
 LINK = "link"
 LINK_PLACEHOLDER = "{link}"
 SEAL_PURPOSE: Literal["email_link"] = "email_link"
+# ``SendResult.email_id`` is this prefix and the queue row's id.
+EMAIL_ID_PREFIX = "eml"
 # The purpose M3 stores the delivery credential under (``configureEmailDelivery``).
 SECRET_PURPOSE = "email_delivery"
 # How long ``configureEmailDelivery`` waits for a plaintext host's name to resolve.
@@ -166,6 +168,12 @@ _FAILED_RECENT = text(
 _LAST_FAILED = text(
     "SELECT template, last_error, created_at FROM m13_observability.outgoing_email "
     "WHERE state = 'failed' ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+# Which of the given messages were given up on, and why (``undelivered_emails``). The reason only,
+# never the address or the body.
+_UNDELIVERED = text(
+    "SELECT id, last_error FROM m13_observability.outgoing_email "
+    "WHERE state = 'failed' AND id = ANY(CAST(:ids AS uuid[]))"
 )
 # The header of every link still sealed in the queue, counted: M3 reads the version out of it
 # (``installation_value_version``), so this module never parses M3's blob format itself.
@@ -468,7 +476,7 @@ class QueuedEmail:
                 "sealed": sealed,
             },
         )
-        return SendResult(status="queued")
+        return SendResult(status="queued", email_id=from_uuid(email_id, EMAIL_ID_PREFIX))
 
     async def _sealed_link(self, conn: AsyncConnection, email_id: uuid.UUID, link: str) -> bytes:
         """The link sealed for this message, under a version that stays active until the row
@@ -487,6 +495,26 @@ class QueuedEmail:
             if await self._vault.hold_installation_version(conn, sealed):
                 return sealed
         raise ApiError("vault.rotation_in_progress", status=409)
+
+    async def undelivered_emails(self, ctx: TenantContext, email_ids: list[str]) -> dict[str, str]:
+        """Which of ``email_ids`` failed for good, each with its reason word.
+
+        Read on the installation's queue, which keeps no tenant (contract section 1). The caller
+        can only name ids its own sends returned, and the answer is the reason word alone, so
+        nothing of another tenant's mail can be read through it. An id that is not one of ours
+        is left out, not refused: M1 holds ids written before this release as NULL anyway.
+        """
+        ids: list[str] = []
+        for email_id in email_ids:
+            try:
+                ids.append(str(to_uuid(email_id, EMAIL_ID_PREFIX)))
+            except ApiError:
+                continue
+        if not ids:
+            return {}
+        async with no_tenant_transaction(self._engine) as conn:
+            rows = (await conn.execute(_UNDELIVERED, {"ids": ids})).all()
+        return {from_uuid(row.id, EMAIL_ID_PREFIX): failure_reason(row.last_error) for row in rows}
 
     async def report_sealed_links(self) -> int:
         """M13's sealed-value report (M03 OQ 7, ``report_sealed_values`` owner ``m13``): how many

@@ -7106,6 +7106,17 @@
             ],
             "title": "Code"
           },
+          "delivery_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Error"
+          },
           "email": {
             "title": "Email",
             "type": "string"
