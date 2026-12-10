@@ -36,6 +36,7 @@ from oaf_kernel.pagination import PageParams, page_params
 from pydantic import Field
 
 from oaf_api.m06_agents.memory import PostgresMemory
+from oaf_api.m06_agents.migrate import AgentMigrations
 from oaf_api.m06_agents.routes_memory import memory_router
 from oaf_api.m06_agents.service import PostgresAgents
 from oaf_api.m06_agents.types import (
@@ -48,6 +49,7 @@ from oaf_api.m06_agents.types import (
     CreateAgentRequest,
     EnginePage,
     Lock,
+    MigrateAgentGenerationRequest,
     NewerVersions,
     PublishAgentRequest,
     RollbackAgentRequest,
@@ -136,7 +138,7 @@ def _language(accept_language: str | None) -> str:
     return "en" if best is None else best[2]
 
 
-def agents_router(agents: PostgresAgents) -> APIRouter:
+def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = None) -> APIRouter:
     """M6's agent, version and lock routes, mounted under ``/v1``."""
     router = APIRouter(tags=["agents"])
 
@@ -273,6 +275,39 @@ def agents_router(agents: PostgresAgents) -> APIRouter:
         response.headers["ETag"] = _etag(revision)
         return published
 
+    if migrations is not None:
+
+        @router.post(
+            "/agents/{agent_id}/versions/{version}/migrate",
+            operation_id="migrateAgentGeneration",
+            response_model=AgentVersion,
+            status_code=201,
+            responses=_TAGGED_201,
+        )
+        async def migrate_agent_generation(
+            ctx: Ctx,
+            agent_id: AgentIdPath,
+            version: Annotated[int, Path(ge=1)],
+            response: Response,
+            if_match: Annotated[str | None, Header()] = None,
+            body: MigrateAgentGenerationRequest | None = None,
+        ) -> AgentVersion:
+            """A new version made from published version ``version``, frozen against a newer
+            release generation (the current one by default), all or nothing
+            (OpenAgenticFramework#35). The old version keeps running. A refusal for missing
+            pieces is ``agent.migration_refused`` naming each. Answers with the new ``ETag``."""
+            override = None if body is None else body.override_failing_tests
+            made, revision = await migrations.migrate(
+                ctx,
+                agent_id,
+                version,
+                _revision(if_match),
+                target_generation=None if body is None else body.target_generation,
+                override_reason=None if override is None else override.reason,
+            )
+            response.headers["ETag"] = _etag(revision)
+            return made
+
     @router.post(
         "/agents/{agent_id}/stop", operation_id="stopAgent", response_model=Agent, responses=_TAGGED
     )
@@ -373,11 +408,16 @@ def agents_router(agents: PostgresAgents) -> APIRouter:
     return router
 
 
-def install_agents(gateway: ApiGateway, agents: PostgresAgents, memory: PostgresMemory) -> None:
+def install_agents(
+    gateway: ApiGateway,
+    agents: PostgresAgents,
+    memory: PostgresMemory,
+    migrations: AgentMigrations | None = None,
+) -> None:
     """Serve M6's routes through ``gateway``, which supplies the version prefix and the gate.
 
     Mounted rather than included, so no route here is reachable without a credential and none can
     drift out of the rate limits by being added some other way.
     """
-    gateway.mount("m06_agents", agents_router(agents))
+    gateway.mount("m06_agents", agents_router(agents, migrations))
     gateway.mount("m06_agents", memory_router(memory))

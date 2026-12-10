@@ -583,6 +583,21 @@ def _print_workflow_findings(report: dict[str, object]) -> None:
             )
 
 
+def _run_collect_generations(ns: argparse.Namespace) -> int:
+    """``oaf-admin collect-generations`` (OpenAgenticFramework#35): 0 when it ran, 1 when a
+    module could not answer and nothing was collected."""
+    from oaf_api.m05_tools.generation_collection import CollectionRefused
+    from oaf_api.m17_setup.commands import collect_generations
+
+    conninfo = _maint_conninfo(Settings(), prompt=not ns.no_prompt)
+    try:
+        asyncio.run(collect_generations.collect_generations(conninfo, yes=ns.yes, out=sys.stdout))
+    except CollectionRefused as refused:
+        print(collect_generations.refused_text(refused), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """``oaf-admin <command>``. Returns 0, or 2 for a refusal and 1 for a failure."""
     parser = argparse.ArgumentParser(
@@ -688,10 +703,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     maintenance_cli.add_parsers(commands)
 
+    from oaf_api.m17_setup.commands import collect_generations
+
+    collect_generations.add_parser(commands, MAINT_ROLE)
+
     ns = parser.parse_args(list(argv) if argv is not None else None)
     try:
         if ns.command in maintenance_cli.COMMANDS:
             return maintenance_cli.run(ns)
+        if ns.command == collect_generations.COMMAND:
+            return _run_collect_generations(ns)
         if ns.command == "first-boot":
             asyncio.run(first_boot(tokens_root=ns.tokens_root, secrets_dir=ns.secrets_dir))
         elif ns.command == "token-hashes":

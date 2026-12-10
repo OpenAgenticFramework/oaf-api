@@ -8752,6 +8752,49 @@
         "title": "Message",
         "type": "object"
       },
+      "MigrateAgentGenerationRequest": {
+        "additionalProperties": false,
+        "description": "``migrateAgentGeneration``'s optional body (OpenAgenticFramework#35): the generation to move\nto (the current one when omitted), and ``override_failing_tests`` as ``publishAgent`` takes it.\n``approved_action_id`` is accepted for the contract's shape; no assistant run is admitted.",
+        "properties": {
+          "approved_action_id": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Action Id"
+          },
+          "override_failing_tests": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OverrideFailingAgentTests"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_generation": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Generation"
+          }
+        },
+        "title": "MigrateAgentGenerationRequest",
+        "type": "object"
+      },
       "ModelCannotUseTools": {
         "additionalProperties": false,
         "description": "The tenant's default assistant model lacks tool calling in M04's catalogue (rule 2).",
@@ -21254,6 +21297,111 @@
           }
         },
         "summary": "Get Agent Version",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/{agent_id}/versions/{version}/migrate": {
+      "post": {
+        "description": "A new version made from published version ``version``, frozen against a newer\nrelease generation (the current one by default), all or nothing\n(OpenAgenticFramework#35). The old version keeps running. A refusal for missing\npieces is ``agent.migration_refused`` naming each. Answers with the new ``ETag``.",
+        "operationId": "migrateAgentGeneration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MigrateAgentGenerationRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentVersion"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "The draft revision. Send it back as `If-Match` on a write.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Migrate Agent Generation",
         "tags": [
           "agents"
         ]

@@ -849,6 +849,18 @@ class OverrideFailingAgentTests(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class MigrateAgentGenerationRequest(BaseModel):
+    """``migrateAgentGeneration``'s optional body (OpenAgenticFramework#35): the generation to move
+    to (the current one when omitted), and ``override_failing_tests`` as ``publishAgent`` takes it.
+    ``approved_action_id`` is accepted for the contract's shape; no assistant run is admitted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_generation: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    override_failing_tests: OverrideFailingAgentTests | None = None
+    approved_action_id: str | None = Field(default=None, min_length=1, max_length=80)
+
+
 class PublishAgentRequest(BaseModel):
     """``publishAgent``'s optional body: ``override_failing_tests`` publishes although tests fail
     (audited with the reason and the failing test ids)."""

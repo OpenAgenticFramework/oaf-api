@@ -1600,7 +1600,7 @@ def _one_test_case(kind: str) -> Prepare:
     return prepare
 
 
-def _agent_case(body: dict[str, Any] | None) -> Prepare:
+def _agent_case(body: dict[str, Any] | None, extra: dict[str, str] | None = None) -> Prepare:
     """M6's two draft writes (oaf-api#291).
 
     **The control is reduced, and here is exactly why.** Both routes require ``If-Match`` and
@@ -1634,7 +1634,8 @@ def _agent_case(body: dict[str, Any] | None) -> Prepare:
                 "UPDATE m06_agents.edit_locks SET holder_user_id = %s WHERE agent_id = %s",
                 (holder, _uuid_of(mine)),
             )
-            answer = await send(client, method, bearer, fill(template, {"agent_id": mine}), body)
+            path = fill(template, {"agent_id": mine, **(extra or {})})
+            answer = await send(client, method, bearer, path, body)
             assert (answer.status, answer.code) == (412, "agent.stale_draft"), (
                 template,
                 credential,
@@ -1643,7 +1644,7 @@ def _agent_case(body: dict[str, Any] | None) -> Prepare:
             )
 
         return Setup(
-            mine={},
+            mine=dict(extra or {}),
             targets=_single("agent_id", theirs, "agt", them, (404, "agent.not_found")),
             body=body,
             control=control,
@@ -3746,6 +3747,11 @@ CASES: dict[Key, Case] = {
         "updateAgentDraft", _agent_case({"name": "renamed-by-the-isolation-suite"})
     ),
     ("POST", "/v1/agents/{agent_id}/publish"): Case("publishAgent", _agent_case(None)),
+    # OpenAgenticFramework#35: a published version moved to a newer release generation; the same
+    # wall and precondition as publish (version 1 of the caller's own agent for the control).
+    ("POST", "/v1/agents/{agent_id}/versions/{version}/migrate"): Case(
+        "migrateAgentGeneration", _agent_case(None, {"version": "1"})
+    ),
     ("POST", "/v1/agents/{agent_id}/tests"): Case("createAgentTest", _agent_test_case("create")),
     ("POST", "/v1/agents/{agent_id}/tests/from-run"): Case(
         "createAgentTestFromRun", _agent_test_case("from_run")
