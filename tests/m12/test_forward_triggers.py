@@ -11,8 +11,9 @@ to ``oaf-triggers``' own.
 """
 
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import timedelta
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from typing import Any
 
 import httpx
@@ -41,6 +42,13 @@ SIGNATURE = "v1=" + "5e" * 32
 TIMESTAMP = "1763400000"
 HEADER_KEY = "planted-webhook-header-key-7c1d"
 SERVICE_TOKEN = SecretStr(TOKEN)
+#: A reverse proxy's own address and the network naming it. A real peer is needed: the test
+#: client's default peer is the literal ``testclient``, which parses as no address, so a range
+#: check against it is vacuously false and the test would pass for the wrong reason.
+PROXY = ("10.0.0.9", 50000)
+TRUSTED = (ip_network("10.0.0.0/8"),)
+CALLER = "198.51.100.4"
+OTHER = "198.51.100.5"
 
 
 ACCEPTED = b'{"run_id": "run_1", "status_url": "/v1/runs/run_1"}'
@@ -79,7 +87,13 @@ class CountingIdentity(FakeIdentity):
 
 
 class Setup:
-    def __init__(self, service_token: SecretStr | None = SERVICE_TOKEN) -> None:
+    def __init__(
+        self,
+        service_token: SecretStr | None = SERVICE_TOKEN,
+        *,
+        trusted_proxies: Sequence[IPv4Network | IPv6Network] = (),
+        peer: tuple[str, int] = ("testclient", 50000),
+    ) -> None:
         self.clock = FakeClock()
         self.identity = CountingIdentity(clock=self.clock.now)
         self.triggers = Triggers()
@@ -93,6 +107,7 @@ class Setup:
             release="test",
             http=httpx.AsyncClient(transport=httpx.MockTransport(self.triggers)),
             service_token=service_token,
+            trusted_proxies=trusted_proxies,
         )
         settings = Settings(
             auth_url="http://auth.internal",
@@ -100,7 +115,7 @@ class Setup:
             orchestrator_url="http://orchestrator.internal",
             triggers_url="http://triggers.internal",
         )
-        self.client = TestClient(create_app(settings, gateway=self.gateway))
+        self.client = TestClient(create_app(settings, gateway=self.gateway), client=peer)
 
     def session(self, *, operator: bool = False, second_factor: bool = False) -> tuple[str, Any]:
         user = self.identity.add_user(
@@ -433,3 +448,23 @@ async def test_capped_read_refuses_a_chunk_before_keeping_it(
         assert refused.value.status == 413
         assert all(size <= cap for size in grown), (chunks, grown)
     assert await _read_capped(_Body([b"a" * 1000, b"a" * 24]).request, cap) == b"a" * cap
+
+
+def test_hook_callers_behind_a_trusted_proxy_are_counted_separately() -> None:
+    """P2-G6 behind a reverse proxy: the 1,200 is per forwarded caller once the proxy's network is
+    named, so one sender cannot spend the webhook allowance of every other install tenant."""
+    s = Setup(trusted_proxies=TRUSTED, peer=PROXY)
+    for n in range(1200):
+        assert (n, s.hook(**{"X-Forwarded-For": CALLER}).status_code) == (n, 202)
+    refused = s.hook(**{"X-Forwarded-For": CALLER})
+    assert (refused.status_code, refused.json()["error"]["details"]["scope"]) == (429, "address")
+    assert s.hook(**{"X-Forwarded-For": OTHER}).status_code == 202
+
+
+def test_with_the_setting_unset_hook_callers_on_one_proxy_share_the_1200() -> None:
+    """Today's behaviour, pinned: the header is not read, so both are counted under the proxy."""
+    s = Setup(peer=PROXY)
+    for n in range(1200):
+        assert (n, s.hook(**{"X-Forwarded-For": CALLER}).status_code) == (n, 202)
+    assert s.hook(**{"X-Forwarded-For": CALLER}).status_code == 429
+    assert s.hook(**{"X-Forwarded-For": OTHER}).status_code == 429

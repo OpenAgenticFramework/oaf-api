@@ -275,6 +275,7 @@ from oaf_api.settings import (
     PlatformRootSettingError,
     Settings,
     platform_service_names,
+    trusted_proxy_networks,
 )
 
 logger = logging.getLogger(__name__)
@@ -1061,6 +1062,7 @@ def build_gateway(
         versions=FileApiVersions(versions_text(), "openapi/versions.json"),
         health_check=_database_ping(engine),
         service_token=_read_service_token(settings.service_token_file),
+        trusted_proxies=trusted_proxy_networks(settings),
     )
     return gateway, engine, resolver, reads
 

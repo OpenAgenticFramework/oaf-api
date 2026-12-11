@@ -7,8 +7,9 @@ the operator with a recent second factor. The upstreams are stubs behind an in-m
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from datetime import timedelta
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from typing import Any
 
 import httpx
@@ -30,6 +31,15 @@ from tests.m12.harness import RecordedOrigins
 UI = "https://ui.example.com"
 TOKEN = "planted-service-token-0123456789"
 SERVICE_TOKEN = SecretStr(TOKEN)
+#: A reverse proxy's own address, and the network an operator would name for it. A real peer is
+#: needed: the test client's default peer is the literal ``testclient``, which parses as no
+#: address, so every range check against it is vacuously false and a test would pass for the
+#: wrong reason.
+PROXY = ("10.0.0.9", 50000)
+TRUSTED = (ip_network("10.0.0.0/8"),)
+CALLER = "198.51.100.4"
+OTHER = "198.51.100.5"
+SIGN_IN = "/v1/auth/sign-in-options"
 
 
 async def _streamed(text: str) -> AsyncIterator[bytes]:
@@ -70,7 +80,13 @@ class Upstreams:
 
 
 class Setup:
-    def __init__(self, service_token: SecretStr | None = SERVICE_TOKEN) -> None:
+    def __init__(
+        self,
+        service_token: SecretStr | None = SERVICE_TOKEN,
+        *,
+        trusted_proxies: Sequence[IPv4Network | IPv6Network] = (),
+        peer: tuple[str, int] = ("testclient", 50000),
+    ) -> None:
         self.clock = FakeClock()
         self.identity = FakeIdentity(clock=self.clock.now)
         self.upstreams = Upstreams()
@@ -83,13 +99,14 @@ class Setup:
             release="test",
             http=httpx.AsyncClient(transport=httpx.MockTransport(self.upstreams)),
             service_token=service_token,
+            trusted_proxies=trusted_proxies,
         )
         settings = Settings(
             auth_url="http://auth.internal",
             runner_url="http://runner.internal",
             orchestrator_url="http://orchestrator.internal",
         )
-        self.client = TestClient(create_app(settings, gateway=self.gateway))
+        self.client = TestClient(create_app(settings, gateway=self.gateway), client=peer)
 
     def session(self, *, operator: bool = False, second_factor: bool = False) -> tuple[str, Any]:
         user = self.identity.add_user(
@@ -748,3 +765,59 @@ def test_any_other_auth_call_still_has_its_bearer_resolved(s: Setup) -> None:
         "/v1/auth/switch", headers={**_guarded(), "Authorization": f"Bearer {value}"}, json={}
     )
     assert calls == ["/v1/auth/switch"]
+
+
+# --- the trusted-proxy address (the two address-keyed limits) --------------------------------
+
+
+def _sign_in(s: Setup, forwarded: str | None = None) -> Any:
+    headers = {} if forwarded is None else {"X-Forwarded-For": forwarded}
+    return s.client.get(SIGN_IN, headers=headers)
+
+
+def test_behind_a_trusted_proxy_each_forwarded_caller_gets_its_own_sixty() -> None:
+    """The fault this setting exists for: with every request arriving from the proxy, the 60 a
+    minute is the whole install's allowance, so one caller spends the sign-in page's budget for
+    everybody. With the proxy's network named, each forwarded caller is counted on its own."""
+    s = Setup(trusted_proxies=TRUSTED, peer=PROXY)
+    for n in range(60):
+        assert (n, _sign_in(s, CALLER).status_code) == (n, 200)
+    refused = _sign_in(s, CALLER)
+    assert (refused.status_code, refused.json()["error"]["details"]["scope"]) == (429, "address")
+    # The second caller is not refused by the first's spend, and still has its own whole 60.
+    for n in range(60):
+        assert (n, _sign_in(s, OTHER).status_code) == (n, 200)
+    assert _sign_in(s, OTHER).status_code == 429
+
+
+def test_with_the_setting_unset_two_forwarded_callers_share_one_bucket() -> None:
+    """The same two callers on the same proxy with no ``trusted_proxies``: one allowance between
+    them, counted under the proxy's own address. This is today's behaviour, pinned."""
+    s = Setup(peer=PROXY)
+    for n in range(60):
+        assert (n, _sign_in(s, CALLER).status_code) == (n, 200)
+    assert _sign_in(s, CALLER).status_code == 429
+    assert _sign_in(s, OTHER).status_code == 429
+
+
+def test_a_peer_outside_the_trusted_networks_is_counted_on_its_own_address() -> None:
+    """A caller reaching the API directly cannot name its own bucket: the header is not read, so
+    two forged values are one allowance. The forged values are inside the trusted network on
+    purpose -- values outside it would be refused by the chain walk as well, and the test would
+    then pass whether or not the peer was checked at all."""
+    s = Setup(trusted_proxies=TRUSTED, peer=("203.0.113.7", 50000))
+    for n in range(60):
+        assert (n, _sign_in(s, "10.5.5.5").status_code) == (n, 200)
+    assert _sign_in(s, "10.5.5.5").status_code == 429
+    assert _sign_in(s, "10.6.6.6").status_code == 429
+
+
+def test_the_forward_carries_the_resolved_address_when_the_proxy_is_trusted() -> None:
+    """The gateway gives one answer to one question: what it counts a request under is what it
+    tells a downstream service the caller is."""
+    s = Setup(trusted_proxies=TRUSTED, peer=PROXY)
+    assert _sign_in(s, f"{CALLER}, 10.1.1.1").status_code == 200
+    assert s.upstreams.seen[-1].headers.get_list("x-forwarded-for") == [CALLER]
+    # Junk in the chain is never forwarded either: the peer is sent instead.
+    assert _sign_in(s, "__proto__").status_code == 200
+    assert s.upstreams.seen[-1].headers.get_list("x-forwarded-for") == [PROXY[0]]
