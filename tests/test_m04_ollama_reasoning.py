@@ -43,6 +43,16 @@ def test_the_listing_settles_a_model_that_does_not_think_and_leaves_one_that_doe
     assert modes == {"smollm2:135m": (), "qwen3:0.6b": None}
 
 
+def test_levels_in_a_listing_are_not_read_only_an_answer_from_show_is() -> None:
+    """Were ``/api/tags`` to carry levels, they would skip the ``/api/show`` that checks them."""
+    tags = json.loads(json.dumps(NOW["tags"]))
+    for model in tags["models"]:
+        model["thinking"] = {"values": ["high"]}
+    listed = parse_listing("ollama", json.dumps(tags).encode())
+    assert listed is not None
+    assert {m.name: m.reasoning_modes for m in listed} == {"smollm2:135m": (), "qwen3:0.6b": None}
+
+
 @pytest.mark.parametrize(
     ("capture", "name", "expected"),
     [
@@ -103,6 +113,7 @@ async def test_a_thinking_model_is_asked_even_when_the_listing_said_tools() -> N
     would never learn a thinking model's levels."""
     listed = parse_listing("ollama", json.dumps(NOW["tags"]).encode())
     assert listed is not None
+    assert all(m.tools is not None for m in listed)
     fetch = Ollama({name: answer for name, answer in NOW["show"].items()})
     found = {
         m.name: m for m in await KeyTests(fetch).ollama_capabilities(CTX, TARGET, BASE, listed)
@@ -116,7 +127,9 @@ async def test_a_thinking_model_is_asked_even_when_the_listing_said_tools() -> N
 
 async def test_a_model_whose_show_fails_offers_no_mode() -> None:
     listed = [Listed("qwen3:0.6b", tools=True)]
-    found = await KeyTests(Ollama({})).ollama_capabilities(CTX, TARGET, BASE, listed)
+    fetch = Ollama({})  # every model answers Ollama's 404
+    found = await KeyTests(fetch).ollama_capabilities(CTX, TARGET, BASE, listed)
+    assert [json.loads(r.body or b"")["model"] for r in fetch.sent] == ["qwen3:0.6b"]
     assert found[0].reasoning_modes is None
     (info,) = enrich("ollama", PROVIDER, found)
     assert info.capabilities.reasoning_modes == []

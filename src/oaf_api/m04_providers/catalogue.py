@@ -447,9 +447,17 @@ def _ollama_tools(item: Any) -> bool | None:
 
 #: The thinking levels offered from ``/api/show``'s ``thinking.values``, in the order offered. The
 #: names are the model's own, so anything else is left out rather than stored, and at most
-#: :data:`_OLLAMA_VALUES_READ` values are read: the answer comes from a server the tenant names.
+#: :data:`_OLLAMA_VALUES_READ` values are looked at: the answer is from a server the tenant names.
 _OLLAMA_LEVELS: Final = ("minimal", "low", "medium", "high", "xhigh", "max")
 _OLLAMA_VALUES_READ: Final = 16
+
+
+def _ollama_thinks(item: Any) -> bool | None:
+    """Whether an Ollama answer's ``capabilities`` has ``thinking``; ``None`` when it has none."""
+    capabilities = item.get("capabilities") if isinstance(item, dict) else None
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
+        return None
+    return "thinking" in capabilities
 
 
 def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
@@ -462,13 +470,9 @@ def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
     gives, so it is not a mode. ``None`` is "this answer does not say": ``/api/tags`` never says
     which levels, and an Ollama without thinking metadata does not either.
     """
-    if not isinstance(item, dict):
-        return None
-    capabilities = item.get("capabilities")
-    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
-        return None
-    if "thinking" not in capabilities:
-        return ()
+    thinks = _ollama_thinks(item)
+    if thinks is not True:
+        return None if thinks is None else ()
     thinking = item.get("thinking")
     values = thinking.get("values") if isinstance(thinking, dict) else None
     if not isinstance(values, list):
@@ -538,11 +542,11 @@ def _openrouter_reasoning(item: dict[str, Any], parameters: Any) -> tuple[str, .
 
     The adapter sends the strategy as ``reasoning_effort``, so a model must list that parameter
     and its levels in ``reasoning.supported_efforts``. A model whose listing has no level list has
-    no effort choice (OpenRouter's docs), which is ``()``; ``None`` only when the listing cannot be
-    read at all.
+    no effort choice (OpenRouter's docs), which is ``()``; ``None`` when the entry's
+    ``supported_parameters`` cannot be read, which leaves it to the model table.
     """
     if not isinstance(parameters, list):
-        return None
+        return None  # as with tools: an entry whose parameters cannot be read does not say
     reasoning = item.get("reasoning")
     efforts = reasoning.get("supported_efforts") if isinstance(reasoning, dict) else None
     if "reasoning_effort" not in parameters or not isinstance(efforts, list):
@@ -599,10 +603,12 @@ def parse_listing(kind: ProviderKind, body: bytes) -> list[Listed] | None:
             if kind == "openrouter":
                 found[name] = _openrouter(name, item)
             elif kind == "ollama":
-                # ``/api/tags`` says whether a model thinks, never at which levels, so a thinking
-                # model's modes are left unknown here, for ``/api/show`` to say.
+                # ``/api/tags`` is read for whether a model thinks and never for its levels, so a
+                # thinking model's modes stay unknown here, for ``/api/show`` to say.
                 found[name] = Listed(
-                    name, tools=_ollama_tools(item), reasoning_modes=_ollama_reasoning(item)
+                    name,
+                    tools=_ollama_tools(item),
+                    reasoning_modes=() if _ollama_thinks(item) is False else None,
                 )
             else:
                 found[name] = Listed(name)

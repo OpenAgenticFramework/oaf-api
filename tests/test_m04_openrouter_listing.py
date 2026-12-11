@@ -169,8 +169,10 @@ def test_no_reasoning_mode_is_offered_without_the_reasoning_effort_parameter() -
     """The adapter sends the strategy as ``reasoning_effort``: levels on a model that does not
     take that parameter would be saved and then refused or ignored."""
     by_id = {e["id"]: e for e in json.loads(LISTING)["data"]}
-    parameters = [p for p in by_id[LUNA]["supported_parameters"] if p != "reasoning_effort"]
-    assert _models(_entry(supported_parameters=parameters))[LUNA].capabilities.reasoning_modes == []
+    with_it = by_id[LUNA]["supported_parameters"]
+    without = [p for p in with_it if p != "reasoning_effort"]
+    assert _models(_entry(supported_parameters=with_it))[LUNA].capabilities.reasoning_modes
+    assert _models(_entry(supported_parameters=without))[LUNA].capabilities.reasoning_modes == []
 
 
 @pytest.mark.parametrize("reasoning", [None, "high", [], {"supported_efforts": "high"}])
