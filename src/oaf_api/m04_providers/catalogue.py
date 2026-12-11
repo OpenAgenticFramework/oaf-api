@@ -208,6 +208,7 @@ class Listed:
     rejected: bool = False
     context_window: int | None = None
     tools: bool | None = None
+    reasoning_modes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -482,6 +483,29 @@ def _openrouter_prices(item: dict[str, Any]) -> tuple[Prices, bool]:
     )
 
 
+#: The ``reasoning_effort`` values OpenRouter's parameters page documents, in the order offered.
+#: A model's ``reasoning.supported_efforts`` may also list ``max``, which that page does not, so
+#: ``max`` is not offered: a level that might be refused is worse than one fewer level.
+OPENROUTER_EFFORTS: Final = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+
+def _openrouter_reasoning(item: dict[str, Any], parameters: Any) -> tuple[str, ...] | None:
+    """The reasoning levels OpenRouter lists for this model, as the adapter sends them.
+
+    The adapter sends the strategy as ``reasoning_effort``, so a model must list that parameter
+    and its levels in ``reasoning.supported_efforts``. A model whose listing has no level list has
+    no effort choice (OpenRouter's docs), which is ``()``; ``None`` only when the listing cannot be
+    read at all.
+    """
+    if not isinstance(parameters, list):
+        return None
+    reasoning = item.get("reasoning")
+    efforts = reasoning.get("supported_efforts") if isinstance(reasoning, dict) else None
+    if "reasoning_effort" not in parameters or not isinstance(efforts, list):
+        return ()
+    return tuple(level for level in OPENROUTER_EFFORTS if level in efforts)
+
+
 def _openrouter(name: str, item: dict[str, Any]) -> Listed:
     window = item.get("context_length")
     parameters = item.get("supported_parameters")
@@ -493,6 +517,7 @@ def _openrouter(name: str, item: dict[str, Any]) -> Listed:
         # ``type``, not ``isinstance``: ``true`` is an ``int`` and not a context window.
         context_window=window if type(window) is int and 0 < window <= _INT4_MAX else None,
         tools="tools" in parameters if isinstance(parameters, list) else None,
+        reasoning_modes=_openrouter_reasoning(item, parameters),
     )
 
 
@@ -555,6 +580,10 @@ def enrich(
         )
         if model.tools is not None:
             capabilities = capabilities.model_copy(update={"tools": model.tools})
+        if model.reasoning_modes is not None:
+            capabilities = capabilities.model_copy(
+                update={"reasoning_modes": list(model.reasoning_modes)}
+            )
         known = entry.prices if entry is not None and not model.rejected else (None, None, None)
         prices = [p if p is not None else k for p, k in zip(model.prices, known, strict=True)]
         window = model.context_window

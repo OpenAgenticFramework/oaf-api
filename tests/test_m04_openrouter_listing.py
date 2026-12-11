@@ -143,6 +143,41 @@ def test_a_context_window_that_is_not_one_is_unknown(window: Any) -> None:
     assert model.price_per_input_token == Decimal("0.0000001")
 
 
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # Listed as max, xhigh, high, medium, low, none: all but max, in order.
+        (LUNA, ["none", "low", "medium", "high", "xhigh"]),
+        ("openai/gpt-6.2-astra", ["low", "medium", "high", "xhigh"]),
+        ("~google/gemini-neon-latest", ["low", "medium", "high", "xhigh"]),
+        # No reasoning at all, and a reasoning block with no level list: no effort choice.
+        ("sao10k/l3-lunaris-8b", []),
+        ("google/gemma-4-31b-it:free", []),
+        # The router itself lists reasoning_effort but names no levels of its own.
+        ("openrouter/auto", []),
+    ],
+)
+def test_the_reasoning_modes_are_the_levels_the_listing_names(
+    name: str, expected: list[str]
+) -> None:
+    """An agent can pick only a mode its model lists, and publish trusts the list, so a level is
+    offered only when OpenRouter names it and the documented ``reasoning_effort`` takes it."""
+    assert _models()[name].capabilities.reasoning_modes == expected
+
+
+def test_no_reasoning_mode_is_offered_without_the_reasoning_effort_parameter() -> None:
+    """The adapter sends the strategy as ``reasoning_effort``: levels on a model that does not
+    take that parameter would be saved and then refused or ignored."""
+    by_id = {e["id"]: e for e in json.loads(LISTING)["data"]}
+    parameters = [p for p in by_id[LUNA]["supported_parameters"] if p != "reasoning_effort"]
+    assert _models(_entry(supported_parameters=parameters))[LUNA].capabilities.reasoning_modes == []
+
+
+@pytest.mark.parametrize("reasoning", [None, "high", [], {"supported_efforts": "high"}])
+def test_a_reasoning_block_that_cannot_be_read_offers_no_mode(reasoning: Any) -> None:
+    assert _models(_entry(reasoning=reasoning))[LUNA].capabilities.reasoning_modes == []
+
+
 @pytest.mark.parametrize("parameters", [None, "tools", {}])
 def test_unstated_tool_support_is_the_kinds_fallback(parameters: Any) -> None:
     assert _models(_entry(supported_parameters=parameters))[LUNA].capabilities.tools is True
