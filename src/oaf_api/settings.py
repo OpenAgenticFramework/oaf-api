@@ -2,6 +2,7 @@
 # Copyright 2026 AInvirion - Xpertians
 
 from importlib.metadata import version as package_version
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -150,6 +151,18 @@ class Settings(BaseSettings):
     rate_limit_per_address: int = Field(default=60, ge=1)
     # /v1/hooks/* per client address (P2-G6), in place of the unauthenticated limit above.
     rate_limit_per_hook_address: int = Field(default=1200, ge=1)
+    # The networks a reverse proxy in front of this API sits on (comma-separated CIDRs, e.g.
+    # ``10.0.0.0/8,fd00::/8``), for the two address-keyed limits above. **Empty by default**, and
+    # while it is empty ``X-Forwarded-For`` is never read, so the default install behaves exactly
+    # as it did with no setting at all. Set it only once a proxy the operator controls is the only
+    # way a request reaches this process: a request that can arrive directly from an address in
+    # these networks can then choose the address it is counted under. A comma-separated string
+    # rather than ``list[str]`` because pydantic-settings reads a list from the environment as
+    # JSON, so ``OAF_TRUSTED_PROXIES=10.0.0.0/8`` would refuse to start; this mirrors
+    # ``platform_service_names_extra`` above. ``trusted_proxy_networks`` parses it, and an entry
+    # that is not a network refuses the start rather than being dropped -- a typo'd CIDR that
+    # parses to nothing would leave the operator believing the feature is on.
+    trusted_proxies: str = ""
     version: str = Field(default_factory=lambda: package_version("oaf-api"))
     # The platform publisher's root (M05 R15, Gaps 5; oaf-api#41): pinned by default with ``oaf``
     # approved for it, so the built-in package ``oaf/builtin`` installs. Its fingerprint comes
@@ -186,6 +199,14 @@ class Settings(BaseSettings):
     # the deletion bound the tenant-deletion screen states is P + R, "plus G, which is hours"
     # (point 6), so a G in days would make that bound wrong.
     master_key_grace_hours: int = Field(default=6, ge=1, le=23)
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _parsable_trusted_proxies(cls, value: str) -> str:
+        # Refused here as well as in ``trusted_proxy_networks`` so a typo is a start failure
+        # naming the entry, wherever the networks are first asked for.
+        _parse_trusted_proxies(value)
+        return value
 
     @field_validator("allowed_origins")
     @classmethod
@@ -297,6 +318,31 @@ def _read_password(path: Path, env: str = PASSWORD_FILE_ENV) -> str:
     if not value:
         raise DatabaseSettingError(f"{env}: {path} is empty")
     return value
+
+
+def _parse_trusted_proxies(value: str) -> tuple[IPv4Network | IPv6Network, ...]:
+    """``trusted_proxies`` as networks. Raises ``ValueError`` naming the entry that is not one."""
+    networks = []
+    for entry in value.split(","):
+        text = entry.strip()
+        if not text:
+            continue
+        try:
+            networks.append(ip_network(text, strict=False))
+        except ValueError:
+            raise ValueError(f"trusted_proxies: {text!r} is not an IP network") from None
+    return tuple(networks)
+
+
+def trusted_proxy_networks(settings: Settings) -> tuple[IPv4Network | IPv6Network, ...]:
+    """The networks a request may be allowed to name its own address through (M12 section 2a point
+    5). Empty unless the operator configured ``trusted_proxies``, and while it is empty the
+    gateway never reads ``X-Forwarded-For``.
+
+    A host address with no prefix (``10.0.0.7``) is a one-address network, so an operator can name
+    a single proxy without writing ``/32``; ``strict=False`` also accepts ``10.0.0.7/8``, whose
+    host bits are set, rather than refusing a form every other tool reads."""
+    return _parse_trusted_proxies(settings.trusted_proxies)
 
 
 def platform_service_names(settings: Settings) -> frozenset[str]:

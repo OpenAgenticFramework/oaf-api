@@ -9,13 +9,15 @@ oaf-api#102. Each process logs in as its own role from the password file bootstr
 import os
 import subprocess
 import sys
+from ipaddress import ip_network
 from pathlib import Path
 
 import pytest
 from psycopg.conninfo import conninfo_to_dict
+from pydantic import ValidationError
 
 from oaf_api.app import create_app
-from oaf_api.settings import DatabaseSettingError, Settings
+from oaf_api.settings import DatabaseSettingError, Settings, trusted_proxy_networks
 
 _DB_ENV = (
     "OAF_ENV",
@@ -236,3 +238,38 @@ def test_an_unreadable_notify_password_file_is_refused_and_named(tmp_path: Path)
     settings = Settings(notify_password_file=tmp_path / "absent.password")
     with pytest.raises(DatabaseSettingError, match="OAF_NOTIFY_PASSWORD_FILE"):
         settings.notify_conninfo()
+
+
+def test_trusted_proxies_is_unset_by_default() -> None:
+    """The opt-in trusted-proxy setting: empty unless an operator names a network, and empty is
+    what keeps ``X-Forwarded-For`` unread on an install reached directly."""
+    assert Settings().trusted_proxies == ""
+    assert trusted_proxy_networks(Settings()) == ()
+
+
+def test_trusted_proxies_reads_a_comma_string_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A comma-separated string, not ``list[str]``: pydantic-settings reads a list from the
+    environment as JSON, so the plain CIDR an operator writes would refuse the start."""
+    monkeypatch.setenv("OAF_TRUSTED_PROXIES", "10.0.0.0/8, fd00::/8 ,172.18.0.7")
+    assert trusted_proxy_networks(Settings()) == (
+        ip_network("10.0.0.0/8"),
+        ip_network("fd00::/8"),
+        ip_network("172.18.0.7/32"),
+    )
+
+
+def test_a_trusted_proxy_entry_whose_host_bits_are_set_is_accepted() -> None:
+    assert trusted_proxy_networks(Settings(trusted_proxies="10.1.2.3/8")) == (
+        ip_network("10.0.0.0/8"),
+    )
+
+
+def test_an_unparseable_trusted_proxy_entry_is_refused_and_named() -> None:
+    """Refused at startup rather than dropped: a typo'd CIDR that parses to nothing would leave
+    the operator believing the feature is on."""
+    with pytest.raises(ValidationError, match="10.0.0/8"):
+        Settings(trusted_proxies="10.0.0.0/8,10.0.0/8")
+    with pytest.raises(ValidationError, match="not an IP network"):
+        Settings(trusted_proxies="the-proxy.internal")

@@ -18,7 +18,9 @@ What it puts in front of every mounted module router and every forwarded path:
    ``X-OAF-Auth: 1`` (``auth.auth_header_required``), before anything else runs.
 5. **Rate limits**: a credential's requests count toward its API key and tenant limits in Postgres;
    a request with no credential counts toward its client address's limit. 429 ``api.rate_limited``
-   with ``Retry-After`` and ``details`` ``{scope, retry_after_seconds}``.
+   with ``Retry-After`` and ``details`` ``{scope, retry_after_seconds}``. The address is the
+   transport peer unless ``trusted_proxies`` names the network a reverse proxy sits on
+   (``client_address``); unset, ``X-Forwarded-For`` is never read.
 6. **Version headers**: ``Deprecation`` and ``Sunset`` on every response of a deprecated version.
 
 ``forward`` serves a path prefix from another process (Ruling I3): ``/v1/auth/`` to ``oaf-auth`` and
@@ -31,6 +33,7 @@ limit (P2-G6).
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
+from ipaddress import IPv4Network, IPv6Network
 from typing import Any, Protocol, cast
 from urllib.parse import quote
 
@@ -65,6 +68,7 @@ from starlette.routing import compile_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from oaf_api.cookieless import cookieless, cookieless_client
+from oaf_api.m12_outside_doors.client_address import client_address
 from oaf_api.m12_outside_doors.rate_limit import (
     DEFAULT_RATE_LIMIT_PER_HOOK_ADDRESS,
     AddressRateLimiter,
@@ -246,6 +250,7 @@ class ApiGateway:
         http: httpx.AsyncClient | None = None,
         service_token: SecretStr | None = None,
         hook_limiter: AddressRateLimiter | None = None,
+        trusted_proxies: Sequence[IPv4Network | IPv6Network] = (),
     ) -> None:
         from oaf_api.m12_outside_doors.versions import first_release
 
@@ -257,6 +262,10 @@ class ApiGateway:
         self.hook_limiter = hook_limiter or AddressRateLimiter(
             clock, per_address=DEFAULT_RATE_LIMIT_PER_HOOK_ADDRESS
         )
+        # The networks ``X-Forwarded-For`` is believed from (``settings.trusted_proxies``).
+        # **Empty here on purpose**: with no proxy configured the header is never read, so an
+        # install that is reached directly behaves as it did before the setting existed.
+        self.trusted_proxies = tuple(trusted_proxies)
         self.clock = clock
         self.release = release
         self.versions = versions or first_release()
@@ -415,8 +424,7 @@ class ApiGateway:
         async def endpoint(request: Request) -> Response:
             _refuse_dot_segments(request.scope["path"])
             request.scope[FORWARDED_OPERATION] = _operation_of(declared, request.scope)
-            address = request.client.host if request.client is not None else "unknown"
-            await self.hook_limiter.check(address)
+            await self.hook_limiter.check(self.client_address(request))
             return await self._proxy(
                 request,
                 upstream,
@@ -501,12 +509,18 @@ class ApiGateway:
         request.state.oaf_resolved = True
         return ctx
 
+    def client_address(self, request: Request) -> str:
+        """The address this request is counted under (M12 section 2a point 5): the transport peer,
+        or what a trusted proxy says when ``trusted_proxies`` names the network it is on. The one
+        read of the caller's address in the gateway, so the two address-keyed limits and the
+        forwarded header cannot drift apart."""
+        return client_address(request, self.trusted_proxies)
+
     async def _limit(self, request: Request, ctx: TenantContext | None) -> None:
         if ctx is not None:
             await self.rate_limiter.check(ctx)
             return
-        address = request.client.host if request.client is not None else "unknown"
-        await self.address_limiter.check(address)
+        await self.address_limiter.check(self.client_address(request))
 
     async def _gate(self, request: Request) -> AsyncIterator[None]:
         """In front of every mounted route: the auth-origin check on M01's guarded operations,
@@ -578,7 +592,9 @@ class ApiGateway:
         headers.extend(extra.items())
         headers.append((REQUEST_ID_HEADER, request_id_of(request)))
         if request.client is not None:
-            headers.append(("X-Forwarded-For", request.client.host))
+            # The resolved address, so the gateway never gives two answers to one question: what
+            # it counts a request under is what it tells a downstream service the caller is.
+            headers.append(("X-Forwarded-For", self.client_address(request)))
         url = upstream.rstrip("/") + quote(request.scope["path"])
         if httpx.URL(url).path != httpx.URL(upstream).path.rstrip("/") + request.scope["path"]:
             # Whatever the client would change, the path checked must be the path forwarded.
