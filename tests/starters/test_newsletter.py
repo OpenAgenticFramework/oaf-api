@@ -35,7 +35,7 @@ VALUES: dict[str, Any] = {
 
 def built(kind: str = "gmail", language: Language = "en", **change: Any) -> Built:
     checked = check_values(NEWSLETTER.starter, {**VALUES, **change})
-    return NEWSLETTER.build(checked, {"connection_id": kind}, MODEL, language)
+    return NEWSLETTER.build(checked, {"connection_id": kind}, MODEL, language, "usr_" + "1" * 32)
 
 
 def graph_of(made: Built) -> WorkflowGraph:
@@ -49,17 +49,37 @@ def settings(made: Built, node: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize("kind", sorted(SEND_TOOLS))
 @pytest.mark.parametrize("language", ["en", "es"])
-def test_the_graph_has_no_problems(kind: str, language: Language) -> None:
-    made = built(kind, language)
+@pytest.mark.parametrize("auto_send", [False, True])
+def test_the_graph_has_no_problems(kind: str, language: Language, auto_send: bool) -> None:
+    made = built(kind, language, auto_send=auto_send)
     assert validate(graph_of(made), CATALOGUE_V1, library=CelExpressionLibrary()) == []
     assert settings(made, "send")["tool"]["tool_id"] == SEND_TOOLS[kind]
 
 
 def test_it_asks_before_sending_unless_turned_off() -> None:
-    asks = settings(built(), "send")
-    assert (asks["approval_off"], asks["safe_after_untrusted"]) == (False, False)
-    sends = settings(built(auto_send=True), "send")
-    assert (sends["approval_off"], sends["safe_after_untrusted"]) == (True, True)
+    def into_send(made: Built) -> list[tuple[str, str]]:
+        return [(e.from_node, e.from_port) for e in graph_of(made).edges if e.to_node == "send"]
+
+    assert into_send(built()) == [("approve", "approved")]
+    assert into_send(built(auto_send=True)) == [("write", "main")]
+    assert "approve" not in [n.id for n in graph_of(built(auto_send=True)).nodes]
+
+
+def test_the_approval_shows_the_issue_to_who_made_it_and_lapses_to_no() -> None:
+    asks = settings(built(), "approve")
+    assert asks["description"] == "{{ item.answer }}"
+    assert asks["recipients"] == ["usr_" + "1" * 32]
+    assert asks["deadline_outcome"] == "reject" and asks["deadline_s"] < 24 * 60 * 60
+    assert VALUES["name"] in asks["subject"]
+    limit = built().settings.max_run_time_s
+    assert limit is not None and asks["deadline_s"] < limit  # past the limit the run fails
+
+
+def test_an_api_key_names_nobody_and_a_long_name_still_fits() -> None:
+    checked = check_values(NEWSLETTER.starter, {**VALUES, "name": "n" * 120})
+    made = NEWSLETTER.build(checked, {"connection_id": "gmail"}, MODEL, "es", None)
+    assert "recipients" not in settings(made, "approve")
+    assert validate(graph_of(made), CATALOGUE_V1, library=CelExpressionLibrary()) == []
 
 
 def test_a_title_with_quotes_and_every_address_reach_the_email() -> None:

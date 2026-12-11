@@ -9,10 +9,10 @@ a secret or the id of a connection, a provider or an agent.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from oaf_kernel.contracts.m08_workflows import WorkflowGraph
+from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from pydantic import BaseModel, ConfigDict, Field
 
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
@@ -109,10 +109,12 @@ class Built:
     description: str
     agents: dict[str, AgentDraft]
     graph: Callable[[dict[str, str]], WorkflowGraph] | None
+    settings: WorkflowSettings = field(default_factory=WorkflowSettings)
 
 
-#: ``(checked values, connection kind by field name, model, language)`` to what is created.
-Build = Callable[[dict[str, Any], dict[str, str], AgentModelChoice, Language], Built]
+#: ``(checked values, connection kind by field name, model, language, user id)`` to what is created.
+#: The user is who fills the form, or None for an API key.
+Build = Callable[[dict[str, Any], dict[str, str], AgentModelChoice, Language, str | None], Built]
 
 
 @dataclass(frozen=True)

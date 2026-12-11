@@ -4,11 +4,14 @@
 """The newsletter starter: read RSS feeds once a day, sort the new stories by topic, write an
 issue and email it (oaf-api#92).
 
-schedule -> feeds (one item each) -> reader agent -> collect -> writer -> email
+schedule -> feeds (one item each) -> reader agent -> collect -> writer -> approval -> email
 
 ``collect`` drops what is older than a day and what two feeds share, and returns nothing when there
 is no news, so no email is sent. A feed that fails is left out and the issue says so; when every
 feed fails the run fails.
+
+The approval is a step of its own and not the email tool's, because only a step can show the issue
+to whoever approves it (oaf-api#95). "Send without asking me" leaves the step out.
 
 The email goes out through ``tool.call`` and not ``output.message``, which takes one address only.
 """
@@ -25,6 +28,7 @@ from oaf_kernel.contracts.m08_workflows import (
     NodeKindRef,
     Position,
     WorkflowGraph,
+    WorkflowSettings,
 )
 from oaf_kernel.errors import ApiError
 
@@ -148,7 +152,8 @@ _READER = {
 _WRITER = {
     "en": "You write a short email newsletter from the stories in the task, which is JSON. Write "
     "in English, in plain text: no Markdown, no HTML. Start with one friendly sentence that names "
-    "no day or date. Then, for each topic that has stories, the topic in capitals on its own "
+    "no day, date, week or other period. "
+    "Then, for each topic that has stories, the topic in capitals on its own "
     "line, and for each story its title, one sentence about it and its link, each on its own "
     "line, with an empty line between stories. Use only the stories given and keep every link "
     "exactly as it is. If feeds_not_read is above 0, end with one line saying how many feeds "
@@ -156,7 +161,8 @@ _WRITER = {
     "Reply with the newsletter only.",
     "es": "Escribes un boletín corto por correo con las noticias de la tarea, que es JSON. "
     "Escribe en español, en texto simple: sin Markdown ni HTML. Empieza con una frase amable que "
-    "no nombre día ni fecha. Luego, por cada tema con noticias, el tema en mayúsculas en su "
+    "no nombre día, fecha, semana ni otro periodo. "
+    "Luego, por cada tema con noticias, el tema en mayúsculas en su "
     "propia línea, y por cada noticia su título, una frase sobre ella y su enlace, cada uno en su "
     "línea, con una línea vacía entre noticias. Usa solo las noticias dadas y deja cada enlace "
     "tal como está. Si feeds_not_read es mayor que 0, termina con una línea que diga cuántas "
@@ -165,6 +171,11 @@ _WRITER = {
 }
 _OTHER = {"en": "Other", "es": "Otros"}
 _READER_NAME = {"en": "{name}: feed reader", "es": "{name}: lector de fuentes"}
+_ASK = {"en": "Send this issue of {name}?", "es": "¿Enviar este número de {name}?"}
+#: An issue nobody answers is dropped before the next one is due. The deadline must fall inside
+#: the run's time limit, so the run gets a day.
+_ASK_FOR_S = 23 * 60 * 60
+_RUN_FOR_S = 24 * 60 * 60
 _DESCRIPTION = {
     "en": "Reads the feeds once a day, sorts the new stories by topic and emails an issue.",
     "es": "Lee las fuentes una vez al día, ordena las noticias por tema y envía un boletín.",
@@ -247,10 +258,10 @@ def _node(name: str, slug: str, settings: dict[str, Any], mode: str, x: int, **m
     )
 
 
-def _edge(source: str, target: str, task: str | None = None) -> Edge:
+def _edge(source: str, target: str, task: str | None = None, port: str = "main") -> Edge:
     return Edge(
         from_node=source,
-        from_port="main",
+        from_port=port,
         to_node=target,
         to_port="main",
         mapping=None if task is None else Mapping(fields={"task": task}),
@@ -258,11 +269,29 @@ def _edge(source: str, target: str, task: str | None = None) -> Edge:
 
 
 def build(
-    values: dict[str, Any], kinds: dict[str, str], model: AgentModelChoice, language: Language
+    values: dict[str, Any],
+    kinds: dict[str, str],
+    model: AgentModelChoice,
+    language: Language,
+    user_id: str | None,
 ) -> Built:
     feeds: list[str] = values["feeds"]
     unattended: bool = values["auto_send"]
     rows = repr([{"url": feed} for feed in feeds])
+    ask = _node(
+        "approve",
+        "human.approval",
+        {
+            "subject": _ASK[language].format(name=values["name"])[:200],
+            "description": "{{ item.answer }}",
+            "deadline_s": _ASK_FOR_S,
+            "deadline_outcome": "reject",
+            # With nobody named, a scheduled run has no one to ask.
+            **({} if user_id is None else {"recipients": [user_id]}),
+        },
+        "per_item",
+        1100,
+    )
 
     def graph(agents: dict[str, str]) -> WorkflowGraph:
         return WorkflowGraph(
@@ -299,6 +328,7 @@ def build(
                     "per_item",
                     880,
                 ),
+                *([] if unattended else [ask]),
                 _node(
                     "send",
                     "tool.call",
@@ -315,11 +345,12 @@ def build(
                                 "body": "item.answer",
                             }
                         },
-                        "approval_off": unattended,
-                        "safe_after_untrusted": unattended,
+                        # The approval step has asked already, unless turned off.
+                        "approval_off": True,
+                        "safe_after_untrusted": True,
                     },
                     "per_item",
-                    1100,
+                    1100 if unattended else 1320,
                 ),
             ],
             edges=[
@@ -327,7 +358,11 @@ def build(
                 _edge("feeds", "read", "item.url"),
                 _edge("read", "collect"),
                 _edge("collect", "write", "item.text"),
-                _edge("write", "send"),
+                *(
+                    [_edge("write", "send")]
+                    if unattended
+                    else [_edge("write", "approve"), _edge("approve", "send", port="approved")]
+                ),
             ],
         )
 
@@ -348,6 +383,7 @@ def build(
             )
         },
         graph=graph,
+        settings=WorkflowSettings(max_run_time_s=None if unattended else _RUN_FOR_S),
     )
 
 

@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 from oaf_kernel.context import CredentialKind, TenantContext
 from oaf_kernel.contracts.m04_providers import ModelDefaults
-from oaf_kernel.contracts.m08_workflows import WorkflowGraph
+from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from oaf_kernel.errors import ApiError
 
 from oaf_api.m06_agents.types import Agent, AgentDraftChange, AgentModelChoice
@@ -50,6 +50,7 @@ class Workflows(Protocol):
         *,
         description: str = "",
         graph: WorkflowGraph | None = None,
+        settings: WorkflowSettings | None = None,
     ) -> Workflow: ...
 
 
@@ -121,7 +122,8 @@ class Starters:
         if default is None:
             raise refused("model", "no_default_model")
         model = AgentModelChoice(provider_id=default.provider_id, model_name=default.model_name)
-        built = spec.build(checked, kinds, model, language)
+        user_id = ctx.actor.id if ctx.actor.kind == "user" else None
+        built = spec.build(checked, kinds, model, language, user_id)
         made: dict[str, str] = {}
         try:
             for key, draft in built.agents.items():
@@ -131,7 +133,11 @@ class Starters:
             workflow = None
             if built.graph is not None:
                 workflow = await self._workflows.create_workflow(
-                    ctx, built.name, description=built.description, graph=built.graph(made)
+                    ctx,
+                    built.name,
+                    description=built.description,
+                    graph=built.graph(made),
+                    settings=built.settings,
                 )
         except BaseException:
             await self._undo(ctx, list(made.values()))
