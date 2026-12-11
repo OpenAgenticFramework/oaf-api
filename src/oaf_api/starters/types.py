@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""What a starter is, and what the three routes answer (oaf-api#92).
+
+A starter is a tested agent or workflow with blanks. Using one fills the blanks and creates
+ordinary drafts that belong to the person; nothing links them back to the starter. It never holds
+a secret or the id of a connection, a provider or an agent.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from oaf_kernel.contracts.m08_workflows import WorkflowGraph
+from pydantic import BaseModel, ConfigDict, Field
+
+from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
+
+__all__ = [
+    "AgentDraft",
+    "Built",
+    "Language",
+    "LocalText",
+    "Starter",
+    "StarterField",
+    "StarterPage",
+    "StarterSpec",
+    "UseStarterRequest",
+    "UsedStarter",
+]
+
+Language = Literal["en", "es"]
+FieldKind = Literal[
+    "text", "text_list", "url_list", "email_list", "time", "time_zone", "connection", "switch"
+]
+
+
+class LocalText(BaseModel):
+    """One text in the platform's two languages."""
+
+    model_config = ConfigDict(frozen=True)
+
+    en: str = Field(min_length=1)
+    es: str = Field(min_length=1)
+
+
+class StarterField(BaseModel):
+    """One blank of the form."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    kind: FieldKind
+    label: LocalText
+    help: LocalText | None = None
+    required: bool = True
+    #: The most entries a list takes.
+    max_items: int | None = None
+    #: The connection kinds a ``connection`` field accepts.
+    connection_kinds: tuple[str, ...] = ()
+
+
+class Starter(BaseModel):
+    """One starter as ``listStarters`` and ``getStarter`` answer it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    slug: str = Field(pattern=r"^[a-z][a-z0-9-]{1,63}$")
+    kind: Literal["agent", "workflow"]
+    title: LocalText
+    summary: LocalText
+    fields: tuple[StarterField, ...]
+
+
+class StarterPage(BaseModel):
+    items: list[Starter]
+
+
+class UseStarterRequest(BaseModel):
+    """The filled form: each field's value by the field's ``name``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    values: dict[str, Any] = Field(max_length=50)
+
+
+class UsedStarter(BaseModel):
+    """The drafts that were created. An agent in ``agent_ids`` is published before the workflow
+    that uses it can be tested."""
+
+    workflow_id: str | None
+    agent_ids: list[str]
+
+
+@dataclass(frozen=True)
+class AgentDraft:
+    """An agent to create; the graph refers to it by the ``key`` it is listed under."""
+
+    name: str
+    change: AgentDraftChange
+
+
+@dataclass(frozen=True)
+class Built:
+    """A starter with its blanks filled. ``graph`` is called with each agent's new id by key."""
+
+    name: str
+    description: str
+    agents: dict[str, AgentDraft]
+    graph: Callable[[dict[str, str]], WorkflowGraph] | None
+
+
+#: ``(checked values, connection kind by field name, model, language)`` to what is created.
+Build = Callable[[dict[str, Any], dict[str, str], AgentModelChoice, Language], Built]
+
+
+@dataclass(frozen=True)
+class StarterSpec:
+    starter: Starter
+    build: Build

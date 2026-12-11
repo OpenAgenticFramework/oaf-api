@@ -142,6 +142,10 @@ NOT_A_TENANT_ID: dict[Key, str] = {
         "the setting it writes is the caller's own workspace's row, behind the wall, admin "
         "session only (OpenAgenticFramework#598)"
     ),
+    ("POST", "/v1/starters/{slug}/use"): (
+        "a starter the platform ships, the same for every tenant; the drafts it creates are the "
+        "caller's own workspace's, through M6 and M8 behind the wall (oaf-api#92)"
+    ),
     ("DELETE", "/v1/operator/approved-publishers/{publisher}"): (
         "a publisher slug of the installation's trust policy (m05_tools.approved_publishers, no "
         "tenant column); operator-only, and the definer refuses any other credential (oaf-api#41)"

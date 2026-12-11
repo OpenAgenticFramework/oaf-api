@@ -277,6 +277,8 @@ from oaf_api.settings import (
     platform_service_names,
     trusted_proxy_networks,
 )
+from oaf_api.starters.routes import install_starters
+from oaf_api.starters.service import Starters
 
 logger = logging.getLogger(__name__)
 
@@ -1808,6 +1810,8 @@ def create_app(
             runs=None if runs_client is None else _OrchestratorTestRuns(runs_client),
         )
         install_workflows(gateway, workflows, samples, previews, workflow_migrations)
+        # The ready-made agents and workflows (oaf-api#92), created through M6 and M8.
+        install_starters(gateway, Starters(agents, workflows, connections, models))
         # M8's tests (oaf-api#60): test runs through M9 under the caller's credential, over the
         # same client as M6's; without the service token the routes that start a run answer 503.
         workflow_tests = PostgresWorkflowTests(

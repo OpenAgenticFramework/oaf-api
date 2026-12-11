@@ -89,7 +89,7 @@ ISOLATION = "tests/isolation"
 SHARDS = 3
 
 PACKAGE = "oaf_api"
-FEATURE = re.compile(r"^src/oaf_api/(m\d\d_\w+|events|scheduler)/")
+FEATURE = re.compile(r"^src/oaf_api/(m\d\d_\w+|events|scheduler|starters)/")
 FACTORIES = frozenset({"src/oaf_api/app.py", "src/oaf_api/auth_app.py"})
 # Feature directories treated as shared all the same: the gateway every request passes through.
 SHARED = ("src/oaf_api/m12_outside_doors/",)
