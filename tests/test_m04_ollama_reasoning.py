@@ -44,7 +44,7 @@ def test_the_listing_settles_a_model_that_does_not_think_and_leaves_one_that_doe
 
 
 def test_levels_in_a_listing_are_not_read_only_an_answer_from_show_is() -> None:
-    """Were ``/api/tags`` to carry levels, they would skip the ``/api/show`` that checks them."""
+    """Levels in ``/api/tags`` are ignored, so a thinking model is still left for ``/api/show``."""
     tags = json.loads(json.dumps(NOW["tags"]))
     for model in tags["models"]:
         model["thinking"] = {"values": ["high"]}

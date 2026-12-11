@@ -453,7 +453,8 @@ _OLLAMA_VALUES_READ: Final = 16
 
 
 def _ollama_thinks(item: Any) -> bool | None:
-    """Whether an Ollama answer's ``capabilities`` has ``thinking``; ``None`` when it has none."""
+    """Whether an Ollama answer's ``capabilities`` has ``thinking``; ``None`` when the answer has
+    no readable ``capabilities`` at all."""
     capabilities = item.get("capabilities") if isinstance(item, dict) else None
     if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
         return None
@@ -464,11 +465,12 @@ def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
     """The reasoning modes an Ollama answer gives a model, as ``reasoning_effort`` takes them.
 
     Measured on Ollama 0.40.21: a model without ``thinking`` in ``capabilities`` answers 400 to any
-    ``reasoning_effort``, so it offers none. A model with it lists ``thinking.values`` in
-    ``/api/show``: ``false`` is offered as ``none``, which turns thinking off, and a named level
-    (``low``) as itself. ``true`` is what leaving the setting at the model's default already
-    gives, so it is not a mode. ``None`` is "this answer does not say": ``/api/tags`` never says
-    which levels, and an Ollama without thinking metadata does not either.
+    ``reasoning_effort``, so it offers none. A model with it may list ``thinking.values`` in
+    ``/api/show`` (one without them offers none, as ``None``): ``false`` is offered as ``none``,
+    which turns thinking off, and a named level (``low``) as itself. ``true`` is what leaving the
+    setting at the model's default already gives, so it is not a mode. ``None`` is "this answer
+    does not say": ``/api/tags`` never says which levels, and an Ollama without thinking metadata
+    does not either.
     """
     thinks = _ollama_thinks(item)
     if thinks is not True:
