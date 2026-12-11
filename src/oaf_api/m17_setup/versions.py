@@ -30,11 +30,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-import httpx
 from oaf_kernel.contracts.m10_runner import MAX_IMAGE_QUERIES, RunningImages, RunningImagesQuery
 from oaf_kernel.errors import ApiError
 from oaf_kernel.internal import call_deadline
-from pydantic import ValidationError
 
 log = logging.getLogger(__name__)
 
@@ -130,8 +128,8 @@ class RunningReads(Protocol):
 
 async def ask_running(runner: RunningReads | None, images: Sequence[str]) -> RunningImages | None:
     """The runner's answer, or ``None`` when it cannot be had: no client (no service token), no
-    answer in time, a refusal, a transport failure or an answer that does not validate. Logged by
-    type and status only."""
+    answer in time, a refusal, a transport failure, an answer that does not validate, or any other
+    failure of the call. Logged in one line by type and status only, never raised."""
     if runner is None:
         return None
     token = call_deadline.set(time.time() + RUNNING_DEADLINE_S)
@@ -143,7 +141,7 @@ async def ask_running(runner: RunningReads | None, images: Sequence[str]) -> Run
         )
     except ApiError as exc:
         failure = f"answered {exc.status} {exc.code}"
-    except (httpx.HTTPError, ValidationError, TimeoutError) as exc:
+    except Exception as exc:  # noqa: BLE001 - nothing the runner does may break the page
         failure = f"failed with {type(exc).__name__}"
     finally:
         call_deadline.reset(token)
@@ -158,8 +156,12 @@ def _by_digest(name: str, image: str, running: RunningImages | None) -> tuple[St
         return "not_reported", None
     containers = [s.digests for s in running.services if s.service == name]
     if containers:
-        other = next((d for d in containers if digest not in d), None)
-        return ("matches", digest) if other is None else ("differs", other[0])
+        if all(digest in d for d in containers):
+            return "matches", digest
+        # The digest shown is one a differing container runs, never the pin's. A container whose
+        # image has no digest differs with none shown: unknown is never a match.
+        shown = next((x for d in containers if digest not in d for x in d if x != digest), None)
+        return "differs", shown
     held = {i.digest: i.present for i in running.images}
     if digest not in held:
         return "not_reported", None

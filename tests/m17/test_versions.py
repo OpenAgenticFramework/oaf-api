@@ -126,6 +126,34 @@ def test_a_service_with_one_container_on_another_image_differs() -> None:
     assert _rows(running)["runner"] == ("differs", OTHER)
 
 
+def test_a_differing_service_never_shows_the_pin_as_what_it_runs() -> None:
+    """One container on the pin, one on an image known by the pin's digest's neighbours: the digest
+    shown is one the differing container runs and not the pin's."""
+    running = RunningImages(
+        services=[
+            RunningService(service="runner", digests=sorted([RUNNER, _d("0")])),
+            RunningService(service="runner", digests=sorted([_d("0"), OTHER])),
+        ],
+        images=[],
+    )
+    status, shown = _rows(running)["runner"]
+    assert status == "differs"
+    assert shown in (_d("0"), OTHER) and shown != RUNNER
+
+
+def test_a_container_with_no_digest_differs_with_none_shown() -> None:
+    running = RunningImages(
+        services=[
+            RunningService(service="runner", digests=[RUNNER]),
+            RunningService(service="runner", digests=[]),
+        ],
+        images=[],
+    )
+    assert _rows(running)["runner"] == ("differs", None)
+    alone = RunningImages(services=[RunningService(service="ui", digests=[])], images=[])
+    assert _rows(alone)["ui"] == ("differs", None)
+
+
 def test_a_box_the_runner_was_not_asked_about_is_not_reported() -> None:
     assert _rows(RunningImages(services=[], images=[]))["box-workflow"] == ("not_reported", None)
 
@@ -179,6 +207,20 @@ async def test_a_runner_that_cannot_answer_is_none_never_an_error(
     with caplog.at_level(logging.WARNING):
         assert await ask_running(_client(httpx.MockTransport(handler)), [BOX]) is None
     assert "running images" in caplog.text
+
+
+async def test_an_unexpected_failure_of_the_runner_client_is_none_never_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Broken:
+        async def running_images(self, request: RunningImagesQuery) -> RunningImages:
+            raise RuntimeError("planted-unexpected-detail")
+
+    with caplog.at_level(logging.WARNING):
+        assert await ask_running(Broken(), [BOX]) is None
+    [line] = [r.getMessage() for r in caplog.records if "running images" in r.getMessage()]
+    assert "RuntimeError" in line
+    assert "planted-unexpected-detail" not in caplog.text
 
 
 async def test_no_runner_client_is_none() -> None:
