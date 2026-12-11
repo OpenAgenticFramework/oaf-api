@@ -70,6 +70,7 @@ from oaf_api.m17_setup.service import (
     upgrade_check_problems,
     upgrade_check_text,
 )
+from oaf_api.m17_setup.versions import RunningReads
 
 __all__ = [
     "InstallationVersion",
@@ -316,16 +317,20 @@ class MaintenanceRecordPage(Page[MaintenanceRecord]):
 
 
 class VersionPiece(BaseModel):
-    """One piece of the release: what the release pins, and what the running piece reports about
-    itself (contract M17, 2026-12-10). ``reported_*`` are null when the piece cannot say; its pin is
-    never presented as running."""
+    """One piece of the release: what the release pins, and what is running (contract M17,
+    2026-12-10; oaf-api#83). The api reports its own version and commit. Every other piece is
+    compared by image digest from what the runner sees: ``reported_digest`` is the digest its
+    service runs (``matches``, ``differs``), or the pin's digest held on the host for a piece with
+    no running service, a box or engine image (``on_host``; ``missing`` when it is not there).
+    ``reported_*`` are null when nothing could say; a pin is never presented as running."""
 
     name: str
     pinned_version: str
     pinned_image: str
     reported_version: str | None = None
     reported_commit: str | None = None
-    status: Literal["matches", "differs", "not_reported"]
+    reported_digest: str | None = None
+    status: Literal["matches", "differs", "not_reported", "on_host", "missing"]
 
 
 class InstallationVersion(BaseModel):
@@ -506,6 +511,7 @@ def setup_router(
     key_jobs: Callable[[], Awaitable[None]] | None = None,
     runner: RunnerChecks | None = None,
     onboarding: StartsOnboarding | None = None,
+    running: RunningReads | None = None,
 ) -> APIRouter:
     """M17's thirteen routes. ``audit`` is M13's installation stream (ruling R5); a process without
     one serves the routes and logs each entry it could not record (see ``_audit``).
@@ -521,7 +527,11 @@ def setup_router(
     2026-11-05 on oaf-api#242), the job can be finished at once. It must not raise.
 
     ``onboarding`` is M15 (step 7, phase 3): the finish starts the operator's onboarding
-    conversation, so setup lands on Home with the wizard under way (``_start_onboarding``)."""
+    conversation, so setup lands on Home with the wizard under way (``_start_onboarding``).
+
+    ``running`` is M10's ``running_images`` for the version page (oaf-api#83). ``None``, or a
+    runner that does not answer, leaves every piece but the api ``not_reported``; the page still
+    answers."""
     router = APIRouter(tags=["setup"])
     checks: RunnerChecks = NoRunnerCheck() if runner is None else runner
 
@@ -893,7 +903,7 @@ def setup_router(
     async def get_installation_version(ctx: Ctx) -> InstallationVersion:
         await operators.require_operator(ctx, recent_second_factor=True)
         latest = await feed.latest()
-        versions = setup.release_versions()
+        versions = await setup.release_versions(running)
         return InstallationVersion(
             current=setup.deployment_version(),
             latest=None if latest is None else latest.version,

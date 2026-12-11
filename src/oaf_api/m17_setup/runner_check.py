@@ -10,8 +10,9 @@ internal listener under ``/internal/m10/v1/runner_check`` and ``/internal/m10/v1
 no credential and caller ``api`` only (``oaf_runner/health_internal.py``, oaf-runner#50). The
 declaration below is that one, operation for operation: the paths come from the module, the major
 and the operation names, and the answers are the kernel's own ``RunnerCheck`` and
-``RunnerCapacity``, so nothing else needs to be shared. ``capacity`` is declared because it is half
-of the same contract and M13's platform health is its caller; nothing here calls it.
+``RunnerCapacity``, so nothing else needs to be shared. ``capacity`` and ``running_images`` are
+declared because they are the rest of the same contract and M13's platform health is their caller;
+nothing in this module calls them.
 
 **The key, never the text.** M10 answers ``RunnerProblem``, whose ``message`` is resolved into one
 language. M17 serves ``runner.problem.<code>`` instead (``RunnerCheckProblem``), so the UI picks the
@@ -29,7 +30,12 @@ import time
 from typing import Any, Protocol
 
 import httpx
-from oaf_kernel.contracts.m10_runner import RunnerCapacity, RunnerCheck
+from oaf_kernel.contracts.m10_runner import (
+    RunnerCapacity,
+    RunnerCheck,
+    RunningImages,
+    RunningImagesQuery,
+)
 from oaf_kernel.contracts.m17_setup import RunnerCheckProblem, RunnerCheckReport
 from oaf_kernel.errors import ApiError
 from oaf_kernel.internal import call_deadline, contract, operation
@@ -60,7 +66,7 @@ class HealthQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-@contract(module="m10", major=1)  # /internal/m10/v1/{runner_check, capacity}
+@contract(module="m10", major=1)  # /internal/m10/v1/{runner_check, capacity, running_images}
 class RunnerHealthInternalV1(Protocol):
     """``oaf-runner``'s declaration of ``RunnerHealth`` on its internal listener, verbatim."""
 
@@ -72,6 +78,16 @@ class RunnerHealthInternalV1(Protocol):
     @operation(callers=frozenset({"api"}), kinds=None, mutating=False, errors=())
     async def capacity(self, request: HealthQuery) -> RunnerCapacity:
         """As ``RunnerHealth.capacity``."""
+        ...
+
+    @operation(
+        callers=frozenset({"api"}),
+        kinds=None,
+        mutating=False,
+        errors=("platform.unavailable",),
+    )
+    async def running_images(self, request: RunningImagesQuery) -> RunningImages:
+        """As ``RunnerHealth.running_images`` (oaf-api#83): what each service runs, by digest."""
         ...
 
 

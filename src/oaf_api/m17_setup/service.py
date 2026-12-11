@@ -56,7 +56,13 @@ from sqlalchemy.sql.elements import TextClause
 
 from oaf_api.m03_vault.masking import MASK
 from oaf_api.m17_setup import origins as origin_rules
-from oaf_api.m17_setup.versions import ReleaseVersions, release_versions
+from oaf_api.m17_setup.versions import (
+    ReleaseVersions,
+    RunningReads,
+    ask_running,
+    images_to_ask,
+    release_versions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -350,10 +356,14 @@ class PostgresSetup:
         """The version this installation is running, for the version notice."""
         return self._deployment.version
 
-    def release_versions(self) -> ReleaseVersions:
-        """The release's pins and what each piece reports about itself."""
+    async def release_versions(self, runner: RunningReads | None = None) -> ReleaseVersions:
+        """The release's pins, the api's own report, and what ``runner`` sees running and on the
+        host for every other piece (``None``: no way to ask, and those pieces are not reported)."""
         d = self._deployment
-        return release_versions(d.release_pieces, own_version=d.version, own_commit=d.build_commit)
+        running = await ask_running(runner, images_to_ask(d.release_pieces))
+        return release_versions(
+            d.release_pieces, own_version=d.version, own_commit=d.build_commit, running=running
+        )
 
     # --- the setup link -----------------------------------------------------------------------
 
