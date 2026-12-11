@@ -97,6 +97,8 @@ def test_its_tools_exist_and_send_takes_a_connection_the_form_offers() -> None:
         ("feeds", ["ftp://example.com/a"], "url"),
         ("feeds", ["https://user:pw@example.com/a"], "url"),
         ("feeds", ["https://example.com:99999/a"], "url"),
+        ("feeds", ["http://localhost/rss"], "url"),
+        ("feeds", ["http://169.254.169.254/rss"], "url"),
         ("feeds", [f"https://example.com/{n}" for n in range(11)], "too_many"),
         ("topics", "Space", "required"),
         ("send_at", "25:00", "time"),

@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import available_timezones
 
+from oaf_kernel.contracts.m06_agents import check_allowed_host
 from oaf_kernel.errors import ApiError
 
 from oaf_api.starters.types import Starter, StarterField
@@ -43,7 +44,8 @@ def _url(field: StarterField, value: Any) -> str:
         parts = urlsplit(text)
         usable = parts.scheme in ("http", "https") and bool(parts.hostname)
         usable = usable and parts.username is None and parts.port in (None, 80, 443)
-    except ValueError:
+        check_allowed_host(parts.hostname or "")
+    except (ValueError, ApiError):
         usable = False
     if not usable or len(text) > MAX_URL or not text.isprintable() or " " in text:
         raise refused(field.name, "url")

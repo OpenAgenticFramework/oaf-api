@@ -32,6 +32,7 @@ async def harness(install: Install, fresh_db: str) -> AsyncIterator[RealWorkflow
         new_agent_model=ModelRef(provider_id=STUB_PROVIDER, model_name=STUB_MODEL)
     )
     # The feed tool is the shipped package's, which a real install registers at start.
+    h.agents._platform_names = frozenset({"internal.example.net"})
     h.agents._tools = StaticToolCatalogue((*BUILTIN_TOOLS, *shipped_tools()))
     try:
         yield h
@@ -84,6 +85,14 @@ async def test_nothing_is_left_when_the_workflow_fails(
     monkeypatch.setattr(harness.service, "create_workflow", fail)
     with pytest.raises(ApiError, match="platform.unavailable"):
         await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
+    assert await left(harness, ctx) == (0, 0)
+
+
+async def test_nothing_is_left_when_the_agent_fails(harness: RealWorkflowsHarness) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    given = {**values(harness, ctx), "feeds": ["https://internal.example.net/rss"]}
+    with pytest.raises(ApiError, match="agent.allowed_host_invalid"):
+        await starters(harness).use_starter(ctx, "newsletter", given, "en")
     assert await left(harness, ctx) == (0, 0)
 
 
