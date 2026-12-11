@@ -172,10 +172,11 @@ _WRITER = {
 _OTHER = {"en": "Other", "es": "Otros"}
 _READER_NAME = {"en": "{name}: feed reader", "es": "{name}: lector de fuentes"}
 _ASK = {"en": "Send this issue of {name}?", "es": "¿Enviar este número de {name}?"}
-#: An issue nobody answers is dropped before the next one is due. The deadline must fall inside
-#: the run's time limit, so the run gets a day.
+#: An issue nobody answers is dropped before the next one is due. It counts from when the
+#: question is asked and must end inside the run's time limit, which counts from the start: the
+#: three hours between them are for reading and writing.
 _ASK_FOR_S = 23 * 60 * 60
-_RUN_FOR_S = 24 * 60 * 60
+_RUN_FOR_S = 26 * 60 * 60
 _DESCRIPTION = {
     "en": "Reads the feeds once a day, sorts the new stories by topic and emails an issue.",
     "es": "Lee las fuentes una vez al día, ordena las noticias por tema y envía un boletín.",

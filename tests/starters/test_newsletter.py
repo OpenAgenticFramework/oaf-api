@@ -72,7 +72,8 @@ def test_the_approval_shows_the_issue_to_who_made_it_and_lapses_to_no() -> None:
     assert asks["deadline_outcome"] == "reject" and asks["deadline_s"] < 24 * 60 * 60
     assert VALUES["name"] in asks["subject"]
     limit = built().settings.max_run_time_s
-    assert limit is not None and asks["deadline_s"] < limit  # past the limit the run fails
+    # The deadline counts from the question, the limit from the start: past the limit the run fails.
+    assert limit is not None and limit - asks["deadline_s"] >= 3 * 60 * 60
 
 
 def test_an_api_key_names_nobody_and_a_long_name_still_fits() -> None:
