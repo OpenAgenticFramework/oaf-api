@@ -63,6 +63,57 @@ def test_a_dated_snapshot_is_read_by_the_longest_matching_prefix() -> None:
     assert mini.prices[0] < full.prices[0]
 
 
+# Anthropic's effort page (platform.claude.com/docs/en/build-with-claude/effort), read 2026-12-10:
+# which Claude models take ``output_config.effort`` and which levels each takes. Written out as
+# real model ids, not prefixes, so a prefix that grows too wide fails here by name.
+CLAUDE_EFFORT = {
+    "claude-sonnet-4-20250514": [],
+    "claude-sonnet-4-5-20250929": [],
+    "claude-opus-4-20250514": [],
+    "claude-opus-4-1-20250805": [],
+    "claude-3-5-haiku-20241022": [],
+    "claude-opus-4-5-20251101": ["low", "medium", "high"],
+    "claude-opus-4-6": ["low", "medium", "high", "max"],
+    "claude-sonnet-4-6": ["low", "medium", "high", "max"],
+    "claude-opus-4-7": ["low", "medium", "high", "xhigh", "max"],
+    "claude-opus-4-8": ["low", "medium", "high", "xhigh", "max"],
+    "claude-opus-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-opus-5-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-sonnet-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-sonnet-5-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-fable-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-fable-5-2": ["low", "medium", "high", "xhigh", "max"],
+}
+
+
+@pytest.mark.parametrize(("model", "modes"), sorted(CLAUDE_EFFORT.items()))
+def test_a_claude_model_offers_exactly_the_effort_levels_anthropic_accepts(
+    model: str, modes: list[str]
+) -> None:
+    """An agent can only save a reasoning strategy its model lists, and publish trusts the list.
+
+    A mode offered on a model that refuses ``effort`` saves fine and fails at run time, so an
+    older Claude model must list none, and a newer one must list every level it takes.
+    """
+    entry = MODEL_TABLE.describe("anthropic", model)
+    assert entry is not None, model
+    assert entry.capabilities.reasoning_modes == modes
+
+
+def test_every_claude_reasoning_mode_is_one_the_anthropic_adapter_sends() -> None:
+    """The kernel's adapter drops a mode outside its effort set without a word, so a mode the
+    table offers and the adapter does not know would be saved and then silently ignored."""
+    from oaf_kernel.providers.anthropic_messages import EFFORTS
+
+    offered = {
+        mode
+        for entry in MODEL_TABLE.entries["anthropic"]
+        for mode in entry.capabilities.reasoning_modes
+    }
+    assert offered and offered <= EFFORTS
+
+
 def test_every_price_in_the_shipped_table_is_a_decimal() -> None:
     """A per-token rate is five to nine decimal places; a float would round it.
 
