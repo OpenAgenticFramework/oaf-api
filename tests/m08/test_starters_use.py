@@ -65,6 +65,10 @@ async def test_a_builder_gets_a_workflow_and_its_agent(harness: RealWorkflowsHar
     assert read.settings["agent_id"] == agent.id
     assert agent.state == workflow.state == "draft"
     assert [t.tool_id for t in agent.tools] == ["rss.read"]
+    asks = next(n for n in workflow.graph.nodes if n.id == "approve")
+    assert asks.settings["recipients"] == [ctx.actor.id]
+    limit = workflow.settings.max_run_time_s
+    assert limit is not None and asks.settings["deadline_s"] < limit
 
 
 async def test_the_agent_publishes_as_it_was_made(harness: RealWorkflowsHarness) -> None:
