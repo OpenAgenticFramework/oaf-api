@@ -31,12 +31,13 @@ not only of the fake. The cost is one unauthenticated request per key test, and 
 it is an M10 operation that vets an address without fetching — raised on oaf-api#17 rather than
 worked around here.
 
-**Asking an Ollama what each model can do** (:meth:`KeyTests.ollama_tools`) is one more keyless
-request per model whose listing entry did not say. Each goes through the proxy like the listing did,
-and is bounded three ways: at most :data:`OLLAMA_SHOW_MAX` models, :data:`OLLAMA_SHOW_CONCURRENCY`
-at a time, :data:`OLLAMA_SHOW_TIMEOUT_S` each and :data:`OLLAMA_SHOW_BUDGET_S` for all of them. A
-model whose answer did not come back in time, or came back as anything but a readable answer,
-keeps ``tools`` unknown and the model table answers for it.
+**Asking an Ollama what each model can do** (:meth:`KeyTests.ollama_capabilities`) is one more
+keyless request per model whose listing entry did not say. Each goes through the proxy like the
+listing did, and is bounded three ways: at most :data:`OLLAMA_SHOW_MAX` models,
+:data:`OLLAMA_SHOW_CONCURRENCY` at a time, :data:`OLLAMA_SHOW_TIMEOUT_S` each and
+:data:`OLLAMA_SHOW_BUDGET_S` for all of them. A model whose answer did not come back in time, or
+came back as anything but a readable answer, keeps what it had unknown and the model table answers
+for it.
 """
 
 import asyncio
@@ -65,6 +66,7 @@ from oaf_api.m04_providers.catalogue import (
     listing_request,
     ollama_show_request,
     parse_ollama_show,
+    parse_ollama_show_reasoning,
 )
 
 __all__ = [
@@ -193,23 +195,27 @@ class KeyTests:
                 raise ApiError(PROVIDER_UNREACHABLE, status=502) from None
             raise
 
-    async def ollama_tools(
+    async def ollama_capabilities(
         self,
         ctx: TenantContext,
         target: KeyTestTarget,
         base_url: str | None,
         models: Sequence[Listed],
     ) -> list[Listed]:
-        """``models`` with ``tools`` filled from ``/api/show`` where the listing left it unknown.
+        """``models`` with ``tools`` and ``reasoning_modes`` filled from ``/api/show`` where the
+        listing left either unknown. A recent ``/api/tags`` says tools but never thinking levels,
+        so a thinking model is asked even then.
 
-        Never raises for a model it could not ask about: that model keeps ``tools=None``.
+        Never raises for a model it could not ask about: that model keeps what it had.
         """
-        unknown = [m.name for m in models if m.tools is None][:OLLAMA_SHOW_MAX]
+        unknown = [m.name for m in models if m.tools is None or m.reasoning_modes is None][
+            :OLLAMA_SHOW_MAX
+        ]
         if not unknown:
             return list(models)
         gate = asyncio.Semaphore(OLLAMA_SHOW_CONCURRENCY)
 
-        async def one(name: str) -> bool | None:
+        async def one(name: str) -> tuple[bool | None, tuple[str, ...] | None]:
             async with gate:
                 method, url, headers, body = ollama_show_request(base_url, name)
                 try:
@@ -224,10 +230,11 @@ class KeyTests:
                         response = await self.send(ctx, target, request)
                 except Exception as exc:  # one model's answer never fails the listing
                     logger.info("ollama /api/show not read: %s", type(exc).__name__)
-                    return None
+                    return None, None
                 if not 200 <= response.status < 300:
-                    return None
-                return parse_ollama_show(response.body)
+                    return None, None
+                body = response.body
+                return parse_ollama_show(body), parse_ollama_show_reasoning(body)
 
         tasks = {name: asyncio.create_task(one(name)) for name in unknown}
         done, pending = await asyncio.wait(tasks.values(), timeout=OLLAMA_SHOW_BUDGET_S)
@@ -235,6 +242,16 @@ class KeyTests:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
         found = {name: task.result() for name, task in tasks.items() if task in done}
-        return [
-            replace(m, tools=found[m.name]) if found.get(m.name) is not None else m for m in models
-        ]
+        out: list[Listed] = []
+        for model in models:
+            tools, modes = found.get(model.name, (None, None))
+            out.append(
+                replace(
+                    model,
+                    tools=model.tools if model.tools is not None else tools,
+                    reasoning_modes=(
+                        model.reasoning_modes if model.reasoning_modes is not None else modes
+                    ),
+                )
+            )
+        return out

@@ -94,7 +94,7 @@ class Ollama:
 
 
 async def _ask(models: list[Listed], fetch: Ollama) -> dict[str, bool | None]:
-    found = await KeyTests(fetch).ollama_tools(CTX, TARGET, BASE, models)
+    found = await KeyTests(fetch).ollama_capabilities(CTX, TARGET, BASE, models)
     return {m.name: m.tools for m in found}
 
 
@@ -169,7 +169,8 @@ def test_a_show_answer_that_does_not_say_is_unknown(body: bytes) -> None:
 async def test_each_unknown_model_is_asked_once_keyless_through_the_proxy() -> None:
     show = CAPTURE["show"]
     fetch = Ollama({"granite3.3-ctx32k": show["granite3.3-ctx32k"]})
-    models = [Listed("granite3.3-ctx32k"), Listed("nimble:latest", tools=True)]
+    # nimble's listing answered both questions: tools, and (no thinking levels to ask about) none.
+    models = [Listed("granite3.3-ctx32k"), Listed("nimble:latest", tools=True, reasoning_modes=())]
     assert await _ask(models, fetch) == {"granite3.3-ctx32k": True, "nimble:latest": True}
     assert len(fetch.sent) == 1, "a model the listing already answered for was asked again"
     (request,) = fetch.sent
@@ -207,7 +208,7 @@ async def test_a_failed_or_older_answer_leaves_tools_unknown_and_never_fails() -
 
 async def test_unknown_still_falls_back_to_the_table_and_embeddings_stay() -> None:
     fetch = Ollama({})  # every model answers 404
-    found = await KeyTests(fetch).ollama_tools(
+    found = await KeyTests(fetch).ollama_capabilities(
         CTX, TARGET, BASE, [Listed("nomic-embed-text:latest"), Listed("qwen3:8b")]
     )
     caps = {m.model_name: m for m in enrich("ollama", PROVIDER, found)}

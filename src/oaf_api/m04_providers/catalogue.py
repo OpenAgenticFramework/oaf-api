@@ -105,6 +105,7 @@ __all__ = [
     "ollama_show_request",
     "parse_listing",
     "parse_ollama_show",
+    "parse_ollama_show_reasoning",
     "route_base_url",
 ]
 
@@ -208,6 +209,7 @@ class Listed:
     rejected: bool = False
     context_window: int | None = None
     tools: bool | None = None
+    reasoning_modes: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -443,6 +445,55 @@ def _ollama_tools(item: Any) -> bool | None:
     return "tools" in capabilities
 
 
+#: The thinking levels offered from ``/api/show``'s ``thinking.values``, in the order offered. The
+#: names are the model's own, so anything else is left out rather than stored, and at most
+#: :data:`_OLLAMA_VALUES_READ` values are looked at: the answer is from a server the tenant names.
+_OLLAMA_LEVELS: Final = ("minimal", "low", "medium", "high", "xhigh", "max")
+_OLLAMA_VALUES_READ: Final = 16
+
+
+def _ollama_thinks(item: Any) -> bool | None:
+    """Whether an Ollama answer's ``capabilities`` has ``thinking``; ``None`` when the answer has
+    no readable ``capabilities`` at all."""
+    capabilities = item.get("capabilities") if isinstance(item, dict) else None
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
+        return None
+    return "thinking" in capabilities
+
+
+def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
+    """The reasoning modes an Ollama answer gives a model, as ``reasoning_effort`` takes them.
+
+    Measured on Ollama 0.40.21: a model without ``thinking`` in ``capabilities`` answers 400 to any
+    ``reasoning_effort``, so it offers none. A model with it may list ``thinking.values`` in
+    ``/api/show`` (one without them offers none, as ``None``): ``false`` is offered as ``none``,
+    which turns thinking off, and a named level (``low``) as itself. ``true`` is what leaving the
+    setting at the model's default already gives, so it is not a mode. ``None`` is "this answer
+    does not say": ``/api/tags`` never says which levels, and an Ollama without thinking metadata
+    does not either.
+    """
+    thinks = _ollama_thinks(item)
+    if thinks is not True:
+        return None if thinks is None else ()
+    thinking = item.get("thinking")
+    values = thinking.get("values") if isinstance(thinking, dict) else None
+    if not isinstance(values, list):
+        return None
+    read = values[:_OLLAMA_VALUES_READ]
+    named = {value for value in read if isinstance(value, str)}
+    off = ("none",) if any(value is False for value in read) else ()
+    return off + tuple(level for level in _OLLAMA_LEVELS if level in named)
+
+
+def parse_ollama_show_reasoning(body: bytes) -> tuple[str, ...] | None:
+    """The reasoning modes an ``/api/show`` answer gives; ``None`` if it does not say."""
+    try:
+        raw = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    return _ollama_reasoning(raw)
+
+
 def parse_ollama_show(body: bytes) -> bool | None:
     """Whether an ``/api/show`` answer says the model takes tools; ``None`` if it does not say."""
     try:
@@ -482,6 +533,29 @@ def _openrouter_prices(item: dict[str, Any]) -> tuple[Prices, bool]:
     )
 
 
+#: The ``reasoning_effort`` values OpenRouter's parameters page documents, in the order offered.
+#: A model's ``reasoning.supported_efforts`` may also list ``max``, which that page does not, so
+#: ``max`` is not offered: a level that might be refused is worse than one fewer level.
+OPENROUTER_EFFORTS: Final = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+
+def _openrouter_reasoning(item: dict[str, Any], parameters: Any) -> tuple[str, ...] | None:
+    """The reasoning levels OpenRouter lists for this model, as the adapter sends them.
+
+    The adapter sends the strategy as ``reasoning_effort``, so a model must list that parameter
+    and its levels in ``reasoning.supported_efforts``. A model whose listing has no level list has
+    no effort choice (OpenRouter's docs), which is ``()``; ``None`` when the entry's
+    ``supported_parameters`` cannot be read, which leaves it to the model table.
+    """
+    if not isinstance(parameters, list):
+        return None  # as with tools: an entry whose parameters cannot be read does not say
+    reasoning = item.get("reasoning")
+    efforts = reasoning.get("supported_efforts") if isinstance(reasoning, dict) else None
+    if "reasoning_effort" not in parameters or not isinstance(efforts, list):
+        return ()
+    return tuple(level for level in OPENROUTER_EFFORTS if level in efforts)
+
+
 def _openrouter(name: str, item: dict[str, Any]) -> Listed:
     window = item.get("context_length")
     parameters = item.get("supported_parameters")
@@ -493,6 +567,7 @@ def _openrouter(name: str, item: dict[str, Any]) -> Listed:
         # ``type``, not ``isinstance``: ``true`` is an ``int`` and not a context window.
         context_window=window if type(window) is int and 0 < window <= _INT4_MAX else None,
         tools="tools" in parameters if isinstance(parameters, list) else None,
+        reasoning_modes=_openrouter_reasoning(item, parameters),
     )
 
 
@@ -530,7 +605,13 @@ def parse_listing(kind: ProviderKind, body: bytes) -> list[Listed] | None:
             if kind == "openrouter":
                 found[name] = _openrouter(name, item)
             elif kind == "ollama":
-                found[name] = Listed(name, tools=_ollama_tools(item))
+                # ``/api/tags`` is read for whether a model thinks and never for its levels, so a
+                # thinking model's modes stay unknown here, for ``/api/show`` to say.
+                found[name] = Listed(
+                    name,
+                    tools=_ollama_tools(item),
+                    reasoning_modes=() if _ollama_thinks(item) is False else None,
+                )
             else:
                 found[name] = Listed(name)
     if kind == "openrouter" and items and not found:
@@ -555,6 +636,10 @@ def enrich(
         )
         if model.tools is not None:
             capabilities = capabilities.model_copy(update={"tools": model.tools})
+        if model.reasoning_modes is not None:
+            capabilities = capabilities.model_copy(
+                update={"reasoning_modes": list(model.reasoning_modes)}
+            )
         known = entry.prices if entry is not None and not model.rejected else (None, None, None)
         prices = [p if p is not None else k for p, k in zip(model.prices, known, strict=True)]
         window = model.context_window
