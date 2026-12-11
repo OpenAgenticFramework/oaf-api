@@ -81,8 +81,10 @@ CLAUDE_EFFORT = {
     "claude-opus-5-5": ["low", "medium", "high", "xhigh", "max"],
     "claude-sonnet-5": ["low", "medium", "high", "xhigh", "max"],
     "claude-sonnet-5-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-haiku-5": [],
     "claude-haiku-5-5": ["low", "medium", "high", "xhigh", "max"],
     "claude-fable-5": ["low", "medium", "high", "xhigh", "max"],
+    "claude-fable-5-1": ["low", "medium", "high", "xhigh", "max"],
     "claude-fable-5-2": ["low", "medium", "high", "xhigh", "max"],
 }
 
@@ -93,8 +95,9 @@ def test_a_claude_model_offers_exactly_the_effort_levels_anthropic_accepts(
 ) -> None:
     """An agent can only save a reasoning strategy its model lists, and publish trusts the list.
 
-    A mode offered on a model that refuses ``effort`` saves fine and fails at run time, so an
-    older Claude model must list none, and a newer one must list every level it takes.
+    A mode offered on a model that does not take ``effort`` saves fine, and the docs say the API
+    then refuses the request at run time. So an older Claude model must list none, and a newer
+    one must list every level it takes.
     """
     entry = MODEL_TABLE.describe("anthropic", model)
     assert entry is not None, model
