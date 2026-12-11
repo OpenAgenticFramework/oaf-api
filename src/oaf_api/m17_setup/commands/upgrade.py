@@ -96,6 +96,7 @@ from oaf_api.db.guard.manifest import CURRENT_PHASE, MANIFEST
 from oaf_api.db.login import login_engine
 from oaf_api.m17_setup.commands.backup import DUMP_NAME, BackupResult
 from oaf_api.m17_setup.commands.dryrun_migrate import DRYRUN_PREFIX, REPORT_MARKER
+from oaf_api.m17_setup.commands.login_refused import LoginRefused, password_refused
 from oaf_api.m17_setup.commands.workflow_checks import WorkflowsChecked, summarise
 
 __all__ = [
@@ -700,11 +701,15 @@ def scratch_exists(conninfo: str, name: str) -> bool:
 async def _record(engine: AsyncEngine, statement: TextClause, params: dict[str, object]) -> None:
     """One ``maintenance_records`` write; the driver's exception is not let out (see backup)."""
     sqlstate: str | None = None
+    refused: str | None = None
     try:
         async with maintenance_transaction(engine) as conn:
             await conn.execute(statement, params)
     except DBAPIError as exc:
         sqlstate = getattr(exc.orig, "sqlstate", None) or "unknown"
+        refused = password_refused(exc)
+    if refused is not None:
+        raise LoginRefused(refused)
     if sqlstate is not None:
         raise UpgradeCheckError(f"a maintenance record could not be written (SQLSTATE {sqlstate})")
 

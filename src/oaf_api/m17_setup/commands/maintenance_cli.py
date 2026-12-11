@@ -33,6 +33,7 @@ from oaf_api.m17_setup.commands.drill import (
     m3_keys_opener,
     restore_drill,
 )
+from oaf_api.m17_setup.commands.login_refused import password_refused
 from oaf_api.m17_setup.commands.maintenance import ComposeServices, MaintenanceError
 from oaf_api.m17_setup.commands.restore import _pg_restore, _reapply_database_state, _run_guard
 from oaf_api.m17_setup.commands.rollback import RollbackRefused, rollback
@@ -293,6 +294,10 @@ def run(ns: argparse.Namespace) -> int:
             print(f"  {line}", file=sys.stderr)
         return 1
     except MaintenanceError as failed:
+        login = password_refused(failed)
+        if login is not None:
+            print(oaf_admin.password_refused_text(ns.command, login), file=sys.stderr)
+            return 1
         print(f"oaf-admin {ns.command}: {failed}", file=sys.stderr)
         return 1
     return 0

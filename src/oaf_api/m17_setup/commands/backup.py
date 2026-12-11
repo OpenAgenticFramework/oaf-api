@@ -99,6 +99,7 @@ from sqlalchemy.sql.elements import TextClause
 from oaf_api.db.login import login_engine
 from oaf_api.m03_vault.lifecycle import MasterKeys
 from oaf_api.m17_setup.commands.dryrun_migrate import scrub
+from oaf_api.m17_setup.commands.login_refused import LoginRefused, password_refused
 from oaf_api.m18_files.backup import BackupObjectsInvalid, ObjectsMissing
 
 __all__ = [
@@ -278,11 +279,15 @@ async def _record(engine: AsyncEngine, statement: TextClause, params: dict[str, 
     credential. Found in review.
     """
     sqlstate: str | None = None
+    refused: str | None = None
     try:
         async with maintenance_transaction(engine) as conn:
             await conn.execute(statement, params)
     except DBAPIError as exc:
         sqlstate = getattr(exc.orig, "sqlstate", None) or "unknown"
+        refused = password_refused(exc)
+    if refused is not None:
+        raise LoginRefused(refused)
     if sqlstate is not None:
         raise BackupError(f"a maintenance record could not be written (SQLSTATE {sqlstate})")
 
