@@ -7941,6 +7941,27 @@
         "title": "ListedModel",
         "type": "object"
       },
+      "LocalText": {
+        "description": "One text in the platform's two languages.",
+        "properties": {
+          "en": {
+            "minLength": 1,
+            "title": "En",
+            "type": "string"
+          },
+          "es": {
+            "minLength": 1,
+            "title": "Es",
+            "type": "string"
+          }
+        },
+        "required": [
+          "en",
+          "es"
+        ],
+        "title": "LocalText",
+        "type": "object"
+      },
       "Lock": {
         "description": "Who holds a draft's edit lock, since when, and until when (P3S-9: a 120 s lease the holder\nrenews every 30 s). ``expires_at`` is ``renewed_at`` plus the lease; at that instant the lock\nis free (``oaf_kernel.editlock``).",
         "properties": {
@@ -14764,6 +14785,129 @@
         "title": "StartWorkflowTestRunRequest",
         "type": "object"
       },
+      "Starter": {
+        "description": "One starter as ``listStarters`` and ``getStarter`` answer it.",
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/StarterField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "workflow"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "slug": {
+            "pattern": "^[a-z][a-z0-9-]{1,63}$",
+            "title": "Slug",
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/LocalText"
+          },
+          "title": {
+            "$ref": "#/components/schemas/LocalText"
+          }
+        },
+        "required": [
+          "slug",
+          "kind",
+          "title",
+          "summary",
+          "fields"
+        ],
+        "title": "Starter",
+        "type": "object"
+      },
+      "StarterField": {
+        "description": "One blank of the form.",
+        "properties": {
+          "connection_kinds": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Connection Kinds",
+            "type": "array"
+          },
+          "help": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "enum": [
+              "text",
+              "text_list",
+              "url_list",
+              "email_list",
+              "time",
+              "time_zone",
+              "connection",
+              "switch"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LocalText"
+          },
+          "max_items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Items"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "label"
+        ],
+        "title": "StarterField",
+        "type": "object"
+      },
+      "StarterPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Starter"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "StarterPage",
+        "type": "object"
+      },
       "StatusOrigins": {
         "description": "The origins this installation has recorded. Empty until setup or the operator records\nthem; the effective origins and their warnings are `getPublicOrigins`.",
         "properties": {
@@ -17221,6 +17365,52 @@
           "estimated_spend"
         ],
         "title": "UsageRow",
+        "type": "object"
+      },
+      "UseStarterRequest": {
+        "additionalProperties": false,
+        "description": "The filled form: each field's value by the field's ``name``.",
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "maxProperties": 50,
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "title": "UseStarterRequest",
+        "type": "object"
+      },
+      "UsedStarter": {
+        "description": "The drafts that were created. An agent in ``agent_ids`` is published before the workflow\nthat uses it can be tested.",
+        "properties": {
+          "agent_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agent Ids",
+            "type": "array"
+          },
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workflow Id"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "agent_ids"
+        ],
+        "title": "UsedStarter",
         "type": "object"
       },
       "UserDirectoryEntry": {
@@ -34512,6 +34702,172 @@
         "summary": "Set Spend Limits",
         "tags": [
           "providers"
+        ]
+      }
+    },
+    "/v1/starters": {
+      "get": {
+        "description": "The ready-made agents and workflows, each with the form it needs.",
+        "operationId": "listStarters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StarterPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "List Starters",
+        "tags": [
+          "starters"
+        ]
+      }
+    },
+    "/v1/starters/{slug}": {
+      "get": {
+        "operationId": "getStarter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Starter"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Get Starter",
+        "tags": [
+          "starters"
+        ]
+      }
+    },
+    "/v1/starters/{slug}/use": {
+      "post": {
+        "description": "Create the caller's own drafts from a starter, or nothing when any part fails. The\ndrafts are written in the request's language. A refused value is ``request.validation``\nwhose ``details`` name the ``field`` and the ``reason``.",
+        "operationId": "useStarter",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "accept-language",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Accept-Language"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UseStarterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsedStarter"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Use Starter",
+        "tags": [
+          "starters"
         ]
       }
     },

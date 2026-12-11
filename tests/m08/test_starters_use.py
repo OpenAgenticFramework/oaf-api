@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 AInvirion - Xpertians
+
+"""Using a starter against the real M6 and M8 (oaf-api#92)."""
+
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+import httpx2 as httpx
+import pytest
+from fastapi import FastAPI
+from oaf_kernel.context import TenantContext, current_context
+from oaf_kernel.contracts.m04_providers import ModelDefaults, ModelRef
+from oaf_kernel.errors import ApiError, install_error_handler
+from oaf_kernel.pagination import PageParams
+
+from oaf_api.m05_tools.catalogue import BUILTIN_TOOLS, StaticToolCatalogue
+from oaf_api.starters.routes import starters_router
+from oaf_api.starters.service import Starters
+from tests.dbsupport import Install
+from tests.m06.harness import STUB_PROVIDER, STUB_TOOLS_MODEL
+from tests.m08.harness import RealWorkflowsHarness
+from tests.starters.shipped import shipped_tools
+from tests.starters.test_newsletter import VALUES
+
+
+@pytest.fixture
+async def harness(install: Install, fresh_db: str) -> AsyncIterator[RealWorkflowsHarness]:
+    h = RealWorkflowsHarness(install, fresh_db)
+    await h.start()
+    h.models.defaults = ModelDefaults(
+        new_agent_model=ModelRef(provider_id=STUB_PROVIDER, model_name=STUB_TOOLS_MODEL)
+    )
+    # The feed tool is the shipped package's, which a real install registers at start.
+    h.agents._platform_names = frozenset({"internal.example.net"})
+    h.agents._tools = StaticToolCatalogue((*BUILTIN_TOOLS, *shipped_tools()))
+    try:
+        yield h
+    finally:
+        await h.close()
+
+
+def starters(h: RealWorkflowsHarness) -> Starters:
+    return Starters(h.agents, h.service, h.connections, h.models)
+
+
+def values(h: RealWorkflowsHarness, ctx: TenantContext, kind: str = "gmail") -> dict[str, Any]:
+    return {**VALUES, "connection_id": h.connections.add(ctx.actor.id, kind=kind)}
+
+
+async def left(h: RealWorkflowsHarness, ctx: TenantContext) -> tuple[int, int]:
+    agents = await h.agents.list_agents(ctx, None, None, PageParams())
+    workflows = await h.service.list_workflows(ctx, None, None, PageParams())
+    return len(agents.items), len(workflows.items)
+
+
+async def test_a_builder_gets_a_workflow_and_its_agent(harness: RealWorkflowsHarness) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    used = await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
+    assert used.workflow_id is not None
+    workflow = await harness.service.get_workflow(ctx, used.workflow_id)
+    agent = await harness.agents.get_agent(ctx, used.agent_ids[0])
+    assert workflow.name == VALUES["name"] and workflow.problems == []
+    read = next(n for n in workflow.graph.nodes if n.id == "read")
+    assert read.settings["agent_id"] == agent.id
+    assert agent.state == workflow.state == "draft"
+    assert [t.tool_id for t in agent.tools] == ["rss.read"]
+
+
+async def test_the_agent_publishes_as_it_was_made(harness: RealWorkflowsHarness) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    used = await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
+    agent = await harness.agents.get_agent(ctx, used.agent_ids[0])
+    await harness.agents.publish_agent(ctx, agent.id, agent.revision)
+
+
+async def test_nothing_is_left_when_the_workflow_fails(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+
+    async def fail(*_: object, **__: object) -> None:
+        raise ApiError("platform.unavailable", status=503)
+
+    monkeypatch.setattr(harness.service, "create_workflow", fail)
+    with pytest.raises(ApiError, match="platform.unavailable"):
+        await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
+    assert await left(harness, ctx) == (0, 0)
+
+
+async def test_nothing_is_left_when_the_agent_fails(harness: RealWorkflowsHarness) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    given = {**values(harness, ctx), "feeds": ["https://internal.example.net/rss"]}
+    with pytest.raises(ApiError, match="agent.allowed_host_invalid"):
+        await starters(harness).use_starter(ctx, "newsletter", given, "en")
+    assert await left(harness, ctx) == (0, 0)
+
+
+async def test_the_connection_must_be_the_callers_and_an_email_account(
+    harness: RealWorkflowsHarness,
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    other = await harness.context("t1", "session", "builder")
+    with pytest.raises(ApiError) as wrong_kind:
+        await starters(harness).use_starter(
+            ctx, "newsletter", values(harness, ctx, kind="github_token"), "en"
+        )
+    assert wrong_kind.value.details == {"field": "connection_id", "reason": "connection_kind"}
+    with pytest.raises(ApiError, match="connection.use_forbidden"):
+        await starters(harness).use_starter(ctx, "newsletter", values(harness, other), "en")
+    assert await left(harness, ctx) == (0, 0)
+
+
+async def test_no_default_model_is_named(harness: RealWorkflowsHarness) -> None:
+    harness.models.defaults = ModelDefaults()
+    ctx = await harness.context("t1", "session", "builder")
+    with pytest.raises(ApiError) as caught:
+        await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
+    assert caught.value.details == {"field": "model", "reason": "no_default_model"}
+
+
+async def test_the_routes_answer_in_the_requests_language(harness: RealWorkflowsHarness) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    app = FastAPI()
+    install_error_handler(app)
+    app.include_router(starters_router(starters(harness)), prefix="/v1")
+    caller: Callable[[], TenantContext] = lambda: ctx  # noqa: E731
+    app.dependency_overrides[current_context] = caller
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://api.test"
+    ) as http:
+        listed = (await http.get("/v1/starters")).json()["items"]
+        one = await http.get("/v1/starters/newsletter")
+        missing = await http.get("/v1/starters/nothing")
+        used = await http.post(
+            "/v1/starters/newsletter/use",
+            json={"values": values(harness, ctx)},
+            headers={"Accept-Language": "es-CL,es;q=0.9"},
+        )
+    assert [s["slug"] for s in listed] == ["newsletter"] and one.json() == listed[0]
+    assert missing.status_code == 404
+    assert used.status_code == 201
+    agent = await harness.agents.get_agent(ctx, used.json()["agent_ids"][0])
+    assert agent.name.endswith(": lector de fuentes")

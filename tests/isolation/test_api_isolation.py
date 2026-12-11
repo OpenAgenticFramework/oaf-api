@@ -84,6 +84,8 @@ INSTALLATION_SCOPED_ID_PARAMETERS = frozenset(
         # which has no tenant column; the answer carries only the caller's own workspace's
         # setting and imports, read behind the wall.
         ("getApiCatalogueEntry", "slug"),
+        # A starter the platform ships (oaf-api#92).
+        ("getStarter", "slug"),
     }
 )
 
@@ -597,6 +599,10 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     # every tenant. The sweep fills only path ids, so its required q is missing: a validation
     # refusal before anything is read.
     "listRecipes": 422,
+    # oaf-api#92: the starters ship with the platform and are the same for every tenant. The
+    # sweep's slug names none (request.not_found).
+    "listStarters": 200,
+    "getStarter": 404,
     "listWorkflows": 200,
     "getWorkflow": 404,
     "listWorkflowVersions": 404,
@@ -938,8 +944,11 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # Plus migrateAgentGeneration (OpenAgenticFramework#35), a POST taking an agent id and a
     # version, with a case in the write suite.
     # Plus migrateWorkflowGeneration (OpenAgenticFramework#35), the same for a workflow.
-    assert len(every) == 325, sorted(every)
-    assert len(operations("get")) == 123, [o.operation_id for o in operations("get")]
+    # Plus listStarters, getStarter and useStarter (oaf-api#92): two GETs, rows above, and a POST.
+    # The slug names a starter the platform ships; useStarter's connection is M5's to refuse, with
+    # its own case in tests/m08/test_starters_use.py.
+    assert len(every) == 328, sorted(every)
+    assert len(operations("get")) == 125, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
     # still declares. An exemption for something that no longer exists is an exemption nobody will
