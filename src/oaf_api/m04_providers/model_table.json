@@ -222,8 +222,7 @@
             "tools": true,
             "images": true,
             "long_context": true,
-            "structured_output_native": true,
-            "reasoning_modes": ["low", "medium", "high"]
+            "structured_output_native": true
           },
           "context_window": 1048576,
           "price_per_input_token": "0.00000125",
@@ -235,8 +234,7 @@
             "tools": true,
             "images": true,
             "long_context": true,
-            "structured_output_native": true,
-            "reasoning_modes": ["low", "medium", "high"]
+            "structured_output_native": true
           },
           "context_window": 1048576,
           "price_per_input_token": "0.0000003",

@@ -117,6 +117,15 @@ def test_every_claude_reasoning_mode_is_one_the_anthropic_adapter_sends() -> Non
     assert offered and offered <= EFFORTS
 
 
+def test_no_gemini_model_offers_a_reasoning_mode() -> None:
+    """The kernel's Gemini adapter does not send ``ChatRequest.reasoning`` (oaf-kernel#37), so a
+    mode offered here would be saved and then silently ignored. Offer one again only with that."""
+    known = MODEL_TABLE.entries["gemini"]
+    assert known
+    assert all(not entry.capabilities.reasoning_modes for entry in known)
+    assert not MODEL_TABLE.fallback["gemini"].reasoning_modes
+
+
 def test_every_price_in_the_shipped_table_is_a_decimal() -> None:
     """A per-token rate is five to nine decimal places; a float would round it.
 
