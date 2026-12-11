@@ -2062,6 +2062,8 @@ def create_app(
                 runner_checks,
                 # Step 7 hands to the onboarding wizard (M15, phase 3; oaf-api#55).
                 onboarding=assistant,
+                # The version page asks the runner what runs (oaf-api#83); None without a token.
+                running=runner_client,
             ),
         )
     app.include_router(health.router)

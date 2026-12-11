@@ -47,13 +47,14 @@ def _answer(check: RunnerCheck) -> httpx.Response:
     return httpx.Response(200, json=check.model_dump(mode="json"))
 
 
-def test_the_declaration_is_the_runners_two_operations_at_its_paths() -> None:
+def test_the_declaration_is_the_runners_three_operations_at_its_paths() -> None:
     """The paths the runner mounts, computed the way the kernel computes them on both sides."""
     ops = {op.name: op for op in declared_operations(RunnerHealthInternalV1)}
-    assert sorted(ops) == ["capacity", "runner_check"]
+    assert sorted(ops) == ["capacity", "runner_check", "running_images"]
     assert {name: operation_path("m10", 1, name) for name in ops} == {
         "capacity": "/internal/m10/v1/capacity",
         "runner_check": "/internal/m10/v1/runner_check",
+        "running_images": "/internal/m10/v1/running_images",
     }
     for op in ops.values():
         spec = (op.spec.callers, op.spec.kinds, op.spec.mutating)

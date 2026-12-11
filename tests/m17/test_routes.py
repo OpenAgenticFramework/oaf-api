@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from oaf_kernel.audit import AuditEntry
 from oaf_kernel.context import TenantContext, current_context
 from oaf_kernel.contracts.m01_identity import CURRENT_OPERATION
+from oaf_kernel.contracts.m10_runner import RunningImages, RunningImagesQuery, RunningService
 from oaf_kernel.errors import ApiError, install_error_handler
 from pydantic import SecretStr
 
@@ -573,7 +574,9 @@ RELEASE_PIECES = json.dumps(
 )
 
 
-async def _version_with(world: World, deployment: Deployment) -> dict[str, Any]:
+async def _version_with(
+    world: World, deployment: Deployment, running: Any = None
+) -> dict[str, Any]:
     app = FastAPI()
     install_error_handler(app)
     app.include_router(
@@ -584,6 +587,7 @@ async def _version_with(world: World, deployment: Deployment) -> dict[str, Any]:
             world.keys,
             NoProviderTests(),
             NoReleaseFeed(),
+            running=running,
         ),
         prefix="/v1",
     )
@@ -609,6 +613,7 @@ async def test_version_lists_the_release_pins_and_the_apis_own_report(world: Wor
             "pinned_image": "ghcr.io/x/oaf-api@sha256:" + "a" * 64,
             "reported_version": "0.1.0-test",
             "reported_commit": "8a39a00" + "0" * 33,
+            "reported_digest": None,
             "status": "matches",
         },
         {
@@ -617,9 +622,66 @@ async def test_version_lists_the_release_pins_and_the_apis_own_report(world: Wor
             "pinned_image": "ghcr.io/x/oaf-runner@sha256:" + "b" * 64,
             "reported_version": None,
             "reported_commit": None,
+            "reported_digest": None,
             "status": "not_reported",
         },
     ]
+
+
+class _Running:
+    """The runner's ``running_images`` as the route asks it."""
+
+    def __init__(self, answer: RunningImages | Exception) -> None:
+        self.answer = answer
+        self.asked: list[RunningImagesQuery] = []
+
+    async def running_images(self, request: RunningImagesQuery) -> RunningImages:
+        self.asked.append(request)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+async def test_version_compares_what_the_runner_sees_running_with_each_pin(world: World) -> None:
+    """oaf-api#83: the runner's digest for the running service, not the pin, decides the row."""
+    running = _Running(
+        RunningImages(
+            services=[RunningService(service="runner", digests=["sha256:" + "b" * 64])],
+            images=[],
+        )
+    )
+    body = await _version_with(
+        world,
+        replace(DEPLOYMENT, release_pieces=RELEASE_PIECES, build_commit="8a39a00" + "0" * 33),
+        running,
+    )
+    runner = body["pieces"][1]
+    assert (runner["status"], runner["reported_digest"]) == ("matches", "sha256:" + "b" * 64)
+    assert running.asked == [RunningImagesQuery(images=["sha256:" + "b" * 64])]
+
+    swapped = _Running(
+        RunningImages(
+            services=[RunningService(service="runner", digests=["sha256:" + "9" * 64])],
+            images=[],
+        )
+    )
+    body = await _version_with(
+        world,
+        replace(DEPLOYMENT, release_pieces=RELEASE_PIECES, build_commit="8a39a00" + "0" * 33),
+        swapped,
+    )
+    assert body["pieces"][1]["status"] == "differs"
+
+
+async def test_a_runner_that_cannot_answer_leaves_the_page_up_with_rows_not_reported(
+    world: World,
+) -> None:
+    body = await _version_with(
+        world,
+        replace(DEPLOYMENT, release_pieces=RELEASE_PIECES, build_commit="8a39a00" + "0" * 33),
+        _Running(ApiError("platform.unavailable", status=503)),
+    )
+    assert [p["status"] for p in body["pieces"]] == ["matches", "not_reported"]
 
 
 async def test_version_marks_the_api_as_differing_when_its_commit_is_not_the_pinned_one(

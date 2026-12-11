@@ -1114,7 +1114,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.162.0" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "jsonschema", specifier = ">=4.26" },
-    { name = "oaf-kernel", git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=bb7dc8f5792fccbdd336510149f455b796d1ef1c" },
+    { name = "oaf-kernel", git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=e81aab39737849a77825ca1255d96413486c5bba" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6" },
     { name = "pydantic-settings", specifier = ">=2.16.2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
@@ -1137,7 +1137,7 @@ e2e = [{ name = "playwright", specifier = ">=1.56" }]
 [[package]]
 name = "oaf-kernel"
 version = "0.8.0"
-source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=bb7dc8f5792fccbdd336510149f455b796d1ef1c#bb7dc8f5792fccbdd336510149f455b796d1ef1c" }
+source = { git = "https://github.com/OpenAgenticFramework/oaf-kernel.git?rev=e81aab39737849a77825ca1255d96413486c5bba#e81aab39737849a77825ca1255d96413486c5bba" }
 dependencies = [
     { name = "alembic" },
     { name = "cel-expr-python" },

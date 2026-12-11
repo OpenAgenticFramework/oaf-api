@@ -17612,7 +17612,7 @@
         "type": "object"
       },
       "VersionPiece": {
-        "description": "One piece of the release: what the release pins, and what the running piece reports about\nitself (contract M17, 2026-12-10). ``reported_*`` are null when the piece cannot say; its pin is\nnever presented as running.",
+        "description": "One piece of the release: what the release pins, and what is running (contract M17,\n2026-12-10; oaf-api#83). The api reports its own version and commit. Every other piece is\ncompared by image digest from what the runner sees: ``reported_digest`` is the digest its\nservice runs (``matches``, ``differs``), or the pin's digest held on the host for a piece with\nno running service, a box or engine image (``on_host``; ``missing`` when it is not there).\n``reported_*`` are null when nothing could say; a pin is never presented as running.",
         "properties": {
           "name": {
             "title": "Name",
@@ -17637,6 +17637,17 @@
             ],
             "title": "Reported Commit"
           },
+          "reported_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Digest"
+          },
           "reported_version": {
             "anyOf": [
               {
@@ -17652,7 +17663,9 @@
             "enum": [
               "matches",
               "differs",
-              "not_reported"
+              "not_reported",
+              "on_host",
+              "missing"
             ],
             "title": "Status",
             "type": "string"
