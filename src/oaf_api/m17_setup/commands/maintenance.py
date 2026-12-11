@@ -41,6 +41,7 @@ from sqlalchemy.pool import NullPool
 
 from oaf_api.db.login import login_engine
 from oaf_api.m17_setup.commands.first_boot import TOKEN_HASHES_MARKER
+from oaf_api.m17_setup.commands.login_refused import LoginRefused, password_refused
 
 __all__ = [
     "POSTGRES_DATA",
@@ -420,14 +421,18 @@ class Record:
 
     async def _write(self, conninfo: str, statement: Any, params: dict[str, object]) -> None:
         sqlstate: str | None = None
+        refused: str | None = None
         engine = login_engine(conninfo, poolclass=NullPool)
         try:
             async with maintenance_transaction(engine) as conn:
                 await conn.execute(statement, params)
         except DBAPIError as exc:
             sqlstate = getattr(exc.orig, "sqlstate", None) or "unknown"
+            refused = password_refused(exc)
         finally:
             await engine.dispose()
+        if refused is not None:
+            raise LoginRefused(refused)
         if sqlstate is not None:
             raise MaintenanceError(
                 f"a maintenance record could not be written (SQLSTATE {sqlstate})"

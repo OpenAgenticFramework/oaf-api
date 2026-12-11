@@ -143,6 +143,7 @@ from oaf_api.m17_setup.commands.backup import (
     pg_env,
     stderr_excerpt,
 )
+from oaf_api.m17_setup.commands.login_refused import LoginRefused, password_refused
 from oaf_api.m17_setup.commands.maintenance import MaintenanceError, register_missing_tokens
 from oaf_api.m18_files.backup import BackupObjectsInvalid, RestoredObjects, read_index
 
@@ -375,11 +376,15 @@ def split_toc(
 async def _record(engine: AsyncEngine, statement: TextClause, params: dict[str, object]) -> None:
     """One `maintenance_records` write, with the driver's exception not allowed out (see backup)."""
     sqlstate: str | None = None
+    refused: str | None = None
     try:
         async with maintenance_transaction(engine) as conn:
             await conn.execute(statement, params)
     except DBAPIError as exc:
         sqlstate = getattr(exc.orig, "sqlstate", None) or "unknown"
+        refused = password_refused(exc)
+    if refused is not None:
+        raise LoginRefused(refused)
     if sqlstate is not None:
         raise RestoreError(f"a maintenance record could not be written (SQLSTATE {sqlstate})")
 

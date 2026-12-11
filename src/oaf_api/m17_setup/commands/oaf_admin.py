@@ -81,6 +81,7 @@ from oaf_api.m17_setup.commands.first_boot import (
     token_hashes,
     ui_origin,
 )
+from oaf_api.m17_setup.commands.login_refused import LoginRefused, password_refused
 from oaf_api.m17_setup.commands.maintenance import ComposeServices
 from oaf_api.m17_setup.commands.restore import (
     RestoreError,
@@ -145,6 +146,24 @@ class CommandRefused(Exception):
         """The key and the text behind it, as section 5 declares it for a command."""
         english = load_messages("en").get(self.code, "")
         return " ".join(part for part in (f"{self.code}:", english, self.detail) if part)
+
+
+def password_refused_text(command: str, login: str) -> str:
+    """One line for a refused login: which login, and where its password comes from. Never the
+    URL or the password."""
+    if login == MAINT_ROLE:
+        source = (
+            f"it is typed at the prompt or given in {MAINT_URL_ENV}; the install keeps no copy, "
+            "so use the one saved when the install was set up"
+        )
+    else:
+        configured = os.environ.get("OAF_DATABASE_PASSWORD_FILE")
+        source = (
+            f"it is read from {configured}"
+            if configured
+            else f"it is read from {login}.password in the install's secrets volume"
+        )
+    return f"oaf-admin {command}: password refused for the {login} login ({source})"
 
 
 def _checked_maint_url(url: str) -> str:
@@ -353,6 +372,7 @@ async def setup_link(
     digest = hashlib.sha256(token.get_secret_value().encode()).hexdigest()
     engine = login_engine(conninfo)
     sqlstate: str | None = None
+    refused_login: str | None = None
     try:
         try:
             async with maintenance_transaction(engine) as conn:
@@ -366,8 +386,11 @@ async def setup_link(
             # on ``__context__`` even with ``from None``, and this statement's parameters include
             # the new link's hash.
             sqlstate = getattr(exc.orig, "sqlstate", None) or "unknown"
+            refused_login = password_refused(exc)
     finally:
         await engine.dispose()
+    if refused_login is not None:
+        raise LoginRefused(refused_login)
     if sqlstate is not None:
         raise CommandRefused(
             "setup.token_invalid", f"The link could not be written (SQLSTATE {sqlstate})."
@@ -762,6 +785,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         RestoreError,
         UpgradeCheckError,
     ) as failed:
+        login = password_refused(failed)
+        if login is not None:
+            print(password_refused_text(ns.command, login), file=sys.stderr)
+            return 1
         print(f"oaf-admin {ns.command}: {failed}", file=sys.stderr)
         for note in getattr(failed, "__notes__", []):
             print(f"oaf-admin {ns.command}: {note}", file=sys.stderr)
@@ -772,6 +799,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         # and its message, never the exception's arguments: nothing else is safe to print.
         english = load_messages("en").get(refused.code, "")
         print(f"oaf-admin {ns.command}: {refused.code}: {english}".rstrip(), file=sys.stderr)
+        return 1
+    except Exception as failed:
+        # Last, so every handler above keeps its own: only a refused password is caught here,
+        # anything else goes on as it was.
+        login = password_refused(failed)
+        if login is None:
+            raise
+        print(password_refused_text(ns.command, login), file=sys.stderr)
         return 1
     return 0
 
