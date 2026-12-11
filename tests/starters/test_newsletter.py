@@ -16,7 +16,7 @@ from oaf_kernel.workflows.graph import validate
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
 
 from oaf_api.m06_agents.types import AgentModelChoice
-from oaf_api.starters.newsletter import NEWSLETTER, SEND_TOOLS, collect_source
+from oaf_api.starters.newsletter import NEWSLETTER, SEND_TOOLS, _hosts, collect_source
 from oaf_api.starters.types import Built, Language
 from oaf_api.starters.values import check_values
 from tests.starters.shipped import shipped_tools
@@ -104,6 +104,9 @@ def test_its_tools_exist_and_send_takes_a_connection_the_form_offers() -> None:
         ("send_at", "25:00", "time"),
         ("time_zone", "Mars/Olympus", "time_zone"),
         ("to", ["not an address"], "email"),
+        ("to", ["ana\u202e@example.com"], "email"),
+        ("to", ["ana\x00@example.com"], "email"),
+        ("to", ['"ana"@example.com'], "email"),
         ("auto_send", "yes", "switch"),
         ("colour", "red", "unknown"),
     ],
@@ -178,3 +181,8 @@ def test_a_feed_that_failed_is_counted(failed: tuple[None, ...]) -> None:
 def test_every_feed_failing_fails_the_run() -> None:
     with pytest.raises(ValueError, match="none of the feeds"):
         collect(None, None)
+
+
+def test_a_host_with_no_www_twin_is_allowed_alone() -> None:
+    assert _hosts(["https://93.184.216.34/rss"]) == ["93.184.216.34"]
+    assert _hosts(["https://www.com/feed"]) == ["www.com"]

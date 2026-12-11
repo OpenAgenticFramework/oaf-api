@@ -17,6 +17,7 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
+from oaf_kernel.contracts.m06_agents import check_allowed_host
 from oaf_kernel.contracts.m08_workflows import (
     Edge,
     Mapping,
@@ -25,6 +26,7 @@ from oaf_kernel.contracts.m08_workflows import (
     Position,
     WorkflowGraph,
 )
+from oaf_kernel.errors import ApiError
 
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, AgentToolChoice
 from oaf_api.starters.types import (
@@ -219,7 +221,11 @@ def _hosts(feeds: list[str]) -> list[str]:
     for feed in feeds:
         host = (urlsplit(feed).hostname or "").lower()
         hosts[host] = None
-        hosts[host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"] = None
+        twin = host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"
+        try:
+            hosts[check_allowed_host(twin)] = None
+        except ApiError:  # an IP address, or a name of one part, has no such twin
+            continue
     return list(hosts)
 
 

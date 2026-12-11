@@ -18,7 +18,7 @@ __all__ = ["check_values", "refused"]
 
 MAX_TEXT = 120
 MAX_URL = 2048
-_EMAIL = re.compile(r"^[^@\s,<>{}]+@[^@\s,<>{}]+\.[^@\s,<>{}]+$")
+_EMAIL = re.compile(r"^[^@\s,;:<>{}()\"\\]+@[^@\s,;:<>{}()\"\\]+\.[^@\s,;:<>{}()\"\\]+$")
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -54,7 +54,7 @@ def _url(field: StarterField, value: Any) -> str:
 
 def _email(field: StarterField, value: Any) -> str:
     text = value.strip() if isinstance(value, str) else ""
-    if len(text) > 320 or not _EMAIL.fullmatch(text):
+    if len(text) > 320 or not text.isprintable() or not _EMAIL.fullmatch(text):
         raise refused(field.name, "email")
     return text
 
