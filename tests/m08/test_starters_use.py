@@ -18,7 +18,7 @@ from oaf_api.m05_tools.catalogue import BUILTIN_TOOLS, StaticToolCatalogue
 from oaf_api.starters.routes import starters_router
 from oaf_api.starters.service import Starters
 from tests.dbsupport import Install
-from tests.m06.harness import STUB_MODEL, STUB_PROVIDER
+from tests.m06.harness import STUB_PROVIDER, STUB_TOOLS_MODEL
 from tests.m08.harness import RealWorkflowsHarness
 from tests.starters.shipped import shipped_tools
 from tests.starters.test_newsletter import VALUES
@@ -29,7 +29,7 @@ async def harness(install: Install, fresh_db: str) -> AsyncIterator[RealWorkflow
     h = RealWorkflowsHarness(install, fresh_db)
     await h.start()
     h.models.defaults = ModelDefaults(
-        new_agent_model=ModelRef(provider_id=STUB_PROVIDER, model_name=STUB_MODEL)
+        new_agent_model=ModelRef(provider_id=STUB_PROVIDER, model_name=STUB_TOOLS_MODEL)
     )
     # The feed tool is the shipped package's, which a real install registers at start.
     h.agents._platform_names = frozenset({"internal.example.net"})
