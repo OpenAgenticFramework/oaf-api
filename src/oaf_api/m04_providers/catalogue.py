@@ -445,8 +445,11 @@ def _ollama_tools(item: Any) -> bool | None:
     return "tools" in capabilities
 
 
-#: A thinking level as Ollama names one in ``/api/show``'s ``thinking.values``.
-_OLLAMA_LEVEL = re.compile(r"[a-z]{1,16}")
+#: The thinking levels offered from ``/api/show``'s ``thinking.values``, in the order offered. The
+#: names are the model's own, so anything else is left out rather than stored, and at most
+#: :data:`_OLLAMA_VALUES_READ` values are read: the answer comes from a server the tenant names.
+_OLLAMA_LEVELS: Final = ("minimal", "low", "medium", "high", "xhigh", "max")
+_OLLAMA_VALUES_READ: Final = 16
 
 
 def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
@@ -470,11 +473,10 @@ def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
     values = thinking.get("values") if isinstance(thinking, dict) else None
     if not isinstance(values, list):
         return None
-    modes = ["none"] if any(value is False for value in values) else []
-    for value in values:
-        if isinstance(value, str) and _OLLAMA_LEVEL.fullmatch(value) and value not in modes:
-            modes.append(value)
-    return tuple(modes)
+    read = values[:_OLLAMA_VALUES_READ]
+    named = {value for value in read if isinstance(value, str)}
+    off = ("none",) if any(value is False for value in read) else ()
+    return off + tuple(level for level in _OLLAMA_LEVELS if level in named)
 
 
 def parse_ollama_show_reasoning(body: bytes) -> tuple[str, ...] | None:

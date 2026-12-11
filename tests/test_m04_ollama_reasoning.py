@@ -86,6 +86,13 @@ def test_thinking_values_that_name_no_mode_offer_none(thinking: Any) -> None:
     assert got in (None, ()), got
 
 
+def test_only_known_levels_from_the_first_values_are_offered() -> None:
+    """The answer comes from a server the tenant names, so a long or odd list is not stored."""
+    values: list[Any] = ["turbo"] * 20 + [False, "high"]
+    answer = {**NOW["show"]["qwen3:0.6b"], "thinking": {"values": values}}
+    assert parse_ollama_show_reasoning(_show(answer)) == ()
+
+
 @pytest.mark.parametrize("body", [b"", b"{", b"[]", b'"x"', b"null"])
 def test_an_answer_that_cannot_be_read_says_nothing(body: bytes) -> None:
     assert parse_ollama_show_reasoning(body) is None
