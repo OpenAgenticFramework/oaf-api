@@ -105,6 +105,7 @@ __all__ = [
     "ollama_show_request",
     "parse_listing",
     "parse_ollama_show",
+    "parse_ollama_show_reasoning",
     "route_base_url",
 ]
 
@@ -444,6 +445,47 @@ def _ollama_tools(item: Any) -> bool | None:
     return "tools" in capabilities
 
 
+#: A thinking level as Ollama names one in ``/api/show``'s ``thinking.values``.
+_OLLAMA_LEVEL = re.compile(r"[a-z]{1,16}")
+
+
+def _ollama_reasoning(item: Any) -> tuple[str, ...] | None:
+    """The reasoning modes an Ollama answer gives a model, as ``reasoning_effort`` takes them.
+
+    Measured on Ollama 0.40.21: a model without ``thinking`` in ``capabilities`` answers 400 to any
+    ``reasoning_effort``, so it offers none. A model with it lists ``thinking.values`` in
+    ``/api/show``: ``false`` is offered as ``none``, which turns thinking off, and a named level
+    (``low``) as itself. ``true`` is what leaving the setting at the model's default already
+    gives, so it is not a mode. ``None`` is "this answer does not say": ``/api/tags`` never says
+    which levels, and an Ollama without thinking metadata does not either.
+    """
+    if not isinstance(item, dict):
+        return None
+    capabilities = item.get("capabilities")
+    if not isinstance(capabilities, list) or not all(isinstance(c, str) for c in capabilities):
+        return None
+    if "thinking" not in capabilities:
+        return ()
+    thinking = item.get("thinking")
+    values = thinking.get("values") if isinstance(thinking, dict) else None
+    if not isinstance(values, list):
+        return None
+    modes = ["none"] if any(value is False for value in values) else []
+    for value in values:
+        if isinstance(value, str) and _OLLAMA_LEVEL.fullmatch(value) and value not in modes:
+            modes.append(value)
+    return tuple(modes)
+
+
+def parse_ollama_show_reasoning(body: bytes) -> tuple[str, ...] | None:
+    """The reasoning modes an ``/api/show`` answer gives; ``None`` if it does not say."""
+    try:
+        raw = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    return _ollama_reasoning(raw)
+
+
 def parse_ollama_show(body: bytes) -> bool | None:
     """Whether an ``/api/show`` answer says the model takes tools; ``None`` if it does not say."""
     try:
@@ -555,7 +597,11 @@ def parse_listing(kind: ProviderKind, body: bytes) -> list[Listed] | None:
             if kind == "openrouter":
                 found[name] = _openrouter(name, item)
             elif kind == "ollama":
-                found[name] = Listed(name, tools=_ollama_tools(item))
+                # ``/api/tags`` says whether a model thinks, never at which levels, so a thinking
+                # model's modes are left unknown here, for ``/api/show`` to say.
+                found[name] = Listed(
+                    name, tools=_ollama_tools(item), reasoning_modes=_ollama_reasoning(item)
+                )
             else:
                 found[name] = Listed(name)
     if kind == "openrouter" and items and not found:

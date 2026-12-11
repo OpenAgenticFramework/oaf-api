@@ -1,0 +1,98 @@
+{
+  "note": "Real answers of one Ollama, run locally in Docker with two models pulled. From /api/show the license, licenses, modelfile, template, template_source, system and model_info fields are dropped for size, and details.parent_model is dropped everywhere; nothing else is changed. Sending reasoning_effort to these models through /v1/chat/completions on the same day: qwen3:0.6b answered 200 for none, low, medium and high, thinking for all but none; smollm2:135m answered 400 \"does not support thinking\".",
+  "ollama_version": "0.40.21",
+  "captured": "2026-12-11",
+  "tags": {
+    "models": [
+      {
+        "name": "smollm2:135m",
+        "model": "smollm2:135m",
+        "modified_at": "2026-12-11T08:39:45.221707505Z",
+        "size": 270898672,
+        "digest": "9077fe9d2ae1a4a41a868836b56b8163731a8fe16621397028c2c76f838c6907",
+        "details": {
+          "format": "gguf",
+          "family": "llama",
+          "families": [
+            "llama"
+          ],
+          "parameter_size": "134.52M",
+          "quantization_level": "F16",
+          "context_length": 8192,
+          "embedding_length": 576,
+          "runner": "ggml"
+        },
+        "capabilities": [
+          "completion"
+        ]
+      },
+      {
+        "name": "qwen3:0.6b",
+        "model": "qwen3:0.6b",
+        "modified_at": "2026-12-11T08:39:02.346657032Z",
+        "size": 522653767,
+        "digest": "7df6b6e09427a769808717c0a93cadc4ae99ed4eb8bf5ca557c90846becea435",
+        "details": {
+          "format": "gguf",
+          "family": "qwen3",
+          "families": [
+            "qwen3"
+          ],
+          "parameter_size": "751.63M",
+          "quantization_level": "Q4_K_M",
+          "context_length": 40960,
+          "embedding_length": 1024,
+          "runner": "ggml"
+        },
+        "capabilities": [
+          "completion",
+          "tools",
+          "thinking"
+        ]
+      }
+    ]
+  },
+  "show": {
+    "qwen3:0.6b": {
+      "thinking": {
+        "values": [
+          false,
+          true
+        ],
+        "default": true
+      },
+      "parameters": "top_k                          20\ntop_p                          0.95\nrepeat_penalty                 1\nstop                           \"<|im_start|>\"\nstop                           \"<|im_end|>\"\ntemperature                    0.6",
+      "details": {
+        "format": "gguf",
+        "family": "qwen3",
+        "families": [
+          "qwen3"
+        ],
+        "parameter_size": "751.63M",
+        "quantization_level": "Q4_K_M"
+      },
+      "capabilities": [
+        "completion",
+        "tools",
+        "thinking"
+      ],
+      "modified_at": "2026-12-11T08:39:02.346657032Z"
+    },
+    "smollm2:135m": {
+      "parameters": "stop                           \"<|im_start|>\"\nstop                           \"<|im_end|>\"",
+      "details": {
+        "format": "gguf",
+        "family": "llama",
+        "families": [
+          "llama"
+        ],
+        "parameter_size": "134.52M",
+        "quantization_level": "F16"
+      },
+      "capabilities": [
+        "completion"
+      ],
+      "modified_at": "2026-12-11T08:39:45.221707505Z"
+    }
+  }
+}
