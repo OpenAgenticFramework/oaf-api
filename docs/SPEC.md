@@ -361,6 +361,9 @@ operation (ADR 0009).
   `listWorkflowVersions`, `getWorkflowVersion`,
   `getWorkflowNewerVersions`, the lock operations, `listNodeKinds`, `listRecipes` (the kernel's recipe search, OpenAgenticFramework#743), `listSampleData`, `pinSampleData`,
   `unpinSampleData`, `previewExpression`, `checkExpression`, and the workflow test operations.
+- Ready-made templates (`starters`, oaf-api#92): `listStarters`, `getStarter`, `useStarter`. They ship in the
+  code and have no table: using one creates ordinary drafts of a workflow and its agents, through M6 and M8
+  as the caller, and nothing is published.
 - Events: `workflows.workflow.created|stopped|deleted`, `workflows.version.published`,
   `workflows.test_run.completed`.
 
