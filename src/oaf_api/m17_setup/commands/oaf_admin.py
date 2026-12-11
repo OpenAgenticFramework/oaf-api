@@ -590,8 +590,19 @@ def _run_collect_generations(ns: argparse.Namespace) -> int:
     from oaf_api.m17_setup.commands import collect_generations
 
     conninfo = _maint_conninfo(Settings(), prompt=not ns.no_prompt)
+
+    async def collect() -> None:
+        runs, client = collect_generations.run_generations_from(os.environ)
+        try:
+            await collect_generations.collect_generations(
+                conninfo, yes=ns.yes, out=sys.stdout, runs=runs
+            )
+        finally:
+            if client is not None:
+                await client.aclose()
+
     try:
-        asyncio.run(collect_generations.collect_generations(conninfo, yes=ns.yes, out=sys.stdout))
+        asyncio.run(collect())
     except CollectionRefused as refused:
         print(collect_generations.refused_text(refused), file=sys.stderr)
         return 1

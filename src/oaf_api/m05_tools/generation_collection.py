@@ -49,6 +49,7 @@ __all__ = [
     "RunGenerations",
     "UnavailableRunGenerations",
     "check_generation_storable",
+    "stored_generation_images",
 ]
 
 logger = logging.getLogger(__name__)
@@ -100,6 +101,23 @@ def _images(engine_descriptors: Any) -> set[str]:
         engine_descriptors = json.loads(engine_descriptors)
     engines = (engine_descriptors or {}).get("engines") or []
     return {e["image_digest"] for e in engines if isinstance(e, dict) and e.get("image_digest")}
+
+
+async def stored_generation_images(engine: AsyncEngine) -> list[tuple[str, bool, list[str]]]:
+    """Every stored generation, oldest first, with whether it is current and the engine images
+    it names. A host with no registry access pre-loads these: the runner pulls an older
+    generation's image by its digest only when it can reach the registry. Read on its own, so it
+    answers even when a collection cannot (``CollectionRefused``)."""
+    async with maintenance_transaction(engine) as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    f"SELECT generation, is_current, engine_descriptors FROM {_TABLE} "
+                    "ORDER BY recorded_at, generation"
+                )
+            )
+        ).all()
+    return [(r.generation, bool(r.is_current), sorted(_images(r.engine_descriptors))) for r in rows]
 
 
 @dataclass

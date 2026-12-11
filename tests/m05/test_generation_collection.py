@@ -16,6 +16,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from oaf_kernel.errors import ApiError
@@ -33,6 +34,7 @@ from oaf_api.m05_tools.release_generations import (
     ReleaseRecordError,
     record_release_generation,
 )
+from oaf_api.m17_setup.commands import collect_generations as cg
 from oaf_api.m17_setup.commands import oaf_admin
 from oaf_api.m17_setup.commands.collect_generations import collect_generations
 from tests.dbsupport import Install, admin, clear_release_generations, url_for
@@ -422,7 +424,29 @@ async def test_collect_generations_with_yes_collects_an_unused_generation_and_li
     assert f"kept: {g3} (current)\n" in text
     # X was named only by the two collected; Y is still named by G3, so it is not listed.
     assert f"docker image rm <repository>@{IMAGE_X}\n" in text
-    assert IMAGE_Y not in text
+    assert f"docker image rm <repository>@{IMAGE_Y}" not in text
+
+
+@pytest.mark.asyncio
+async def test_collect_generations_lists_each_stored_generations_images_to_pre_load(
+    install: Install, fresh_db: str, owner: AsyncEngine
+) -> None:
+    g1, g2, g3 = await _three(owner)
+    out = io.StringIO()
+    await collect_generations(
+        url_for("oaf_maint", maint_password(install), fresh_db), yes=False, out=out, runs=Runs()
+    )
+    listing = out.getvalue().split("would collect:")[0]
+    assert listing.splitlines()[2:] == [
+        f"  {g1}",
+        f"    {IMAGE_X}",
+        f"  {g2}",
+        f"    {IMAGE_X}",
+        f"    {IMAGE_Y}",
+        f"  {g3} (current)",
+        f"    {IMAGE_Y}",
+        f"    {IMAGE_Z}",
+    ]
 
 
 @pytest.mark.asyncio
@@ -440,29 +464,99 @@ async def test_collect_generations_without_yes_collects_nothing(
     assert "run again with --yes" in out.getvalue()
 
 
-def test_collect_generations_exits_non_zero_when_the_orchestrator_cannot_answer(
-    install: Install,
-    fresh_db: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """This release cannot ask M09 yet: the command says so, collects nothing and exits 1."""
-
-    async def seed() -> None:
+def _seed_three(install: Install, fresh_db: str) -> tuple[str, str, str]:
+    async def seed() -> tuple[str, str, str]:
         engine = login_engine(install.url("oaf_owner", fresh_db))
         try:
-            await _three(engine)
+            return await _three(engine)
         finally:
             await engine.dispose()
 
-    asyncio.run(seed())
+    return asyncio.run(seed())
+
+
+def _count_generations(fresh_db: str) -> int:
+    with admin(fresh_db) as su:
+        row = su.execute(
+            "SELECT count(*) FROM m05_tools.installation_release_generations"
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def test_collect_generations_refuses_without_a_service_token(
+    install: Install,
+    fresh_db: str,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No token, no way to ask M09: the command says so, collects nothing and exits 1."""
+    _seed_three(install, fresh_db)
     monkeypatch.setenv(
         oaf_admin.MAINT_URL_ENV, url_for("oaf_maint", maint_password(install), fresh_db)
     )
+    monkeypatch.setenv(cg.TOKEN_FILE_ENV, str(tmp_path / "absent.token"))
     assert oaf_admin.main(["collect-generations", "--yes", "--no-prompt"]) == 1
-    err = capsys.readouterr().err
-    assert "nothing collected: M09 could not answer" in err
-    with admin(fresh_db) as su:
-        assert su.execute(
-            "SELECT count(*) FROM m05_tools.installation_release_generations"
-        ).fetchone() == (3,)
+    captured = capsys.readouterr()
+    assert "nothing collected: M09 could not answer" in captured.err
+    assert "no service token at" in captured.err
+    # The images to pre-load are listed even though the collection could not run.
+    assert f"    {IMAGE_Z}\n" in captured.out
+    assert _count_generations(fresh_db) == 3
+
+
+def test_collect_generations_refuses_when_the_orchestrator_is_unreachable(
+    install: Install,
+    fresh_db: str,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A token but no answer: refused, nothing collected, never read as "no runs"."""
+    _seed_three(install, fresh_db)
+    token = tmp_path / "service.token"
+    token.write_text("tok\n")
+    monkeypatch.setenv(
+        oaf_admin.MAINT_URL_ENV, url_for("oaf_maint", maint_password(install), fresh_db)
+    )
+    monkeypatch.setenv(cg.TOKEN_FILE_ENV, str(token))
+    monkeypatch.setenv(cg.ORCHESTRATOR_URL_ENV, "http://127.0.0.1:9")
+    assert oaf_admin.main(["collect-generations", "--yes", "--no-prompt"]) == 1
+    assert "nothing collected: M09 could not answer" in capsys.readouterr().err
+    assert _count_generations(fresh_db) == 3
+
+
+@pytest.mark.asyncio
+async def test_collect_generations_asks_the_orchestrator_and_keeps_what_its_runs_use(
+    install: Install, fresh_db: str, owner: AsyncEngine, su: psycopg.Connection, tmp_path: Any
+) -> None:
+    """M09 answers over its internal listener as the api identity; a generation an unfinished
+    run names is kept, the unused one is collected."""
+    g1, g2, g3 = await _three(owner)
+    token = tmp_path / "service.token"
+    token.write_text("tok-api\n")
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"items": [g1]})
+
+    runs, client = cg.run_generations_from(
+        {cg.TOKEN_FILE_ENV: str(token), cg.ORCHESTRATOR_URL_ENV: "http://orchestrator:9000"},
+        transport=httpx.MockTransport(answer),
+    )
+    out = io.StringIO()
+    try:
+        found = await collect_generations(
+            url_for("oaf_maint", maint_password(install), fresh_db), yes=True, out=out, runs=runs
+        )
+    finally:
+        await client.aclose()
+    assert found.collected == (g2,)
+    assert set(_stored(su)) == {g1, g3}
+    assert f"kept: {g1} (" in out.getvalue()
+    assert [str(r.url) for r in seen] == [
+        "http://orchestrator:9000/internal/m09/v1/generations_in_use"
+    ]
+    assert seen[0].headers["authorization"] == "Service tok-api"

@@ -11,18 +11,30 @@ then prints the image digests no remaining generation names and a ``docker image
 each: removing an image is the operator's act, because one still used outside this install cannot
 be seen from here.
 
+It first prints each stored generation's engine images, which a host with no registry access must
+pre-load: the runner pulls an older generation's image by its digest only when it can reach the
+registry. That listing is printed even when the collection cannot run.
+
 Exit 0 when it ran; non-zero when a module could not answer and nothing was collected.
 
-**M09's answer.** The collection asks the orchestrator which generations its unfinished runs name.
-Until that call is served (``M09.generations_in_use``), this process has no way to ask, and the
-command says so and collects nothing: a missing answer is never read as "no runs".
+**M09's answer.** The collection asks the orchestrator which generations its unfinished runs name
+(``M09.generations_in_use``, over its internal listener, as the ``api`` service identity). Run the
+command in the ``first-boot`` container, which holds that token and reaches the orchestrator. When
+it cannot ask -- no token, or no answer -- the command says so and collects nothing: a missing
+answer is never read as "no runs".
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, TextIO
 
+import httpx
 from oaf_kernel.contracts.m05_tools import GenerationCollection
+from oaf_kernel.contracts.m09_orchestrator import GenerationsInUseRequest, OrchestratorInternalV1
+from oaf_kernel.internal import internal_client
+from pydantic import SecretStr
 
 from oaf_api.db.login import login_engine
 from oaf_api.m05_tools.generation_collection import (
@@ -30,6 +42,7 @@ from oaf_api.m05_tools.generation_collection import (
     GenerationCollector,
     RunGenerations,
     UnavailableRunGenerations,
+    stored_generation_images,
 )
 
 __all__ = [
@@ -37,13 +50,65 @@ __all__ = [
     "add_parser",
     "collect_generations",
     "print_collection",
+    "print_stored_images",
     "refused_text",
+    "run_generations_from",
 ]
 
 COMMAND = "collect-generations"
 
-#: Why M09 cannot answer in this release; the command prints it and collects nothing.
-M09_NOT_SERVED = "this release cannot ask the orchestrator which generations its runs use"
+#: Why M09 cannot answer when no caller gave this command a way to ask; it collects nothing.
+M09_NOT_SERVED = (
+    "this command was given no way to ask the orchestrator which generations its runs use"
+)
+
+#: M09 admits ``generations_in_use`` from the ``api`` service identity only. ``first-boot``, the
+#: container an operator runs this command in, mounts the api's token here and sits on the
+#: internal network where the orchestrator's internal listener answers.
+TOKEN_FILE_ENV = "OAF_ADMIN_SERVICE_TOKEN_FILE"
+DEFAULT_TOKEN_FILE = "/run/oaf/tokens/api/service.token"
+ORCHESTRATOR_URL_ENV = "OAF_ORCHESTRATOR_INTERNAL_URL"
+DEFAULT_ORCHESTRATOR_URL = "http://orchestrator:9000"
+
+
+class OrchestratorRunGenerations:
+    """M09's answer over its internal listener: every generation an unfinished run names."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    async def generations_in_use(self) -> set[str]:
+        answer = await self._client.generations_in_use(GenerationsInUseRequest())
+        return set(answer.items)
+
+
+def run_generations_from(
+    env: Mapping[str, str], *, transport: httpx.AsyncBaseTransport | None = None
+) -> tuple[RunGenerations, Any]:
+    """M09's answer for this command, and the client to close (``None`` when there is none).
+
+    With no readable token, M09 cannot be asked, and the collection refuses (it never reads "no
+    runs" from a question nobody asked); the reason says where to run the command instead."""
+    path = Path(env.get(TOKEN_FILE_ENV) or DEFAULT_TOKEN_FILE)
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if not token:
+        return (
+            UnavailableRunGenerations(
+                f"no service token at {path}; run this command in the first-boot container"
+            ),
+            None,
+        )
+    contract: Any = OrchestratorInternalV1
+    client = internal_client(
+        contract,
+        env.get(ORCHESTRATOR_URL_ENV) or DEFAULT_ORCHESTRATOR_URL,
+        SecretStr(token),
+        transport=transport,
+    )
+    return OrchestratorRunGenerations(client), client
 
 
 def add_parser(commands: Any, maint_role: str) -> None:
@@ -60,6 +125,20 @@ def add_parser(commands: Any, maint_role: str) -> None:
         action="store_true",
         help=f"refuse rather than ask for the {maint_role} password",
     )
+
+
+def print_stored_images(stored: list[tuple[str, bool, list[str]]], *, out: TextIO) -> None:
+    """Each stored generation's engine images, for an operator whose host cannot reach the
+    registry: the runner pulls a missing one by its digest when a run needs it, so such a host
+    must hold every image a generation it keeps names."""
+    if not stored:
+        return
+    print("engine images each stored generation names (pre-load these on a host with no", file=out)
+    print("registry access):", file=out)
+    for generation, current, images in stored:
+        print(f"  {generation}{' (current)' if current else ''}", file=out)
+        for image in images:
+            print(f"    {image}", file=out)
 
 
 def print_collection(found: GenerationCollection, *, collected: bool, out: TextIO) -> None:
@@ -91,6 +170,9 @@ async def collect_generations(
     ``CollectionRefused`` when a module could not answer (nothing was collected)."""
     engine = login_engine(conninfo)
     try:
+        # First, and on its own read: an operator gets the images to pre-load even when the
+        # collection below cannot run.
+        print_stored_images(await stored_generation_images(engine), out=out)
         collector = GenerationCollector(
             engine, runs if runs is not None else UnavailableRunGenerations(M09_NOT_SERVED)
         )
