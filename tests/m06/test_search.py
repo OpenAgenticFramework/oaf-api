@@ -80,6 +80,54 @@ async def test_search_without_embeddings_is_text_only_and_says_so(kit: Knowledge
     assert {c.source_name for c in found.chunks} == set(texts[:4])
 
 
+async def test_a_whole_question_finds_the_passages_that_hold_some_of_it(
+    kit: KnowledgeKit,
+) -> None:
+    owner = await kit.owner()
+    entries = [
+        ("Gift cards cannot be returned.", "english"),
+        ("Opened items get store credit, minus a restocking fee.", "english"),
+        ("We are closed on Sunday.", "english"),
+        ("The fee for an opened item is 12%.", "english"),
+    ]
+    _, kset, _ = await kit.ready_set(owner, entries)
+
+    async def found(query: str) -> list[str]:
+        return [
+            c.text for c in (await kit.knowledge.search(owner, kset, query, None, 8, 4000)).chunks
+        ]
+
+    # A passage with every word is enough on its own, and the operators still work.
+    assert await found("12 fee") == [entries[3][0]]
+    assert await found("fee -12") == [entries[1][0]]
+    asked = await found("I opened the box, so what is the restocking fee you keep?")
+    assert asked == [entries[1][0], entries[3][0]]
+    # What a person types is words, never operators.
+    assert set(await found("sunday & !fee | (x:*")) == {e[0] for e in entries[1:]}
+    assert await found("the of and") == []
+
+
+async def test_a_run_gets_a_small_set_whole_and_a_person_only_the_matches(
+    kit: KnowledgeKit,
+) -> None:
+    owner = await kit.owner()
+    texts = ["opened items get credit", "cards are final", "returns go to Reno"]
+    agent, kset, _ = await kit.ready_set(owner, texts, tokens=30)
+    run = await kit.run_for(
+        owner.tenant_id, agent_id=agent, knowledge_set_id=kset, version_ref=f"agent:{agent}:1"
+    )
+
+    async def found(ctx: Any, top_k: int, budget: int) -> list[str]:
+        result = await kit.knowledge.search(ctx, kset, "cards", None, top_k, budget)
+        return [c.text for c in result.chunks]
+
+    whole = await found(run, 3, 90)
+    assert whole[0] == texts[1] and sorted(whole) == sorted(texts)
+    # A set over either limit is searched.
+    assert await found(run, 2, 90) == await found(run, 3, 89) == [texts[1]]
+    assert await found(owner, 3, 90) == [texts[1]]
+
+
 async def test_search_refuses_vector_from_another_model(kit: KnowledgeKit) -> None:
     owner = await kit.owner()
     _, kset, _ = await kit.ready_set(
