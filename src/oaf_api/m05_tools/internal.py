@@ -32,6 +32,13 @@ describe_tool`` exactly as the public read answers it (withdrawn versions includ
 published pin still runs). M9 checks the answer against the run's own pin before it decides
 anything, so this read widens nothing a run can call; a descriptor carries no secret.
 
+``describe_tools`` is the same read for a run's whole pin set in one call, which the gate makes at
+every tool call: each ref answered as ``describe_tool`` answers it, in order, from one read of the
+catalogue (``PostgresToolCatalogue.describe_tools``), each ref's refusal in its own entry with the
+catalogue's own code. A failure that is not a refusal fails the call, and M9 then
+reads every pin as unknown. Nothing is cached, so a tool setting changed between two calls reaches
+the second.
+
 **The broker's two writes after a 401 on an ``oauth`` route** (amended 2026-11-20,
 oaf-runner#5): ``report_connection_needs_attention`` marks a connection the run uses
 ``needs_attention`` (``revoked``, idempotent on the status) and ``request_token_refresh`` asks for
@@ -41,6 +48,7 @@ are mutating, so the listener deduplicates them on the idempotency key; both ans
 one alike; neither returns a token (``PostgresConnections.request_token_refresh``).
 """
 
+from collections.abc import Sequence
 from typing import Protocol
 
 from oaf_kernel.context import TenantContext
@@ -51,6 +59,9 @@ from oaf_kernel.contracts.m05_tools import (
     CatalogueImportView,
     ConnectionInfo,
     CurrentReleaseGenerationQuery,
+    DescribedTool,
+    DescribedTools,
+    DescribeToolsRequest,
     GetConnection,
     GetReleaseGeneration,
     McpServerRoute,
@@ -92,6 +103,10 @@ class ToolDescriber(Protocol):
     """``ToolCatalogue.describe_tool``: ``PostgresToolCatalogue`` in the process."""
 
     async def describe_tool(self, ctx: TenantContext, ref: ToolRef) -> ToolDescriptor: ...
+
+    async def describe_tools(
+        self, ctx: TenantContext, refs: Sequence[ToolRef]
+    ) -> list[ToolDescriptor | ApiError]: ...
 
 
 class CatalogueViews(Protocol):
@@ -173,6 +188,20 @@ class ToolsInternal:
         """oaf-engines#30: one tool version's descriptor for M9's approval gate (module
         docstring), the catalogue's own answer and codes."""
         return await self._tools.describe_tool(_calling_context(), request)
+
+    async def describe_tools(self, request: DescribeToolsRequest) -> DescribedTools:
+        """``describe_tool`` for each ref, in the order asked, in one call (module docstring):
+        each entry is the catalogue's own answer for its ref, and a ref it refuses carries that
+        refusal's code without refusing the others. Read afresh on every call, never cached."""
+        answers = await self._tools.describe_tools(_calling_context(), request.refs)
+        return DescribedTools(
+            results=[
+                DescribedTool(error=a.code)
+                if isinstance(a, ApiError)
+                else DescribedTool(descriptor=a)
+                for a in answers
+            ]
+        )
 
     async def catalogue_approval_view(
         self, request: CatalogueApprovalViewRequest

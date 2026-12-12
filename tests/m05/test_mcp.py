@@ -643,6 +643,60 @@ async def test_a_deleted_server_withdraws_its_tools_but_pins_still_describe(
     assert actions == ["mcp_server.register", "mcp_server.refresh", "mcp_server.delete"]
 
 
+async def _one_by_one(
+    tools: RealToolsHarness, ctx: TenantContext, refs: list[ToolRef]
+) -> list[Any]:
+    answers: list[Any] = []
+    for ref in refs:
+        try:
+            answers.append(await tools.tools.describe_tool(ctx, ref))
+        except ApiError as refused:
+            answers.append(refused.code)
+    return answers
+
+
+def _batch(answers: list[Any]) -> list[Any]:
+    return [a.code if isinstance(a, ApiError) else a for a in answers]
+
+
+async def test_describe_tools_answers_each_ref_as_describe_tool_does(
+    tools: RealToolsHarness,
+) -> None:
+    """The batch read, from one read of the catalogue, against the per-ref read: a listed import,
+    a withdrawn one, one of a deleted server, a built-in, an unknown tool and an unknown version,
+    in the order asked, repeats included. Each state is compared, not only the first."""
+    run = await tools.context("t1", "run")
+    ctx = await tools.context("t1", "session", "builder")
+    await tools.serve_mcp(URL, [tool("lookup"), tool("dropped")])
+    server = await tools.mcp.register(ctx, RegisterMcpServerRequest(name="S", url=URL))
+    lookup = ToolRef(tool_id=mcp_tool_id(server.id, "lookup"), schema_version=1)
+    dropped = ToolRef(tool_id=mcp_tool_id(server.id, "dropped"), schema_version=1)
+    refs = [
+        lookup,
+        ToolRef(tool_id="files.read", schema_version=1),
+        ToolRef(tool_id="no.such_tool", schema_version=1),
+        dropped,
+        ToolRef(tool_id=lookup.tool_id, schema_version=9),
+        lookup,
+    ]
+    listed = _batch(await tools.tools.describe_tools(run, refs))
+    assert listed == await _one_by_one(tools, run, refs)
+    assert listed[2:5:2] == ["tool.not_found", "tool.version_not_found"]
+    await tools.serve_mcp(URL, [tool("lookup")])
+    await tools.mcp.refresh(ctx, server.id)
+    withdrawn = _batch(await tools.tools.describe_tools(run, refs))
+    assert withdrawn == await _one_by_one(tools, run, refs)
+    assert withdrawn[3].name == "dropped"
+    await tools.mcp.delete(ctx, server.id)
+    deleted = _batch(await tools.tools.describe_tools(run, refs))
+    assert deleted == await _one_by_one(tools, run, refs)
+    assert deleted[0].name == "lookup"
+    other = await tools.context("t2", "run")
+    elsewhere = _batch(await tools.tools.describe_tools(other, refs))
+    assert elsewhere == await _one_by_one(tools, other, refs)
+    assert elsewhere[0] == "tool.not_found"
+
+
 async def test_mcp_servers_are_a_builders_and_a_people_or_keys(tools: RealToolsHarness) -> None:
     viewer = await tools.context("t1", "session", "viewer")
     run = await tools.context("t1", "run")

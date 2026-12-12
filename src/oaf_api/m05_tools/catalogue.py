@@ -366,16 +366,28 @@ class PostgresToolCatalogue:
         (``describe_tool``, ``getTool``): a version is never removed while anything can run it
         (rules 10), but a withdrawn tool is neither listed nor pinned again.
         """
+        if tool_id is not None:
+            return await self._versions_of(ctx, frozenset({tool_id}), withdrawn=withdrawn)
+        return await self._versions_of(ctx, None, withdrawn=withdrawn)
+
+    async def _versions_of(
+        self, ctx: TenantContext, tool_ids: frozenset[str] | None, *, withdrawn: bool
+    ) -> dict[str, dict[int, ToolDescriptor]]:
+        """``_versions`` for every tool (``None``) or for exactly these tool ids, read in one
+        transaction. Each id is answered as ``_versions`` answers it alone: a built-in from the
+        release, never from a row; any other from the installation rows, then the tenant's
+        imports."""
         versions: dict[str, dict[int, ToolDescriptor]] = {
             t: dict(v) for t, v in self._builtins._versions.items()
         }
-        if tool_id is not None and tool_id in versions:
-            return {tool_id: versions[tool_id]}
-        statement = _INSTALLED + ("" if tool_id is None else " WHERE v.tool_id = :t")
-        tenant = _IMPORTED + ("" if tool_id is None else " AND x.tool_id = :t")
+        wanted = None if tool_ids is None else sorted(tool_ids - set(versions))
+        if wanted == []:
+            return {t: versions[t] for t in tool_ids or () if t in versions}
+        statement = _INSTALLED + ("" if wanted is None else " WHERE v.tool_id = ANY(:t)")
+        tenant = _IMPORTED + ("" if wanted is None else " AND x.tool_id = ANY(:t)")
         async with scoped_transaction(self._engine, ctx) as conn:
-            rows = (await conn.execute(text(statement), {"t": tool_id})).all()
-            imported = (await conn.execute(text(tenant), {"t": tool_id})).all()
+            rows = (await conn.execute(text(statement), {"t": wanted})).all()
+            imported = (await conn.execute(text(tenant), {"t": wanted})).all()
         for row in rows:
             if row.tool_id in self._builtins._versions:
                 continue  # a built-in is the release's (never reached: install refuses it)
@@ -387,8 +399,8 @@ class PostgresToolCatalogue:
             if not (withdrawn or row.listed):
                 continue
             versions.setdefault(row.tool_id, {})[row.schema_version] = _imported(row)
-        if tool_id is not None:
-            return {tool_id: versions[tool_id]} if tool_id in versions else {}
+        if tool_ids is not None:
+            return {t: versions[t] for t in tool_ids if t in versions}
         return versions
 
     @staticmethod
@@ -441,6 +453,25 @@ class PostgresToolCatalogue:
     async def describe_tool(self, ctx: TenantContext, ref: ToolRef) -> ToolDescriptor:
         _admit(ctx, FIND_KINDS)
         return self._resolve(await self._versions(ctx, ref.tool_id, withdrawn=True), ref)
+
+    async def describe_tools(
+        self, ctx: TenantContext, refs: Sequence[ToolRef]
+    ) -> list[ToolDescriptor | ApiError]:
+        """``describe_tool`` for each ref, in order, from one read of the catalogue: each entry
+        is the descriptor ``describe_tool`` answers for that ref, or the ``ApiError`` it raises.
+        Nothing is cached; every call reads the rows as they stand."""
+        try:
+            _admit(ctx, FIND_KINDS)
+        except ApiError as refused:
+            return [refused for _ in refs]
+        versions = await self._versions_of(ctx, frozenset(r.tool_id for r in refs), withdrawn=True)
+        answers: list[ToolDescriptor | ApiError] = []
+        for ref in refs:
+            try:
+                answers.append(self._resolve(versions, ref))
+            except ApiError as refused:
+                answers.append(refused)
+        return answers
 
     async def tool_versions(self, ctx: TenantContext, tool_id: str) -> tuple[int, ...]:
         """Every schema version of one tool, oldest first; ``tool.not_found`` for none."""
