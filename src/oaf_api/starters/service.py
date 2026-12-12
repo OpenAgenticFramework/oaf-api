@@ -5,20 +5,32 @@
 
 It owns no table. It creates through M6 and M8 under the caller's own credential, so permissions,
 edit locks, audit and events are theirs.
+
+The creating itself is ``oaf_api.new_drafts``, shared with the definition import (oaf-api#98):
+every draft of the batch is created, then each is filled in, and when a later part fails what was
+already created is deleted again.
 """
 
 import logging
+from collections.abc import Callable
 from typing import Any, Protocol
 
 from oaf_kernel.context import CredentialKind, TenantContext
 from oaf_kernel.contracts.m04_providers import ModelDefaults
-from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from oaf_kernel.errors import ApiError
 
-from oaf_api.m06_agents.types import Agent, AgentDraftChange, AgentModelChoice
-from oaf_api.m08_workflows.types import Workflow
+from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
+from oaf_api.m08_workflows.types import WorkflowDraftChange
+from oaf_api.new_drafts import Agents, DraftAgent, DraftWorkflow, Made, Workflows, create_drafts
 from oaf_api.starters.newsletter import NEWSLETTER
-from oaf_api.starters.types import Language, Starter, StarterPage, StarterSpec, UsedStarter
+from oaf_api.starters.types import (
+    Built,
+    Language,
+    Starter,
+    StarterPage,
+    StarterSpec,
+    UsedStarter,
+)
 from oaf_api.starters.values import check_values, refused
 
 __all__ = ["STARTERS", "Starters"]
@@ -29,29 +41,20 @@ STARTERS: tuple[StarterSpec, ...] = (NEWSLETTER,)
 
 _KINDS: frozenset[CredentialKind] = frozenset({"session", "api_key"})
 
-
-class Agents(Protocol):
-    async def create_agent(
-        self, ctx: TenantContext, name: str, specialisation: str | None, *, language: str = "en"
-    ) -> Agent: ...
-
-    async def update_agent_draft(
-        self, ctx: TenantContext, agent_id: str, if_match: int | None, change: AgentDraftChange
-    ) -> Agent: ...
-
-    async def delete_agent(self, ctx: TenantContext, agent_id: str) -> None: ...
+#: The one key the starter's workflow is listed under: a starter makes at most one.
+_WORKFLOW = "workflow"
 
 
-class Workflows(Protocol):
-    async def create_workflow(
-        self,
-        ctx: TenantContext,
-        name: str,
-        *,
-        description: str = "",
-        graph: WorkflowGraph | None = None,
-        settings: WorkflowSettings | None = None,
-    ) -> Workflow: ...
+def _ready(change: AgentDraftChange) -> Callable[[Made], AgentDraftChange]:
+    """A starter's agent change is already built: it names no id of the batch."""
+    return lambda _made: change
+
+
+def _graph_of(built: Built) -> Callable[[Made], WorkflowDraftChange]:
+    """A starter's graph, which does name the ids of the agents the batch just created."""
+    assert built.graph is not None
+    graph = built.graph
+    return lambda made: WorkflowDraftChange(graph=graph(made.agents), settings=built.settings)
 
 
 class Connections(Protocol):
@@ -111,8 +114,7 @@ class Starters:
     async def use_starter(
         self, ctx: TenantContext, slug: str, values: dict[str, Any], language: Language
     ) -> UsedStarter:
-        """Create the starter's drafts, or none: M6 and M8 each commit their own transaction, so
-        when a later part fails the agents already made are deleted again."""
+        """Create the starter's drafts, or none (``oaf_api.new_drafts``)."""
         self._admit(ctx)
         spec = self._find(slug)
         checked = check_values(spec.starter, values)
@@ -124,31 +126,23 @@ class Starters:
         model = AgentModelChoice(provider_id=default.provider_id, model_name=default.model_name)
         user_id = ctx.actor.id if ctx.actor.kind == "user" else None
         built = spec.build(checked, kinds, model, language, user_id)
-        made: dict[str, str] = {}
-        try:
-            for key, draft in built.agents.items():
-                agent = await self._agents.create_agent(ctx, draft.name, None)
-                made[key] = agent.id
-                await self._agents.update_agent_draft(ctx, agent.id, agent.revision, draft.change)
-            workflow = None
-            if built.graph is not None:
-                workflow = await self._workflows.create_workflow(
-                    ctx,
-                    built.name,
+        new_agents = [
+            DraftAgent(key=key, name=draft.name, change=_ready(draft.change))
+            for key, draft in built.agents.items()
+        ]
+        new_workflows: list[DraftWorkflow] = []
+        if built.graph is not None:
+            new_workflows.append(
+                DraftWorkflow(
+                    key=_WORKFLOW,
+                    name=built.name,
                     description=built.description,
-                    graph=built.graph(made),
-                    settings=built.settings,
+                    draft=_graph_of(built),
                 )
-        except BaseException:
-            await self._undo(ctx, list(made.values()))
-            raise
-        return UsedStarter(
-            workflow_id=None if workflow is None else workflow.id, agent_ids=list(made.values())
+            )
+        made: Made = await create_drafts(
+            self._agents, self._workflows, ctx, new_agents, new_workflows
         )
-
-    async def _undo(self, ctx: TenantContext, agent_ids: list[str]) -> None:
-        for agent_id in agent_ids:
-            try:
-                await self._agents.delete_agent(ctx, agent_id)
-            except Exception:
-                log.exception("a starter's unfinished agent %s could not be deleted", agent_id)
+        return UsedStarter(
+            workflow_id=made.workflows.get(_WORKFLOW), agent_ids=list(made.agents.values())
+        )

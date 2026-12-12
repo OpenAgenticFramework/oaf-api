@@ -947,7 +947,12 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # Plus listStarters, getStarter and useStarter (oaf-api#92): two GETs, rows above, and a POST.
     # The slug names a starter the platform ships; useStarter's connection is M5's to refuse, with
     # its own case in tests/m08/test_starters_use.py.
-    assert len(every) == 328, sorted(every)
+    # Plus exportDefinitions, previewDefinitionImport and importDefinitions (oaf-api#98): three
+    # POSTs, no path id. The export names its definitions in the **body** and reads each through
+    # M6 and M8, which answer another workspace's as missing (body ids are not walked here, as
+    # this module's docstring says); the two import routes carry a file and name no id at all.
+    # The cross-tenant cases are in tests/m08/test_transfer.py.
+    assert len(every) == 331, sorted(every)
     assert len(operations("get")) == 125, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation

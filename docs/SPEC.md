@@ -364,6 +364,14 @@ operation (ADR 0009).
 - Ready-made templates (`starters`, oaf-api#92): `listStarters`, `getStarter`, `useStarter`. They ship in the
   code and have no table: using one creates ordinary drafts of a workflow and its agents, through M6 and M8
   as the caller, and nothing is published.
+- Moving definitions between workspaces (`transfer`, oaf-api#98): `exportDefinitions`,
+  `previewDefinitionImport`, `importDefinitions`. No table: the export reads drafts through M6 and M8 as the
+  caller and writes one JSON file that names no connection, provider, file, person or workspace of the
+  source -- a connection becomes a named blank with its kind, a model its name and its provider's kind, and
+  the definitions refer to each other by local name. The import creates drafts through the same calls, never
+  publishes, never touches what is already there, and removes everything it made when any part fails
+  (`oaf_api.new_drafts`, shared with the starters). Versions, updates to something already imported, Git
+  publishing and a catalogue stay with the template work (#44-#48).
 - Events: `workflows.workflow.created|stopped|deleted`, `workflows.version.published`,
   `workflows.test_run.completed`.
 

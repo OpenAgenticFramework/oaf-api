@@ -147,6 +147,10 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     # In-process for M6 only (OpenAgenticFramework#573): the ids and names a refused draft model
     # lists, after M6 has authorized the write as ``agent.edit``.
     "provider_names": frozenset({"session", "api_key", "run"}),
+    # In-process for the definition export (oaf-api#98), after M6 or M8 has authorized the read
+    # of the definition that names the provider: the kind alone, which is what the export writes
+    # in place of the id. The tenant wall bounds what it reads.
+    "provider_kinds": frozenset({"session", "api_key"}),
     "get_provider_route": _RUN_ONLY,
     "get_prices": _RUN_ONLY,
     "get_provider_secret_handle": _RUN_ONLY,
@@ -853,6 +857,31 @@ class PostgresProviders:
                 )
             ).all()
         return [(from_uuid(r.id, "prv"), r.name) for r in rows]
+
+    async def provider_kinds(
+        self, ctx: TenantContext, provider_ids: Sequence[str]
+    ) -> dict[str, str]:
+        """Each provider's kind, and nothing else of it, for the definition export (oaf-api#98).
+
+        The export writes a model as its name and its provider's **kind**, never the provider's
+        id, so this answers the one field it needs. In process only, as ``provider_names`` is: M6
+        and M8 have already authorized the read of the definition that names the provider, and
+        the tenant wall is what keeps this to the caller's own workspace.
+
+        A provider that is **not there** is left out of the answer rather than refused: a draft
+        may still name one that has since been deleted, and an export is not the place to
+        discover that. The caller then writes a blank with no kind.
+        """
+        self._admit("provider_kinds", ctx)
+        kinds: dict[str, str] = {}
+        async with scoped_transaction(self._engine, ctx) as conn:
+            for provider_id in dict.fromkeys(provider_ids):
+                try:
+                    kinds[provider_id] = (await self._load(conn, provider_id)).provider.kind
+                except ApiError as exc:
+                    if exc.code != "provider.not_found":
+                        raise
+        return kinds
 
     async def get_provider(self, ctx: TenantContext, provider_id: str) -> Provider:
         self._admit("get_provider", ctx)

@@ -279,6 +279,8 @@ from oaf_api.settings import (
 )
 from oaf_api.starters.routes import install_starters
 from oaf_api.starters.service import Starters
+from oaf_api.transfer.routes import install_transfer
+from oaf_api.transfer.service import Transfers
 
 logger = logging.getLogger(__name__)
 
@@ -1812,6 +1814,22 @@ def create_app(
         install_workflows(gateway, workflows, samples, previews, workflow_migrations)
         # The ready-made agents and workflows (oaf-api#92), created through M6 and M8.
         install_starters(gateway, Starters(agents, workflows, connections, models))
+        # Moving agents and workflows between workspaces as one file (oaf-api#98), read and
+        # created through M6 and M8 under the caller's own credential. The step-kind catalogue is
+        # M8's own instance's, so the import and ``validate`` cannot disagree about what is
+        # installed.
+        install_transfer(
+            gateway,
+            Transfers(
+                agents,
+                workflows,
+                connections,
+                m04.providers,
+                catalogue,
+                parts["authorizer"],
+                workflows.node_kinds,
+            ),
+        )
         # M8's tests (oaf-api#60): test runs through M9 under the caller's credential, over the
         # same client as M6's; without the service token the routes that start a run answer 503.
         workflow_tests = PostgresWorkflowTests(
