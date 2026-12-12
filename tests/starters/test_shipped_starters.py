@@ -10,7 +10,7 @@ import re
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 from oaf_kernel.contracts.m08_workflows import WorkflowGraph
 from oaf_kernel.expressions import CelExpressionLibrary
 from oaf_kernel.workflows.graph import validate
