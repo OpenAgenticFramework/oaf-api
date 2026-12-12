@@ -14818,6 +14818,16 @@
       "Starter": {
         "description": "One starter as ``listStarters`` and ``getStarter`` answer it.",
         "properties": {
+          "before_publish": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fields": {
             "items": {
               "$ref": "#/components/schemas/StarterField"

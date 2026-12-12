@@ -16,7 +16,8 @@ from oaf_kernel.workflows.graph import validate
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
 
 from oaf_api.m06_agents.types import AgentModelChoice
-from oaf_api.starters.newsletter import NEWSLETTER, SEND_TOOLS, _hosts, collect_source
+from oaf_api.starters.newsletter import NEWSLETTER, SEND_TOOLS, collect_source
+from oaf_api.starters.parts import site_hosts
 from oaf_api.starters.types import Built, Language
 from oaf_api.starters.values import check_values
 from tests.starters.shipped import shipped_tools
@@ -205,5 +206,5 @@ def test_every_feed_failing_fails_the_run() -> None:
 
 
 def test_a_host_with_no_www_twin_is_allowed_alone() -> None:
-    assert _hosts(["https://93.184.216.34/rss"]) == ["93.184.216.34"]
-    assert _hosts(["https://www.com/feed"]) == ["www.com"]
+    assert site_hosts(["https://93.184.216.34/rss"]) == ["93.184.216.34"]
+    assert site_hosts(["https://www.com/feed"]) == ["www.com"]
