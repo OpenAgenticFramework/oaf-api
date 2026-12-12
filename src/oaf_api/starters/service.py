@@ -17,15 +17,25 @@ from oaf_kernel.errors import ApiError
 
 from oaf_api.m06_agents.types import Agent, AgentDraftChange, AgentModelChoice
 from oaf_api.m08_workflows.types import Workflow
+from oaf_api.starters.documents import DOCUMENTS
+from oaf_api.starters.lead_research import LEAD_RESEARCH
 from oaf_api.starters.newsletter import NEWSLETTER
+from oaf_api.starters.seo_check import SEO_CHECK
 from oaf_api.starters.types import Language, Starter, StarterPage, StarterSpec, UsedStarter
 from oaf_api.starters.values import check_values, refused
+from oaf_api.starters.website_csv import WEBSITE_CSV
 
 __all__ = ["STARTERS", "Starters"]
 
 log = logging.getLogger(__name__)
 
-STARTERS: tuple[StarterSpec, ...] = (NEWSLETTER,)
+STARTERS: tuple[StarterSpec, ...] = (
+    NEWSLETTER,
+    WEBSITE_CSV,
+    LEAD_RESEARCH,
+    SEO_CHECK,
+    DOCUMENTS,
+)
 
 _KINDS: frozenset[CredentialKind] = frozenset({"session", "api_key"})
 

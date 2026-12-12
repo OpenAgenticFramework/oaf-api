@@ -70,6 +70,8 @@ class Starter(BaseModel):
     kind: Literal["agent", "workflow"]
     title: LocalText
     summary: LocalText
+    #: What the person does to the new agent before publishing it, when there is something.
+    before_publish: LocalText | None = None
     fields: tuple[StarterField, ...]
 
 

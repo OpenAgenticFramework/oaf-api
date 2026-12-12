@@ -22,6 +22,8 @@ from tests.m06.harness import STUB_PROVIDER, STUB_TOOLS_MODEL
 from tests.m08.harness import RealWorkflowsHarness
 from tests.starters.shipped import shipped_tools
 from tests.starters.test_newsletter import VALUES
+from tests.starters.test_shipped_starters import SPECS
+from tests.starters.test_shipped_starters import VALUES as ALL_VALUES
 
 
 @pytest.fixture
@@ -76,6 +78,21 @@ async def test_the_agent_publishes_as_it_was_made(harness: RealWorkflowsHarness)
     used = await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
     agent = await harness.agents.get_agent(ctx, used.agent_ids[0])
     await harness.agents.publish_agent(ctx, agent.id, agent.revision)
+
+
+@pytest.mark.parametrize("slug", sorted(set(SPECS) - {"newsletter"}))
+async def test_each_starter_is_made_and_its_agent_publishes(
+    harness: RealWorkflowsHarness, slug: str
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    used = await starters(harness).use_starter(ctx, slug, ALL_VALUES[slug], "es")
+    (agent_id,) = used.agent_ids
+    agent = await harness.agents.get_agent(ctx, agent_id)
+    await harness.agents.publish_agent(ctx, agent.id, agent.revision)
+    assert (used.workflow_id is not None) == (SPECS[slug].starter.kind == "workflow")
+    if used.workflow_id is not None:
+        workflow = await harness.service.get_workflow(ctx, used.workflow_id)
+        assert workflow.problems == []
 
 
 async def test_nothing_is_left_when_the_workflow_fails(
