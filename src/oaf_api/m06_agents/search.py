@@ -7,7 +7,14 @@
 (``english``, ``spanish`` or ``simple``), recorded on the set when the set was built, and the query
 is parsed with that same configuration, per source, by ``websearch_to_tsquery``. So a Spanish source
 is matched by a Spanish-stemmed query and an English one by an English-stemmed one, inside one
-search, and no source is matched through a configuration its index was not built with.
+search, and no source is matched through a configuration its index was not built with. Passages
+with every word of the query come first, then, when those do not fill ``top_k``, passages with some
+of its words: an agent searches with a person's whole message, which no passage holds in full
+(oaf-api#104).
+
+**A small set whole, for a run** (rule 1: small knowledge goes into the prompt). When a run searches
+a set that fits ``top_k`` and ``token_budget``, what the words did not find is added after what they
+did. A person's search in the test panel still shows only what matched.
 
 **Vectors when the set has them and the query's model matches.** A set records the one embedding
 model and dimension its chunks were embedded with; a query vector of any other dimension came from
@@ -145,6 +152,20 @@ _TEXT = text(
     "WHERE c.tenant_id = :t AND c.knowledge_set_id = :k AND c.tsv @@ w.q "
     "ORDER BY ts_rank_cd(c.tsv, w.q) DESC, c.source_id, c.chunk_no LIMIT :depth"
 )
+# ``plainto_tsquery`` joins the words with ``&`` and quotes what a person typed, so the only bare
+# ``&`` is its own. ``ts_rank`` and not ``ts_rank_cd``: it grows with how many words are there.
+_ANY_WORD = text(
+    f"SELECT {_COLUMNS} {_FROM}"
+    "CROSS JOIN LATERAL (SELECT CAST(replace(CAST("
+    "plainto_tsquery(CAST(ss.language AS regconfig), :q) AS text), ' & ', ' | ') AS tsquery) AS q"
+    ") w WHERE c.tenant_id = :t AND c.knowledge_set_id = :k AND c.tsv @@ w.q "
+    "ORDER BY ts_rank(c.tsv, w.q) DESC, c.source_id, c.chunk_no LIMIT :depth"
+)
+_ALL = text(
+    f"SELECT {_COLUMNS} {_FROM}"
+    "WHERE c.tenant_id = :t AND c.knowledge_set_id = :k "
+    "ORDER BY c.source_id, c.chunk_no LIMIT :depth"
+)
 _VECTOR = text(
     f"SELECT {_COLUMNS} {_FROM}"
     "WHERE c.tenant_id = :t AND c.knowledge_set_id = :k AND c.embedding IS NOT NULL "
@@ -231,6 +252,12 @@ async def nearest(
     return _rows((await conn.execute(_VECTOR, params)).all())
 
 
+def _with(first: list[Ranked], rest: list[Ranked]) -> list[Ranked]:
+    """``first``, then what ``rest`` adds to it."""
+    known = {chunk.key for chunk in first}
+    return [*first, *(chunk for chunk in rest if chunk.key not in known)]
+
+
 async def search_set(
     conn: AsyncConnection,
     *,
@@ -241,15 +268,21 @@ async def search_set(
     query_vector: Sequence[float] | None,
     top_k: int,
     token_budget: int,
+    whole_if_small: bool = False,
 ) -> SearchResult:
     """Search one **ready** set the caller has already been admitted to (the caller checks the
-    set's status and who may search it; this only retrieves)."""
+    set's status and who may search it; this only retrieves). ``whole_if_small``: a set that fits
+    ``top_k`` and ``token_budget`` comes back whole."""
     embedded = embedding_dimension is not None
     if embedded and query_vector is not None and len(query_vector) != embedding_dimension:
         raise ApiError("knowledge.vector_model_mismatch", status=400)
     depth = min(MAX_DEPTH, max(MIN_DEPTH, top_k * 4))
     params = {"t": tenant, "k": knowledge_set, "depth": depth}
     by_text = _rows((await conn.execute(_TEXT, {**params, "q": query})).all())
+    if len(by_text) < top_k:
+        by_text = _with(
+            by_text, _rows((await conn.execute(_ANY_WORD, {**params, "q": query})).all())
+        )
     reason: TextOnlyReason | None
     if embedded and query_vector is not None:
         assert embedding_dimension is not None
@@ -266,6 +299,11 @@ async def search_set(
     else:
         ranked = list(by_text)
         reason = "embedding_model_unavailable" if embedded else "no_embedding_model"
+    if whole_if_small:
+        # One more than fits, so a longer set is seen without reading it.
+        every = _rows((await conn.execute(_ALL, {**params, "depth": top_k + 1})).all())
+        if len(every) <= top_k and sum(chunk.tokens for chunk in every) <= token_budget:
+            ranked = _with(ranked, every)
     return SearchResult(
         chunks=tuple(
             SearchChunk(

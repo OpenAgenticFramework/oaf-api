@@ -860,6 +860,7 @@ class PostgresKnowledge:
                 query_vector=query_vector,
                 top_k=top_k,
                 token_budget=token_budget,
+                whole_if_small=ctx.credential == "run",
             )
 
     async def _ingesting(
