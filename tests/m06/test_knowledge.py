@@ -573,8 +573,65 @@ async def test_a_file_source_needs_a_file_the_caller_can_read(kit: KnowledgeKit)
     added = await kit.knowledge.add_knowledge_source(
         owner, agent, AddKnowledgeSourceRequest(file_id=mine)
     )
-    assert (added.kind, added.file_id) == ("file", mine)
+    assert (added.kind, added.file_id, added.name) == ("file", mine, "planted.pdf")
     assert kit.ingestion.started[-1].sources[0].file_id == mine
+
+
+async def _file_source(kit: KnowledgeKit, owner: TenantContext) -> tuple[str, str, str]:
+    """An agent with one file source: the agent, its building set and the file."""
+    agent, file_id = await kit.agent(owner), new_id("fil")
+    kit.files.readable.add((owner.tenant_id, owner.actor.id, file_id))
+    await kit.knowledge.add_knowledge_source(
+        owner, agent, AddKnowledgeSourceRequest(file_id=file_id)
+    )
+    kset = kit.set_of(agent)
+    assert kset is not None
+    return agent, kset, file_id
+
+
+async def test_only_the_run_building_a_set_reads_its_files_and_only_while_it_builds(
+    kit: KnowledgeKit,
+) -> None:
+    owner, stranger = await kit.owner(), await kit.owner("t2")
+    agent, kset, file_id = await _file_source(kit, owner)
+    _, other_set, other_file = await _file_source(kit, owner)
+    _, their_set, _ = await _file_source(kit, stranger)
+    run = kit.ingestion.runs[kset]
+    other, theirs = kit.ingestion.runs[other_set], kit.ingestion.runs[their_set]
+    ordinary = await kit.run_for(owner.tenant_id, agent_id=agent)
+
+    async def reads(ctx: TenantContext, file: str) -> bool:
+        return await kit.knowledge.ingestion_reads(ctx, ctx.actor.id, file)
+
+    assert await reads(run, file_id)
+    assert await reads(other, other_file)
+    assert not await reads(run, other_file)
+    assert not await reads(other, file_id)
+    assert not await reads(theirs, file_id)
+    assert not await reads(ordinary, file_id)
+    assert not await reads(run, new_id("fil"))
+    # Another tenant's credential that names the right run is still behind the tenant wall.
+    assert not await kit.knowledge.ingestion_reads(theirs, run.actor.id, file_id)
+    failed = CompleteKnowledgeSetRequest(ok=False, reason_code="no_text")
+    await kit.knowledge.complete_set(run, kset, failed)
+    assert not await reads(run, file_id)
+
+
+async def test_a_run_claimed_before_it_is_recorded_waits_and_then_reads_its_file(
+    kit: KnowledgeKit,
+) -> None:
+    early: list[asyncio.Task[bool]] = []
+
+    async def claimed(payload: Any) -> None:
+        run = kit.ingestion.runs[payload.knowledge_set_id]
+        file_id = payload.sources[0].file_id
+        early.append(asyncio.create_task(kit.knowledge.ingestion_reads(run, run.actor.id, file_id)))
+        await asyncio.sleep(0.3)
+        assert not early[0].done()
+
+    kit.ingestion.before_answer = claimed
+    await _file_source(kit, await kit.owner())
+    assert await asyncio.wait_for(early[0], 5)
 
 
 async def test_a_set_that_names_no_run_takes_no_write(kit: KnowledgeKit) -> None:

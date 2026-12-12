@@ -734,6 +734,7 @@ class PostgresKnowledge:
         self._admit("add_knowledge_source", ctx)
         await self._authorizer.authorize(ctx, EDIT, _agent_target(agent_id))
         file_id = None
+        file_name = None
         if body.file_id is not None:
             # The ingestion run reads the file; the caller must be able to read it first, or a
             # file id is a way to have a system run read what its builder cannot. Asked of M18
@@ -741,14 +742,14 @@ class PostgresKnowledge:
             # missing file and an unreadable one (another tenant's included) are one answer.
             try:
                 file_id = to_uuid(body.file_id, "fil")
-                await self._files.get_file(ctx, body.file_id)
+                file_name = (await self._files.get_file(ctx, body.file_id)).name[:200]
             except ApiError as exc:
                 if exc.code not in ("request.bad_id", "file.not_found", "auth.forbidden"):
                     raise
                 raise ApiError("file.not_found", status=404) from None
         model = await self._embedding_model(ctx)
         kind: SourceKind = "text" if body.text is not None else "file" if file_id else "url"
-        name = body.name or (body.url or body.file_id or (body.text or "")[:60]).strip() or kind
+        name = body.name or (body.url or file_name or (body.text or "")[:60]).strip() or kind
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._draft_for_write(conn, ctx, agent_id)
             added = (
@@ -860,6 +861,7 @@ class PostgresKnowledge:
                 query_vector=query_vector,
                 top_k=top_k,
                 token_budget=token_budget,
+                whole_if_small=ctx.credential == "run",
             )
 
     async def _ingesting(
@@ -886,6 +888,28 @@ class PostgresKnowledge:
         if found.status != "building":
             raise ApiError("knowledge.set_immutable", status=409)
         return found
+
+    async def ingestion_reads(self, ctx: TenantContext, run_id: str, file_id: str) -> bool:
+        """Whether ``run_id`` is building a set now that has ``file_id`` among its sources. Asked
+        by M18 before it gives a run a file its run does not own.
+
+        The set is locked ``FOR SHARE``, so a run claimed before ``_start`` has recorded it waits
+        for that record, as ``_ingesting`` does."""
+        async with scoped_transaction(self._engine, ctx) as conn:
+            building = (
+                await conn.execute(
+                    text(
+                        f"SELECT k.ingestion_run_id FROM {SCHEMA}.knowledge_sets k "
+                        "WHERE k.status = 'building' AND EXISTS (SELECT 1 "
+                        f"FROM {SCHEMA}.knowledge_set_sources ks JOIN {SCHEMA}.knowledge_sources s "
+                        "ON s.tenant_id = ks.tenant_id AND s.id = ks.source_id "
+                        "WHERE ks.tenant_id = k.tenant_id AND ks.knowledge_set_id = k.id "
+                        "AND s.agent_id = k.agent_id AND s.file_id = :f) FOR SHARE OF k"
+                    ),
+                    {"f": to_uuid(file_id, "fil")},
+                )
+            ).all()
+        return any(r.ingestion_run_id == run_id for r in building)
 
     async def write_chunks(
         self, ctx: TenantContext, knowledge_set_id: str, chunks: Sequence[KnowledgeChunkIn]

@@ -38,6 +38,7 @@ SETTINGS = {
     "header_name": "X-Weather-Key",
     "imap_host": "imap.example.test",
     "smtp_host": "smtp.example.test",
+    "sender": "news@example.test",
 }
 #: What each kind's secret is, literally; an OAuth kind's is stored by its consent.
 EXPECTED = {

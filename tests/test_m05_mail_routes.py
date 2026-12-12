@@ -35,5 +35,28 @@ def test_a_host_the_broker_would_refuse_gives_no_route_never_an_error() -> None:
     )
 
 
-def test_missing_host_settings_give_no_route() -> None:
+def test_with_no_imap_server_the_connection_only_sends_from_its_sender() -> None:
+    [send] = mail_specs(
+        _info("smtp.example.test"),
+        {"smtp_host": "smtp.example.test", "sender": "news@example.test"},
+    )
+    assert send.route == "con_mail.mail_send"
+    assert send.mail is not None
+    assert (send.mail.host, send.mail.sender) == ("smtp.example.test", "news@example.test")
+
+
+def test_a_sender_is_never_on_the_route_that_reads() -> None:
+    read, send = mail_specs(
+        _info("imap.example.test", "smtp.example.test"),
+        {
+            "imap_host": "imap.example.test",
+            "smtp_host": "smtp.example.test",
+            "sender": "news@example.test",
+        },
+    )
+    assert read.mail is not None and send.mail is not None
+    assert (read.mail.sender, send.mail.sender) == (None, "news@example.test")
+
+
+def test_no_smtp_server_gives_no_route() -> None:
     assert mail_specs(_info("imap.example.test"), {"imap_host": "imap.example.test"}) == []

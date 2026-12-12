@@ -16,23 +16,12 @@ to whoever approves it (oaf-api#95). "Send without asking me" leaves the step ou
 The email goes out through ``tool.call`` and not ``output.message``, which takes one address only.
 """
 
-import json
 from typing import Any
-from urllib.parse import urlsplit
 
-from oaf_kernel.contracts.m06_agents import check_allowed_host
-from oaf_kernel.contracts.m08_workflows import (
-    Edge,
-    Mapping,
-    Node,
-    NodeKindRef,
-    Position,
-    WorkflowGraph,
-    WorkflowSettings,
-)
-from oaf_kernel.errors import ApiError
+from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, AgentToolChoice
+from oaf_api.starters.parts import cel, edge, node, site_hosts
 from oaf_api.starters.types import (
     AgentDraft,
     Built,
@@ -226,49 +215,6 @@ def collect_source(feeds: int) -> str:
     return _COLLECT.replace("__FEEDS__", str(feeds))
 
 
-def _hosts(feeds: list[str]) -> list[str]:
-    """Each feed's host, with and without ``www.``: sites redirect between the two, and a redirect
-    is followed only to an allowed host."""
-    hosts: dict[str, None] = {}
-    for feed in feeds:
-        host = (urlsplit(feed).hostname or "").lower()
-        hosts[host] = None
-        twin = host.removeprefix("www.") if host.startswith("www.") else f"www.{host}"
-        try:
-            hosts[check_allowed_host(twin)] = None
-        except ApiError:  # an IP address, or a name of one part, has no such twin
-            continue
-    return list(hosts)
-
-
-def _cel(value: Any) -> str:
-    """``value`` as a CEL literal; JSON's strings and lists are CEL's."""
-    return json.dumps(value, ensure_ascii=False)
-
-
-def _node(name: str, slug: str, settings: dict[str, Any], mode: str, x: int, **more: Any) -> Node:
-    return Node.model_validate(
-        {
-            "id": name,
-            "kind": NodeKindRef(slug=slug, version=1),
-            "settings": settings,
-            "position": Position(x=x, y=0),
-            "mode": mode,
-            **more,
-        }
-    )
-
-
-def _edge(source: str, target: str, task: str | None = None, port: str = "main") -> Edge:
-    return Edge(
-        from_node=source,
-        from_port=port,
-        to_node=target,
-        to_port="main",
-        mapping=None if task is None else Mapping(fields={"task": task}),
-    )
-
-
 def build(
     values: dict[str, Any],
     kinds: dict[str, str],
@@ -279,7 +225,7 @@ def build(
     feeds: list[str] = values["feeds"]
     unattended: bool = values["auto_send"]
     rows = repr([{"url": feed} for feed in feeds])
-    ask = _node(
+    ask = node(
         "approve",
         "human.approval",
         {
@@ -297,21 +243,21 @@ def build(
     def graph(agents: dict[str, str]) -> WorkflowGraph:
         return WorkflowGraph(
             nodes=[
-                _node(
+                node(
                     "daily",
                     "trigger.schedule",
                     {"time_zone": values["time_zone"], "daily_at": values["send_at"]},
                     "all_items",
                     0,
                 ),
-                _node(
+                node(
                     "feeds",
                     "data.code",
                     {"source": f"def run(items):\n    return {rows}\n"},
                     "all_items",
                     220,
                 ),
-                _node(
+                node(
                     "read",
                     "agent.published",
                     {"agent_id": agents["reader"]},
@@ -319,10 +265,10 @@ def build(
                     440,
                     on_error="continue",
                 ),
-                _node(
+                node(
                     "collect", "data.code", {"source": collect_source(len(feeds))}, "all_items", 660
                 ),
-                _node(
+                node(
                     "write",
                     "agent.quick",
                     {"quick_agent": {"prompt": _WRITER[language], "model": model.model_dump()}},
@@ -330,7 +276,7 @@ def build(
                     880,
                 ),
                 *([] if unattended else [ask]),
-                _node(
+                node(
                     "send",
                     "tool.call",
                     {
@@ -341,8 +287,8 @@ def build(
                         "connection_id": values["connection_id"],
                         "args": {
                             "fields": {
-                                "to": _cel(values["to"]),
-                                "subject": _cel(values["name"]),
+                                "to": cel(values["to"]),
+                                "subject": cel(values["name"]),
                                 "body": "item.answer",
                             }
                         },
@@ -355,14 +301,14 @@ def build(
                 ),
             ],
             edges=[
-                _edge("daily", "feeds"),
-                _edge("feeds", "read", "item.url"),
-                _edge("read", "collect"),
-                _edge("collect", "write", "item.text"),
+                edge("daily", "feeds"),
+                edge("feeds", "read", "item.url"),
+                edge("read", "collect"),
+                edge("collect", "write", "item.text"),
                 *(
-                    [_edge("write", "send")]
+                    [edge("write", "send")]
                     if unattended
-                    else [_edge("write", "approve"), _edge("approve", "send", port="approved")]
+                    else [edge("write", "approve"), edge("approve", "send", port="approved")]
                 ),
             ],
         )
@@ -378,7 +324,7 @@ def build(
                     prompt=prompt,
                     model=model,
                     tools=[AgentToolChoice(tool_id="rss.read")],
-                    allowed_hosts=_hosts(feeds),
+                    allowed_hosts=site_hosts(feeds),
                     output_schema=_STORIES,
                 ),
             )

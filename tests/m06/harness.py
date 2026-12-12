@@ -39,6 +39,7 @@ What stands in, and why:
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from oaf_kernel.context import CredentialKind, TenantContext
@@ -207,7 +208,7 @@ class StubFiles:
         self.asked.append(key)
         if key not in self.readable:
             raise ApiError("file.not_found", status=404)
-        return object()
+        return SimpleNamespace(name="planted.pdf")
 
     def allow(self, ctx: TenantContext, file_id: str) -> str:
         """Make ``file_id`` one this context's user may read, and answer it."""
