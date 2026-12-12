@@ -315,8 +315,20 @@ class Transfers:
         connections: Mapping[str, str],
         models: Mapping[str, ImportedModelChoice],
     ) -> None:
-        """Every choice is this workspace's, the caller may use it, and a connection is of the
-        kind the blank asked for. M5 and M4 make the first two refusals themselves."""
+        """Every choice is this workspace's, and a connection is one the caller may use and of
+        the kind the blank asked for.
+
+        **M5 makes the connection refusals** -- not found, and ``connection.use`` -- because a
+        connection is a thing M1 shares one at a time. **M4 only says whether the provider is
+        there**, because a provider is not shared one at a time: M4 has no per-provider
+        permission, and a draft naming any provider of the workspace is exactly what
+        ``updateAgentDraft`` already allows and what M6 already checks on the write
+        (``_known_model``). This asks anyway, for the model a graph's ``agent.quick`` node carries,
+        which no draft write checks until publish.
+
+        The kind is compared for a connection and not for a provider; ``ImportDefinitionsRequest``
+        says why.
+        """
         picked = list(dict.fromkeys(connections.values()))
         kinds = await self._connections.usable_kinds(ctx, picked) if picked else {}
         for blank in bundle.connections:

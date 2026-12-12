@@ -344,6 +344,10 @@ def plan(
             name=workflow.name,
             description=workflow.description,
             draft=_draft_of(workflow, fill),
+            # Always: a file's workflow may name a sub-workflow, an error workflow, or **itself**
+            # as either, and none of those can be written before every workflow of the batch has
+            # an id. The starters take the other path, where the create carries the graph.
+            names_a_workflow=True,
         )
         for workflow in bundle.workflows
     ]

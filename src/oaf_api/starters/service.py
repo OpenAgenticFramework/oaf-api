@@ -114,7 +114,8 @@ class Starters:
     async def use_starter(
         self, ctx: TenantContext, slug: str, values: dict[str, Any], language: Language
     ) -> UsedStarter:
-        """Create the starter's drafts, or none (``oaf_api.new_drafts``)."""
+        """Create the starter's drafts, deleting what was made when a later part fails
+        (``oaf_api.new_drafts``, whose docstring says what that does and does not promise)."""
         self._admit(ctx)
         spec = self._find(slug)
         checked = check_values(spec.starter, values)
@@ -138,6 +139,9 @@ class Starters:
                     name=built.name,
                     description=built.description,
                     draft=_graph_of(built),
+                    # A starter makes at most one workflow, so its graph names no other: the
+                    # create carries it, exactly as this call did before ``new_drafts`` existed.
+                    names_a_workflow=False,
                 )
             )
         made: Made = await create_drafts(

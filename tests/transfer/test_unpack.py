@@ -21,6 +21,7 @@ from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, NodeKindCatalogue
 from oaf_api.m06_agents.types import MAX_TEXT
 from oaf_api.new_drafts import Made
 from oaf_api.transfer import unpack
+from oaf_api.transfer.refs import MAX_DEPTH
 from oaf_api.transfer.types import (
     MAX_BUNDLE_BYTES,
     MAX_ITEMS,
@@ -208,6 +209,29 @@ def test_a_step_naming_something_the_file_does_not_hold_arrives_as_a_name() -> N
     assert validate(graph, CATALOGUE_V1, library=CelExpressionLibrary()) == []
 
 
+def test_a_file_hiding_an_identifier_under_a_nested_id_field_is_refused_too() -> None:
+    """The import's half of the same hole: the value would be written straight into a draft."""
+    document = packed().model_dump(mode="json")
+    document["agents"][0]["output_schema"] = {"properties": {"id": {"const": "conn_" + "5" * 32}}}
+    with pytest.raises(ApiError) as caught:
+        unpack.check(DefinitionBundle.model_validate(document))
+    assert caught.value.details["reason"] == "holds_an_identifier"
+    assert caught.value.details["at"] == ["agents[0].output_schema.properties.id.const"]
+
+
+def test_a_file_nested_deeper_than_the_limit_is_refused_not_a_crash() -> None:
+    """An open map arriving from a file with 1,500 levels in it is a refusal with a reason, not a
+    ``RecursionError`` and a 500."""
+    deep: Any = {"end": True}
+    for _ in range(MAX_DEPTH + 10):
+        deep = {"in": deep}
+    document = packed().model_dump(mode="json")
+    document["agents"][0]["output_schema"] = deep
+    with pytest.raises(ApiError) as caught:
+        unpack.check(DefinitionBundle.model_validate(document))
+    assert caught.value.details == {"field": "bundle", "reason": "too_deep", "limit": MAX_DEPTH}
+
+
 def test_an_empty_file_and_one_with_too_many_things_are_refused() -> None:
     with pytest.raises(ApiError) as empty:
         unpack.check(edited(packed(), agents=[], workflows=[]))
@@ -300,11 +324,17 @@ def test_the_note_about_typed_values_follows_the_file() -> None:
     assert "settings.vars" in notes[0].where
 
 
-def test_the_size_is_measured_the_same_way_whatever_a_client_sent() -> None:
-    """Two bodies that are one file differ in bytes but not in size as the check reads it."""
+def test_the_limit_is_on_the_file_and_not_on_the_bytes_a_client_sent() -> None:
+    """Said plainly, because the two are not the same thing.
+
+    The limit is the file's canonical JSON, so one file sent pretty-printed and sent minified is
+    one size and is accepted or refused the same way. It is **not** a cap on the request body:
+    a client can pad a small file with whitespace and this process will read all of it, as it will
+    for every other route -- no route of this service caps the body it is sent.
+    """
     bundle = packed()
     spaced = json.dumps(bundle.model_dump(mode="json"), indent=4)
     tight = json.dumps(bundle.model_dump(mode="json"), separators=(",", ":"))
-    assert len(spaced) != len(tight)
+    assert len(spaced) > len(tight) * 2
     unpack.check(DefinitionBundle.model_validate(json.loads(spaced)))
     unpack.check(DefinitionBundle.model_validate(json.loads(tight)))

@@ -24,7 +24,8 @@ current draft travels.
 
 **What may still hold a secret** (``may_hold_secrets``): a workflow's variables and a step's tool
 settings are copied as they are, and a person may have typed a password into one. Each item lists
-where, so the screen can warn before the file is shared.
+where, so the screen can warn before the file is shared. It is where to look and not a guarantee
+about the rest: any text field can hold anything, and the file carries a draft as it was written.
 """
 
 from typing import Annotated, Any, Literal
@@ -269,6 +270,13 @@ class ImportDefinitionsRequest(_Bundled):
     the caller may use; ``models`` maps each model blank's ``name`` to a provider of this
     workspace and the model to run on it. Every blank the file lists must appear, and a name no
     blank has is refused: a choice that reached nothing would be a silent half-import.
+
+    **A connection's kind must match the blank's; a model's provider kind need not.** A tool
+    declares the connection kind it needs, so a connection of another kind is a draft that cannot
+    publish -- the import refuses it rather than making one. A model is only a name on a provider,
+    and nothing says an ``openai`` model cannot be replaced by an ``anthropic`` one; so
+    ``provider_kind`` on the blank is a hint for whoever fills it, and the import checks only that
+    the provider is this workspace's.
     """
 
     bundle: DefinitionBundle

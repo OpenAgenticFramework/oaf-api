@@ -7641,7 +7641,7 @@
       },
       "ImportDefinitionsRequest": {
         "additionalProperties": false,
-        "description": "``importDefinitions``: the same file, and the choice for every blank it lists.\n\n``connections`` maps each connection blank's ``name`` to a connection of **this** workspace\nthe caller may use; ``models`` maps each model blank's ``name`` to a provider of this\nworkspace and the model to run on it. Every blank the file lists must appear, and a name no\nblank has is refused: a choice that reached nothing would be a silent half-import.",
+        "description": "``importDefinitions``: the same file, and the choice for every blank it lists.\n\n``connections`` maps each connection blank's ``name`` to a connection of **this** workspace\nthe caller may use; ``models`` maps each model blank's ``name`` to a provider of this\nworkspace and the model to run on it. Every blank the file lists must appear, and a name no\nblank has is refused: a choice that reached nothing would be a silent half-import.\n\n**A connection's kind must match the blank's; a model's provider kind need not.** A tool\ndeclares the connection kind it needs, so a connection of another kind is a draft that cannot\npublish -- the import refuses it rather than making one. A model is only a name on a provider,\nand nothing says an ``openai`` model cannot be replaced by an ``anthropic`` one; so\n``provider_kind`` on the blank is a hint for whoever fills it, and the import checks only that\nthe provider is this workspace's.",
         "properties": {
           "bundle": {
             "$ref": "#/components/schemas/DefinitionBundle"
@@ -26954,7 +26954,7 @@
     },
     "/v1/definitions/export": {
       "post": {
-        "description": "One JSON file holding the current draft of each agent and workflow named, and of what\nthey depend on: the agents a workflow uses, child agents, sub-workflows and the error\nworkflow.\n\n**The file never holds a secret, or the id of a connection, a provider, a file, a person\nor a workspace.** A connection becomes a named blank with its kind, a model becomes its\nname and its provider's kind, and inside the file the definitions refer to each other by\nlocal name. Knowledge files, pictures, notes, conversation memory, run history, tests,\npinned samples and published versions are left out, and each item lists what was.\n\nEach item also lists where it carries values a person typed free text into -- a workflow's\nvariables, a step's tool settings -- because a password may be in one and the file is\nabout to be shared.",
+        "description": "One JSON file holding the current draft of each agent and workflow named, and of what\nthey depend on: the agents a workflow uses, child agents, sub-workflows and the error\nworkflow.\n\n**The file holds no secret the platform keeps, and no id of a connection, a provider, a\nfile, a person or a workspace.** A connection becomes a named blank with its kind, a model\nbecomes its name and its provider's kind, and inside the file the definitions refer to\neach other by local name. What a **person typed** is a different matter and is copied as\nit is: see the paragraph below. Knowledge files, pictures, notes, conversation memory,\nrun history, tests, pinned samples and published versions are left out, and each item\nlists what was.\n\nEach item also lists where it carries values a person typed free text into -- a workflow's\nvariables, a step's tool settings -- **because those are copied exactly as they are and a\npassword may be in one**, and the file is about to be shared. The list is where to look,\nnot a guarantee about the rest: any text field can hold anything.",
         "operationId": "exportDefinitions",
         "requestBody": {
           "content": {
@@ -27006,7 +27006,7 @@
     },
     "/v1/definitions/import": {
       "post": {
-        "description": "Create a draft for everything the file holds, or create nothing.\n\nIt never publishes and never changes something that is already there. Every blank the file\nlists must be answered and nothing else may be. When any part fails, everything this call\ncreated is deleted again.\n\nAn agent type (`specialisation`) this install does not list is dropped rather than\nrefused: it only seeds the prompt, the guidelines and the examples, which the file's own\ndraft then replaces, so the label is all that is lost.",
+        "description": "Create a draft for everything the file holds, or create nothing.\n\nIt never publishes and never changes something that is already there. Every blank the file\nlists must be answered and nothing else may be. When any part fails, this call deletes\nwhat it created; a delete the platform itself refuses is logged, so the one case that\nleaves a draft behind is a database that has stopped answering mid-import.\n\nAn agent type (`specialisation`) this install does not list is dropped rather than\nrefused: it only seeds the prompt, the guidelines and the examples, which the file's own\ndraft then replaces, so the label is all that is lost.",
         "operationId": "importDefinitions",
         "requestBody": {
           "content": {
@@ -27058,7 +27058,7 @@
     },
     "/v1/definitions/import/preview": {
       "post": {
-        "description": "Read a file, check it, and answer what the import would make, the blanks to fill, and\nany tool or step kind this install does not have. Nothing is written.\n\n``missing`` is not empty means ``importDefinitions`` will refuse this file. A file whose\n``format_version`` this release does not read, one over the size limit, and one carrying\nan identifier of the install it came from are each refused here.",
+        "description": "Read a file, check it, and answer what the import would make, the blanks to fill, and\nany tool or step kind this install does not have. Nothing is written.\n\n``missing`` is not empty means ``importDefinitions`` will refuse this file. A file whose\n``format_version`` this release does not read, one whose JSON is over the size limit, one\nnested deeper than the limit, and one carrying an identifier of the install it came from\nare each refused here. **The size limit is on the file, measured as its canonical JSON,\nand is not a cap on the bytes a client may send**, which no route of this process has.",
         "operationId": "previewDefinitionImport",
         "requestBody": {
           "content": {

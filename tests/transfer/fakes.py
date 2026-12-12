@@ -179,10 +179,12 @@ class FakeProviders:
 
     def __init__(self, kinds: dict[str, str]) -> None:
         self.kinds = kinds
+        self.asked: list[list[str]] = []
 
     async def provider_kinds(
         self, ctx: TenantContext, provider_ids: Sequence[str]
     ) -> dict[str, str]:
+        self.asked.append(list(provider_ids))
         return {one: self.kinds[one] for one in provider_ids if one in self.kinds}
 
 

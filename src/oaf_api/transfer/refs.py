@@ -30,14 +30,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from oaf_kernel.errors import ApiError
+
 __all__ = [
+    "MAX_DEPTH",
     "MODEL_FIELDS",
     "NAMES",
+    "REMOVED",
+    "STRUCTURAL",
     "Found",
     "found_in",
     "id_shaped",
     "is_id",
     "scrub",
+    "too_deep",
     "with_ids",
     "with_names",
 ]
@@ -45,6 +51,37 @@ __all__ = [
 #: Every id of this platform: a 2-5 letter prefix and a uuid's 32 hex digits (``oaf_kernel.ids``).
 #: Used as a search, so ``scrub`` finds one inside a longer string too.
 id_shaped = re.compile(r"[a-z]{2,5}_[0-9a-f]{32}")
+
+#: What ``scrub`` leaves where a value had an id's shape. Not an empty string: several fields of
+#: the file are bounded ``min_length=1``, and a value that fails the file's own model would turn
+#: a leak just stopped into a 500.
+REMOVED = "<removed>"
+
+#: The exact paths in the file that ``scrub`` leaves alone, because they are the file's own
+#: structure rather than a value (``scrub``'s docstring says which and why). Exact paths, never
+#: field names: a nested ``id`` or ``name`` anywhere else is a value and is scrubbed.
+STRUCTURAL = re.compile(
+    r"(?:agents|workflows|connections|models)\[\d+\]\.name"
+    r"|workflows\[\d+\]\.graph\.nodes\[\d+\]\.id"
+    r"|workflows\[\d+\]\.graph\.edges\[\d+\]\.(?:from_node|to_node)"
+)
+
+#: How deep these walks go into an open map before they refuse it. Node settings, a workflow's
+#: variables, an engine's settings and an agent's input and output schemas are open by design and
+#: arrive from a file, so without a bound a nested-1500-deep document is a ``RecursionError`` and a
+#: 500 instead of a refusal with a reason in it. Generous: the deepest thing the platform itself
+#: writes is a JSON Schema a handful of levels down.
+MAX_DEPTH = 64
+
+
+def too_deep() -> ApiError:
+    """What every walk here raises past ``MAX_DEPTH``: one refusal, with the limit in it."""
+    return ApiError(
+        "request.validation",
+        status=422,
+        details={"field": "bundle", "reason": "too_deep", "limit": MAX_DEPTH},
+    )
+
 
 #: Settings field name -> (what its id names, the prefix that kind of id carries). ``recipients``
 #: names people, which never travel: ``with_names`` drops them.
@@ -110,9 +147,11 @@ def _model_ref(node: Any) -> tuple[str, str] | None:
     return provider, model
 
 
-def found_in(node: Any, into: Found | None = None) -> Found:
-    """Every id ``node`` holds, however deep."""
+def found_in(node: Any, into: Found | None = None, depth: int = 0) -> Found:
+    """Every id ``node`` holds, down to ``MAX_DEPTH`` levels; deeper is refused (``too_deep``)."""
     out = Found() if into is None else into
+    if depth > MAX_DEPTH:
+        raise too_deep()
     if isinstance(node, Mapping):
         pair = _model_ref(node)
         if pair is not None:
@@ -121,10 +160,10 @@ def found_in(node: Any, into: Found | None = None) -> Found:
             what = NAMES.get(str(key))
             if what is not None:
                 _collect(out, what, value)
-            found_in(value, out)
+            found_in(value, out, depth + 1)
     elif isinstance(node, (list, tuple)):
         for item in node:
-            found_in(item, out)
+            found_in(item, out, depth + 1)
     return out
 
 
@@ -150,6 +189,7 @@ def with_names(
     workflows: Mapping[str, str],
     connections: Mapping[str, str],
     models: Mapping[tuple[str, str], str],
+    depth: int = 0,
 ) -> Any:
     """``node`` with every id replaced by its local name.
 
@@ -157,6 +197,8 @@ def with_names(
     entry of it was a person). An id with no name in the maps is left for ``scrub`` to remove,
     which is the fail-closed half: a name this call could not find is not a value to keep.
     """
+    if depth > MAX_DEPTH:
+        raise too_deep()
     if isinstance(node, Mapping):
         pair = _model_ref(node)
         if pair is not None and pair in models:
@@ -171,6 +213,7 @@ def with_names(
                     workflows=workflows,
                     connections=connections,
                     models=models,
+                    depth=depth + 1,
                 )
                 continue
             kind, prefix = what
@@ -185,7 +228,12 @@ def with_names(
     if isinstance(node, (list, tuple)):
         return [
             with_names(
-                item, agents=agents, workflows=workflows, connections=connections, models=models
+                item,
+                agents=agents,
+                workflows=workflows,
+                connections=connections,
+                models=models,
+                depth=depth + 1,
             )
             for item in node
         ]
@@ -199,6 +247,7 @@ def with_ids(
     workflows: Mapping[str, str],
     connections: Mapping[str, str],
     models: Mapping[str, tuple[str, str]],
+    depth: int = 0,
 ) -> Any:
     """``node`` with every local name replaced by the id this install gave it.
 
@@ -214,6 +263,8 @@ def with_ids(
     refuses it. Only a hand-edited file gets there -- one this release wrote resolves every
     reference it carries.
     """
+    if depth > MAX_DEPTH:
+        raise too_deep()
     if isinstance(node, Mapping):
         provider = node.get("provider_id")
         if (
@@ -233,6 +284,7 @@ def with_ids(
                     workflows=workflows,
                     connections=connections,
                     models=models,
+                    depth=depth + 1,
                 )
                 continue
             given = _named(what[0], agents, workflows, connections)
@@ -241,7 +293,12 @@ def with_ids(
     if isinstance(node, (list, tuple)):
         return [
             with_ids(
-                item, agents=agents, workflows=workflows, connections=connections, models=models
+                item,
+                agents=agents,
+                workflows=workflows,
+                connections=connections,
+                models=models,
+                depth=depth + 1,
             )
             for item in node
         ]
@@ -280,29 +337,42 @@ def _renamed(value: Any, prefix: str | None, known: Mapping[str, str]) -> Any:
     return one(value)
 
 
-def scrub(node: Any, at: str = "") -> tuple[Any, list[str]]:
-    """``node`` with every value that still has the shape of one of this install's ids removed,
-    and the paths it removed them at.
+def scrub(node: Any, at: str = "", depth: int = 0) -> tuple[Any, list[str]]:
+    """``node`` with every value that still has the shape of one of this install's ids replaced by
+    ``REMOVED``, and the paths it replaced them at.
 
     The net under the walks above, and the reason the file can be said to carry no id of the
     install it came from however odd a definition is: a step kind nobody here knows, a variable
-    holding an id, an engine setting this release has never seen. A string that **contains** one
-    is emptied whole rather than edited, because half of a value is not a value.
+    holding an id, an engine setting this release has never seen, a JSON Schema with an ``id``
+    property. A string that **contains** one is replaced whole rather than edited, because half of
+    a value is not a value.
 
-    Names are not walked: an item's, a blank's and a node's own ``id`` are the file's own
-    structure, and a node id may legitimately have an id's shape (``send_`` and 32 hex digits is
-    a valid node id).
+    **``STRUCTURAL`` is skipped, and it is a list of exact paths rather than of field names.** A
+    name is skipped at ``agents[0].name`` and nowhere else, so an id sitting in an agent's
+    ``output_schema`` under a property called ``id`` -- a perfectly ordinary JSON Schema -- is
+    still removed. Skipping by field name instead would exempt every nested ``id`` and ``name`` in
+    the file, which is a hole the size of every open map it carries.
+
+    What those paths are, and why each has to survive: an item's and a blank's ``name`` is the
+    file's own way of referring to things, and a node's ``id`` (with the edge endpoints that must
+    match it) may legitimately have an id's shape -- ``send_`` and 32 hex digits is a valid node
+    id.
+
+    ``REMOVED`` rather than an empty string: several fields of the file are bounded
+    ``min_length=1``, and a value that fails the file's own model would turn a leak this call just
+    stopped into a 500.
     """
-    skip = ("id", "name", "from_node", "to_node", "from_port", "to_port", "slug", "tool_id")
+    if depth > MAX_DEPTH:
+        raise too_deep()
     if isinstance(node, Mapping):
         out: dict[str, Any] = {}
         removed: list[str] = []
         for key, value in node.items():
             where = f"{at}.{key}" if at else str(key)
-            if str(key) in skip:
+            if STRUCTURAL.fullmatch(where):
                 out[key] = value
                 continue
-            kept, gone = scrub(value, where)
+            kept, gone = scrub(value, where, depth + 1)
             out[key] = kept
             removed.extend(gone)
         return out, removed
@@ -310,10 +380,10 @@ def scrub(node: Any, at: str = "") -> tuple[Any, list[str]]:
         items: list[Any] = []
         removed = []
         for index, item in enumerate(node):
-            kept, gone = scrub(item, f"{at}[{index}]")
+            kept, gone = scrub(item, f"{at}[{index}]", depth + 1)
             items.append(kept)
             removed.extend(gone)
         return items, removed
     if isinstance(node, str) and id_shaped.search(node):
-        return "", [at or "."]
+        return REMOVED, [at or "."]
     return node, []

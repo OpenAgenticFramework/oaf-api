@@ -167,7 +167,10 @@ async def test_a_connection_the_exporter_may_not_use_still_becomes_a_blank() -> 
 async def test_only_the_providers_and_connections_the_file_lists_are_asked_about() -> None:
     here = source()
     await here.transfers.export_definitions(context(), [], [NEWSLETTER_ID])
+    # One at a time, because M5 refuses a whole list when one entry is refused.
     assert here.connections.asked == [[SEND_CONNECTION], [GIT_CONNECTION]]
+    # And one call for the providers, naming each of the file's models' providers once.
+    assert here.providers.asked == [[PROVIDER, PROVIDER]]
 
 
 # ------------------------------------------------------------------ the preview

@@ -11,11 +11,14 @@ run of one install.
 import json
 from typing import Any
 
-from oaf_kernel.contracts.m08_workflows import WorkflowSettings
+import pytest
+from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
+from oaf_kernel.errors import ApiError
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
 
+from oaf_api.m06_agents.types import AgentTool, EngineChoice
 from oaf_api.transfer import pack
-from oaf_api.transfer.refs import NAMES, id_shaped
+from oaf_api.transfer.refs import MAX_DEPTH, NAMES, REMOVED, STRUCTURAL, id_shaped
 from oaf_api.transfer.types import FORMAT_VERSION, DefinitionBundle
 from tests.transfer.definitions import (
     AVATAR,
@@ -26,6 +29,7 @@ from tests.transfer.definitions import (
     USER,
     agent,
     child_workflow,
+    newsletter_graph,
     workflow,
 )
 
@@ -126,9 +130,119 @@ def test_the_people_an_approval_asks_do_not_travel() -> None:
 def test_an_identifier_a_person_typed_into_free_text_is_removed_and_recorded() -> None:
     stray = f"ask {SEND_CONNECTION} about it"
     bundle = packed(agents=[agent(prompt=stray)])
-    assert bundle.agents[0].prompt == ""
+    assert bundle.agents[0].prompt == REMOVED
     assert bundle.removed_ids == ["agents[0].prompt"]
     assert SEND_CONNECTION not in text_of(bundle)
+
+
+def test_an_identifier_under_a_nested_field_called_id_or_name_is_removed_too() -> None:
+    """The hole a scrub that skipped **field names** would leave.
+
+    An agent's ``output_schema`` is a JSON Schema a person wrote, and a schema with a property
+    called ``id`` or ``name`` is perfectly ordinary -- so is a step setting with either. Skipping
+    by name rather than by exact path would exempt every one of them, which is every open map the
+    file carries.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"id": {"const": SEND_CONNECTION}, "name": {"const": USER}},
+    }
+    bundle = packed(agents=[agent(output_schema=schema)])
+    assert SEND_CONNECTION not in text_of(bundle) and USER not in text_of(bundle)
+    assert bundle.agents[0].output_schema == {
+        "type": "object",
+        "properties": {"id": {"const": REMOVED}, "name": {"const": REMOVED}},
+    }
+    assert sorted(bundle.removed_ids) == [
+        "agents[0].output_schema.properties.id.const",
+        "agents[0].output_schema.properties.name.const",
+    ]
+
+
+def test_the_structural_paths_that_are_kept_are_the_only_ones_kept() -> None:
+    """A node id may legitimately have an id's shape, and so may a thing's own name; a value
+    anywhere else may not. Both halves, so the exemption cannot quietly widen."""
+    kept = (
+        "agents[0].name",
+        "workflows[3].name",
+        "connections[0].name",
+        "models[1].name",
+        "workflows[0].graph.nodes[2].id",
+        "workflows[0].graph.edges[1].from_node",
+        "workflows[0].graph.edges[1].to_node",
+    )
+    scrubbed = (
+        "agents[0].output_schema.properties.id",
+        "agents[0].engine_settings.git.name",
+        "workflows[0].graph.nodes[2].settings.id",
+        "workflows[0].settings.vars.name",
+        "connections[0].kind",
+        "name",
+        "id",
+    )
+    assert [one for one in kept if not STRUCTURAL.fullmatch(one)] == []
+    assert [one for one in scrubbed if STRUCTURAL.fullmatch(one)] == []
+
+
+def test_a_node_id_shaped_like_an_identifier_survives_the_export() -> None:
+    odd = "send_" + "5" * 32
+    graph = newsletter_graph()
+    nodes = [n.model_copy(update={"id": odd}) if n.id == "send" else n for n in graph.nodes]
+    edges = [
+        e.model_copy(update={"to_node": odd}) if e.to_node == "send" else e for e in graph.edges
+    ]
+    edges = [e.model_copy(update={"from_node": odd}) if e.from_node == "send" else e for e in edges]
+    renamed = WorkflowGraph(nodes=nodes, edges=edges)
+    bundle = packed(workflows=[workflow(graph=renamed), child_workflow()], agents=[])
+    daily = next(w for w in bundle.workflows if w.name == "daily news")
+    assert odd in [n.id for n in daily.graph.nodes]
+    assert odd in [e.to_node for e in daily.graph.edges]
+
+
+def test_what_is_left_behind_still_passes_the_files_own_model() -> None:
+    """Why the replacement is ``<removed>`` and not an empty string.
+
+    Several fields of the file are bounded ``min_length=1`` and hold whatever a person typed --
+    a tool id, an engine id and version, a runner label, an allowed host, a specialisation. An
+    empty string in any of them fails ``DefinitionBundle``'s own validation, which would turn a
+    leak this call just stopped into a 500 on the way out.
+    """
+    odd = "conn_" + "5" * 32
+    bundle = packed(
+        agents=[
+            agent(
+                specialisation=odd,
+                runner_labels=[odd],
+                allowed_hosts=[odd],
+                engine=EngineChoice(engine_id=odd, version=odd),
+                tools=[
+                    AgentTool(
+                        tool_id="rss.read",
+                        schema_version=1,
+                        approval_off=False,
+                        safe_after_untrusted=False,
+                    )
+                ],
+            )
+        ]
+    )
+    one = bundle.agents[0]
+    assert (one.specialisation, one.runner_labels, one.allowed_hosts) == (
+        REMOVED,
+        [REMOVED],
+        [REMOVED],
+    )
+    assert one.engine is not None and one.engine.engine_id == REMOVED
+    assert odd not in text_of(bundle)
+
+
+def test_a_document_nested_deeper_than_the_limit_is_refused_not_a_crash() -> None:
+    deep: dict[str, Any] = {"end": True}
+    for _ in range(MAX_DEPTH + 10):
+        deep = {"in": deep}
+    with pytest.raises(ApiError) as caught:
+        packed(agents=[agent(output_schema=deep)])
+    assert caught.value.details == {"field": "bundle", "reason": "too_deep", "limit": MAX_DEPTH}
 
 
 # ----------------------------------------------------------------- what travels, and how
