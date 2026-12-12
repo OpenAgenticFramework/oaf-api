@@ -18,7 +18,7 @@ from oaf_api.m05_tools.catalogue import BUILTIN_TOOLS, StaticToolCatalogue
 from oaf_api.starters.routes import starters_router
 from oaf_api.starters.service import Starters
 from tests.dbsupport import Install
-from tests.m06.harness import STUB_PROVIDER, STUB_TOOLS_MODEL
+from tests.m06.harness import MINIMAL_MEMORY, STUB_PROVIDER, STUB_TOOLS_MODEL, StubEngines
 from tests.m08.harness import RealWorkflowsHarness
 from tests.starters.shipped import shipped_tools
 from tests.starters.test_newsletter import VALUES
@@ -35,6 +35,8 @@ async def harness(install: Install, fresh_db: str) -> AsyncIterator[RealWorkflow
     )
     # The feed tool is the shipped package's, which a real install registers at start.
     h.agents._platform_names = frozenset({"internal.example.net"})
+    # The shipped engine keeps a conversation; the harness's own is an older one.
+    h.agents._engines = StubEngines([MINIMAL_MEMORY])
     h.agents._tools = StaticToolCatalogue((*BUILTIN_TOOLS, *shipped_tools()))
     try:
         yield h
@@ -158,7 +160,7 @@ async def test_the_routes_answer_in_the_requests_language(harness: RealWorkflows
             json={"values": values(harness, ctx)},
             headers={"Accept-Language": "es-CL,es;q=0.9"},
         )
-    assert [s["slug"] for s in listed] == ["newsletter"] and one.json() == listed[0]
+    assert {s["slug"] for s in listed} == set(SPECS) and one.json() == listed[0]
     assert missing.status_code == 404
     assert used.status_code == 201
     agent = await harness.agents.get_agent(ctx, used.json()["agent_ids"][0])
