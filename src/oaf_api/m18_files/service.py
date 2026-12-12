@@ -247,6 +247,12 @@ class RunVisibility(Protocol):
     async def get_run(self, ctx: TenantContext, run_id: str) -> RunView: ...
 
 
+class KnowledgeFiles(Protocol):
+    """M6's answer to one question: is this file a source of the set this run is building now?"""
+
+    async def ingestion_reads(self, ctx: TenantContext, run_id: str, file_id: str) -> bool: ...
+
+
 class FileKeySource(Protocol):
     """M3's ``FileKeys``: the four calls of ADR 0006 rule 5, none with a tenant parameter."""
 
@@ -515,6 +521,11 @@ class PostgresFiles:
         # The process's log masking (ADR 0016 point 9): every link secret and redeemed bearer is
         # remembered, so the access log line that carries a link's query string is masked too.
         self._remember = remember
+        self._knowledge: KnowledgeFiles | None = None
+
+    def use_knowledge(self, knowledge: KnowledgeFiles) -> None:
+        """M6 is built after M18 (it reads files through it), so it is bound here."""
+        self._knowledge = knowledge
 
     # --- the checks every operation starts with ------------------------------------------------
 
@@ -1144,10 +1155,22 @@ class PostgresFiles:
             expires_at=link.expires_at,
         )
 
+    async def _is_ingestion_source(self, ctx: TenantContext, file_id: str) -> bool:
+        """A knowledge file belongs to its agent, not to the run that reads it, so the own-run
+        check would refuse every one. M6 says which files the run may read."""
+        if self._knowledge is None or _parse_id(file_id, _FILE_PREFIX) is None:
+            return False
+        run_id = await self.credential_run(ctx)
+        return run_id is not None and await self._knowledge.ingestion_reads(ctx, run_id, file_id)
+
     async def issue_download_link(self, ctx: TenantContext, file_id: str) -> Link:
         self._admit(ctx, "issue_download_link")
+        source = await self._is_ingestion_source(ctx, file_id)
         async with scoped_transaction(self._engine, ctx) as conn:
-            row = await self._visible_row(ctx, conn, file_id, READ)
+            if source:
+                row = await self._row(conn, to_uuid(file_id, _FILE_PREFIX))
+            else:
+                row = await self._visible_row(ctx, conn, file_id, READ)
             if row.state == "pending":
                 raise _error("file.not_uploaded")
             if row.state != "stored":
