@@ -31,7 +31,7 @@ from oaf_api.starters.service import Starters
 from oaf_api.transfer.service import Transfers
 from oaf_api.transfer.types import DefinitionBundle, ImportedModelChoice
 from tests.dbsupport import Install
-from tests.m06.harness import STUB_PROVIDER, STUB_TOOLS_MODEL
+from tests.m06.harness import STUB_PROVIDER, STUB_TOOLS_MODEL, StubConnections
 from tests.m08.harness import RealWorkflowsHarness
 from tests.starters.shipped import shipped_tools
 from tests.starters.test_newsletter import VALUES
@@ -94,14 +94,18 @@ def values(h: RealWorkflowsHarness, ctx: TenantContext, kind: str = "gmail") -> 
 
 
 async def built_in_t1(h: RealWorkflowsHarness, ctx: TenantContext) -> tuple[str, str, str]:
-    """The starter's workflow and reader in ``ctx``'s workspace, plus a child agent of the reader:
-    ``(workflow id, reader id, child id)``."""
-    used = await starters(h).use_starter(ctx, "newsletter", values(h, ctx), "en")
+    """The starter's workflow and reader in ``ctx``'s workspace, with the reader given the
+    workflow's connection and a child agent: ``(workflow id, reader id, child id)``."""
+    chosen = values(h, ctx)
+    used = await starters(h).use_starter(ctx, "newsletter", chosen, "en")
     assert used.workflow_id is not None
     child = await h.agents.create_agent(ctx, "Aide", None)
     reader = await h.agents.get_agent(ctx, used.agent_ids[0])
     await h.agents.update_agent_draft(
-        ctx, reader.id, reader.revision, AgentDraftChange(child_agents=[child.id])
+        ctx,
+        reader.id,
+        reader.revision,
+        AgentDraftChange(child_agents=[child.id], connections=[chosen["connection_id"]]),
     )
     return used.workflow_id, used.agent_ids[0], child.id
 
@@ -164,6 +168,11 @@ async def test_a_workflow_and_its_two_agents_cross_into_another_workspace(
     reader = await harness.agents.get_agent(bob, by_name[reader_name])
     assert reader.child_agents == [aide.id]
     assert reader.connections == [mine]
+    # M6 asks its own stand-in for M5, so the connection chosen at import is planted there too.
+    checks = StubConnections()
+    checks.infos[mine] = checks.infos[checks.add(kind="gmail")]
+    checks.usable.add(mine)
+    harness.agents._connections = checks
     await harness.agents.publish_agent(bob, reader.id, reader.revision)
     # Nothing of the source moved or was published.
     assert (await harness.agents.get_agent(ana, reader_id)).state == "draft"
@@ -336,15 +345,16 @@ async def test_a_provider_this_workspace_does_not_have_is_refused(
 async def test_another_workspaces_definition_cannot_be_exported(
     harness: RealWorkflowsHarness,
 ) -> None:
-    """The export uses the caller's own permissions: M8 answers another workspace's workflow as
-    one that does not exist."""
+    """The export uses the caller's own permissions: another workspace's workflow or agent is
+    answered exactly as one that does not exist."""
     ana = await harness.context("t1", "session", "builder")
     workflow_id, reader_id, _ = await built_in_t1(harness, ana)
     bob = await harness.context("t2", "session", "builder")
     with pytest.raises(ApiError, match="workflow.not_found"):
         await transfers(harness).export_definitions(bob, [], [workflow_id])
-    with pytest.raises(ApiError, match="agent.not_found"):
-        await transfers(harness).export_definitions(bob, [reader_id], [])
+    for agent_id in (reader_id, "agt_" + "0" * 32):
+        with pytest.raises(ApiError, match="auth.forbidden"):
+            await transfers(harness).export_definitions(bob, [agent_id], [])
 
 
 async def test_a_run_credential_is_not_admitted(harness: RealWorkflowsHarness) -> None:
