@@ -7,10 +7,10 @@
 (``english``, ``spanish`` or ``simple``), recorded on the set when the set was built, and the query
 is parsed with that same configuration, per source, by ``websearch_to_tsquery``. So a Spanish source
 is matched by a Spanish-stemmed query and an English one by an English-stemmed one, inside one
-search, and no source is matched through a configuration its index was not built with. Passages
-with every word of the query come first, then, when those do not fill ``top_k``, passages with some
-of its words: an agent searches with a person's whole message, which no passage holds in full
-(oaf-api#104).
+search, and no source is matched through a configuration its index was not built with. When no
+passage holds every word of the query and there is no vector to go by, passages with some of its
+words are returned, those with the most first: an agent searches with a person's whole message,
+which no passage holds in full (oaf-api#104).
 
 **A small set whole, for a run** (rule 1: small knowledge goes into the prompt). When a run searches
 a set that fits ``top_k`` and ``token_budget``, what the words did not find is added after what they
@@ -279,10 +279,6 @@ async def search_set(
     depth = min(MAX_DEPTH, max(MIN_DEPTH, top_k * 4))
     params = {"t": tenant, "k": knowledge_set, "depth": depth}
     by_text = _rows((await conn.execute(_TEXT, {**params, "q": query})).all())
-    if len(by_text) < top_k:
-        by_text = _with(
-            by_text, _rows((await conn.execute(_ANY_WORD, {**params, "q": query})).all())
-        )
     reason: TextOnlyReason | None
     if embedded and query_vector is not None:
         assert embedding_dimension is not None
@@ -297,7 +293,7 @@ async def search_set(
         ranked = fuse([by_text, by_vector])
         reason = None
     else:
-        ranked = list(by_text)
+        ranked = by_text or _rows((await conn.execute(_ANY_WORD, {**params, "q": query})).all())
         reason = "embedding_model_unavailable" if embedded else "no_embedding_model"
     if whole_if_small:
         # One more than fits, so a longer set is seen without reading it.

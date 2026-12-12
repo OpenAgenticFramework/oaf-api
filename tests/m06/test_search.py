@@ -97,8 +97,9 @@ async def test_a_whole_question_finds_the_passages_that_hold_some_of_it(
             c.text for c in (await kit.knowledge.search(owner, kset, query, None, 8, 4000)).chunks
         ]
 
-    # Every word first, then some of them; the rest are not matches.
-    assert await found("12 fee") == [entries[3][0], entries[1][0]]
+    # A passage with every word is enough on its own, and the operators still work.
+    assert await found("12 fee") == [entries[3][0]]
+    assert await found("fee -12") == [entries[1][0]]
     asked = await found("I opened the box, so what is the restocking fee you keep?")
     assert asked == [entries[1][0], entries[3][0]]
     # What a person types is words, never operators.
