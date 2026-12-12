@@ -9,10 +9,12 @@ what reached it -- each accepted message, and each ``AUTH`` line together with w
 connection was encrypted when it arrived -- so a test can assert on what the sender put on the
 wire rather than on what the sender says it did.
 
-Three ways to misbehave, each one a refusal the sender must turn into a typed error: ``refuse_rcpt``
+Ways to misbehave, each one a refusal the sender must turn into a typed error: ``refuse_rcpt``
 answers 550 to every recipient, ``silent`` accepts the connection and never greets, and
 ``auth_reply_echo`` refuses a login with a reply that repeats the credential it was sent, which is
-what a careless server does and what the sender must not copy into an error.
+what a careless server does and what the sender must not copy into an error. ``on_auth`` ``close``
+closes the connection on a login without answering it, as SendGrid does with a wrong one, and
+``hang`` never answers it.
 """
 
 import asyncio
@@ -101,6 +103,7 @@ class LocalSmtpServer:
     refuse_rcpt: bool = False
     silent: bool = False
     auth_reply_echo: bool = False
+    on_auth: Literal["answer", "close", "hang"] = "answer"
     # Seconds to wait before answering each command after the greeting: a server that trickles.
     slow_reply_s: float = 0.0
     received: list[Received] = field(default_factory=list)
@@ -167,6 +170,11 @@ class LocalSmtpServer:
                         blob = (await reader.readline()).decode().strip()
                     decoded = base64.b64decode(blob).decode(errors="replace")
                     self.auth.append(AuthLine(decoded, encrypted))
+                    if self.on_auth == "close":
+                        return
+                    if self.on_auth == "hang":
+                        await reader.read()  # return once the client gives up
+                        return
                     if self.auth_reply_echo:
                         await say(f"535 5.7.8 credentials refused: {decoded.replace(chr(0), ' ')}")
                     else:

@@ -14,7 +14,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from oaf_kernel.contracts.m03_vault import SecretValue
@@ -212,6 +212,25 @@ async def test_an_address_that_would_break_the_envelope_is_refused_unsent(to: st
                 server=server_at(smtp.port, "none"),
             )
     assert smtp.connections == 0
+
+
+@pytest.mark.parametrize(
+    ("on_auth", "expected"), [("close", SmtpAuthRefused), ("hang", SmtpTimeout)]
+)
+async def test_a_login_the_server_closes_on_is_refused_and_one_it_ignores_times_out(
+    cert: tuple[Path, Path], on_auth: Literal["close", "hang"], expected: type[SmtpDeliveryError]
+) -> None:
+    """oaf-api#101: SendGrid closes the connection on a wrong login instead of answering."""
+    async with LocalSmtpServer(tls="starttls", cert=cert, on_auth=on_auth) as smtp:
+        with pytest.raises(expected):
+            await SmtpMailbox(timeout=2, tls_context=trusting(cert[0])).deliver(
+                to=TO,
+                language="en",
+                body="hello",
+                credential=credential(),
+                server=server_at(smtp.port, "starttls"),
+            )
+    assert len(smtp.auth) == 1 and smtp.received == []
 
 
 async def test_the_credential_is_in_no_error_and_no_log_line(

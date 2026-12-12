@@ -297,7 +297,7 @@ class SmtpMailbox:
                 if not client.has_extn("auth"):
                     raise SmtpAuthRefused()
                 _step(client, deadline)
-                client.login(*login)
+                _login(client, login)
             _step(client, deadline)
             refused = client.send_message(message, from_addr=server.sender, to_addrs=[to])
             if refused:
@@ -311,6 +311,18 @@ class SmtpMailbox:
             # Raised here, after the handler: the typed error carries no ``__context__``, so the
             # server's reply never travels with it.
             raise error
+
+
+def _login(client: smtplib.SMTP, login: tuple[str, str]) -> None:
+    """Log in. Some servers (SendGrid) answer a wrong login by closing the connection, which is a
+    refused login and not a server that cannot be reached (oaf-api#101). A read that timed out
+    arrives as a disconnect too, and stays a timeout."""
+    try:
+        client.login(*login)
+    except smtplib.SMTPServerDisconnected as exc:
+        if isinstance(exc.__context__, TimeoutError):
+            raise
+        raise SmtpAuthRefused() from None
 
 
 def _step(client: smtplib.SMTP, deadline: float) -> None:
