@@ -21,7 +21,7 @@ from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, NodeKindCatalogue
 from oaf_api.m06_agents.types import MAX_TEXT
 from oaf_api.new_drafts import Made
 from oaf_api.transfer import unpack
-from oaf_api.transfer.refs import MAX_DEPTH
+from oaf_api.transfer.refs import MAX_DEPTH, REMOVED
 from oaf_api.transfer.types import (
     MAX_BUNDLE_BYTES,
     MAX_ITEMS,
@@ -217,6 +217,18 @@ def test_a_file_hiding_an_identifier_under_a_nested_id_field_is_refused_too() ->
         unpack.check(DefinitionBundle.model_validate(document))
     assert caught.value.details["reason"] == "holds_an_identifier"
     assert caught.value.details["at"] == ["agents[0].output_schema.properties.id.const"]
+
+
+def test_the_refusal_says_where_and_never_what() -> None:
+    """``details.at`` is a path, and a path runs through map keys -- so the refusal that says an
+    identifier was found must not quote the identifier back."""
+    document = packed().model_dump(mode="json")
+    document["agents"][0]["output_schema"] = {"properties": {"conn_" + "5" * 32: {}}}
+    with pytest.raises(ApiError) as caught:
+        unpack.check(DefinitionBundle.model_validate(document))
+    at = caught.value.details["at"]
+    assert at == [f"agents[0].output_schema.properties.{REMOVED}: name"]
+    assert "conn_" + "5" * 32 not in json.dumps(caught.value.details)
 
 
 def test_a_file_nested_deeper_than_the_limit_is_refused_not_a_crash() -> None:

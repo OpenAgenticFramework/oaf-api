@@ -158,18 +158,24 @@ async def test_a_failure_at_any_step_deletes_what_was_created(call: str) -> None
 
 async def test_the_workflows_go_before_the_agents() -> None:
     """The reverse of the creates, and the order a reader expects; neither order can be refused
-    for a draft nobody has published."""
-    agents, workflows = FakeAgents(), FakeWorkflows()
+    for a draft nobody has published.
+
+    Measured off **one shared list**, because two per-module lists cannot answer a question about
+    the order of one against the other -- a test that counted one entry in each would pass with
+    the order the other way round.
+    """
+    order: list[str] = []
+    agents, workflows = FakeAgents(log=order), FakeWorkflows(log=order)
     workflows.refuse["update_workflow_draft"] = ApiError("platform.unavailable", status=503)
     with pytest.raises(ApiError):
         await create_drafts(
             agents,
             workflows,
             context(),
-            [agent_named("one")],
+            [agent_named("one"), agent_named("two")],
             [workflow_named("daily", names_a_workflow=True)],
         )
-    assert len(workflows.deleted) == 1 and len(agents.deleted) == 1
+    assert order == ["delete_workflow", "delete_agent", "delete_agent"]
 
 
 async def test_a_delete_that_refuses_is_logged_and_the_first_error_is_the_one_raised(

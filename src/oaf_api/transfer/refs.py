@@ -66,11 +66,18 @@ STRUCTURAL = re.compile(
     r"|workflows\[\d+\]\.graph\.edges\[\d+\]\.(?:from_node|to_node)"
 )
 
-#: How deep these walks go into an open map before they refuse it. Node settings, a workflow's
+#: How deep **these walks** go into an open map before they refuse it. Node settings, a workflow's
 #: variables, an engine's settings and an agent's input and output schemas are open by design and
-#: arrive from a file, so without a bound a nested-1500-deep document is a ``RecursionError`` and a
+#: arrive from a file, so without a bound a deeply nested document is a ``RecursionError`` and a
 #: 500 instead of a refusal with a reason in it. Generous: the deepest thing the platform itself
 #: writes is a JSON Schema a handful of levels down.
+#:
+#: **What this bound is not.** It applies once a document has been decoded and validated, which is
+#: where every walk here runs. A body nested past the JSON decoder's own recursion limit, or one
+#: holding a list of millions of entries, is read and validated before any of this -- and that is
+#: true of every route of this process that takes an open map (``updateAgentDraft``'s
+#: ``output_schema``, ``createWorkflow``'s graph), not of this feature. A cap on the bytes and the
+#: shape a request may carry belongs at the gateway, where there is none.
 MAX_DEPTH = 64
 
 
@@ -200,9 +207,6 @@ def with_names(
     if depth > MAX_DEPTH:
         raise too_deep()
     if isinstance(node, Mapping):
-        pair = _model_ref(node)
-        if pair is not None and pair in models:
-            return {**dict(node), "provider_id": models[pair], "model_name": node["model_name"]}
         out: dict[str, Any] = {}
         for key, value in node.items():
             what = NAMES.get(str(key))
@@ -224,6 +228,14 @@ def with_names(
                 continue
             named = _named(kind, agents, workflows, connections)
             out[key] = _renamed(value, prefix, named)
+        # Last, and **after** the rest of the map: a model reference is two fields of a map that
+        # may carry others -- a step kind's settings are open -- and returning as soon as the pair
+        # was recognised left a ``connection_id`` beside it unnamed, for ``scrub`` to remove from
+        # a file this release had just written.
+        pair = _model_ref(node)
+        if pair is not None and pair in models:
+            out["provider_id"] = models[pair]
+            out["model_name"] = node["model_name"]
         return out
     if isinstance(node, (list, tuple)):
         return [
@@ -266,14 +278,6 @@ def with_ids(
     if depth > MAX_DEPTH:
         raise too_deep()
     if isinstance(node, Mapping):
-        provider = node.get("provider_id")
-        if (
-            all(name in node for name in MODEL_FIELDS)
-            and isinstance(provider, str)
-            and provider in models
-        ):
-            chosen = models[provider]
-            return {**dict(node), "provider_id": chosen[0], "model_name": chosen[1]}
         out: dict[str, Any] = {}
         for key, value in node.items():
             what = NAMES.get(str(key))
@@ -289,6 +293,13 @@ def with_ids(
                 continue
             given = _named(what[0], agents, workflows, connections)
             out[key] = _renamed(value, None, given)
+        provider = node.get("provider_id")
+        if (
+            all(name in node for name in MODEL_FIELDS)
+            and isinstance(provider, str)
+            and provider in models
+        ):
+            out["provider_id"], out["model_name"] = models[provider]
         return out
     if isinstance(node, (list, tuple)):
         return [
@@ -347,16 +358,23 @@ def scrub(node: Any, at: str = "", depth: int = 0) -> tuple[Any, list[str]]:
     property. A string that **contains** one is replaced whole rather than edited, because half of
     a value is not a value.
 
+    **Keys are scrubbed as well as values**: a variable, a mapping field and a JSON Schema
+    property are named by whoever wrote them, so a map keyed by a connection id would otherwise
+    carry it where a walk over values never looks.
+
     **``STRUCTURAL`` is skipped, and it is a list of exact paths rather than of field names.** A
     name is skipped at ``agents[0].name`` and nowhere else, so an id sitting in an agent's
     ``output_schema`` under a property called ``id`` -- a perfectly ordinary JSON Schema -- is
     still removed. Skipping by field name instead would exempt every nested ``id`` and ``name`` in
     the file, which is a hole the size of every open map it carries.
 
-    What those paths are, and why each has to survive: an item's and a blank's ``name`` is the
-    file's own way of referring to things, and a node's ``id`` (with the edge endpoints that must
-    match it) may legitimately have an id's shape -- ``send_`` and 32 hex digits is a valid node
-    id.
+    What those paths are, and why each may keep an id's shape: **every one of them names
+    something inside the file and nothing in the install the file came from.** An item's and a
+    blank's ``name`` is the file's own way of referring to things; a node's ``id`` (with the edge
+    endpoints that must match it) names a node of the same graph, and ``send_`` plus 32 hex digits
+    is a valid node id. So a value there that happens to look like an id is a coincidence of
+    shape, not a reference -- nothing resolves it, here or in the workspace the file is imported
+    into. Every value that *could* be a reference is scrubbed.
 
     ``REMOVED`` rather than an empty string: several fields of the file are bounded
     ``min_length=1``, and a value that fails the file's own model would turn a leak this call just
@@ -368,12 +386,25 @@ def scrub(node: Any, at: str = "", depth: int = 0) -> tuple[Any, list[str]]:
         out: dict[str, Any] = {}
         removed: list[str] = []
         for key, value in node.items():
-            where = f"{at}.{key}" if at else str(key)
+            under = str(key)
+            # **The path is sanitised as it is built**, because the paths are themselves part of
+            # the file (``removed_ids``) and of the refusal the import answers (``details.at``):
+            # a path through a map keyed by a connection id would otherwise carry that id into
+            # the very record that says an id was removed.
+            where = f"{at}.{id_shaped.sub(REMOVED, under)}" if at else id_shaped.sub(REMOVED, under)
             if STRUCTURAL.fullmatch(where):
                 out[key] = value
                 continue
+            # The **key** too: a variable, a mapping field and a JSON Schema property are all
+            # named by whoever wrote them, and a map keyed by a connection id would otherwise
+            # carry it in the one place a walk over values never looks. Two such keys in one map
+            # collapse onto ``REMOVED``, which is a definition that was already broken; both
+            # paths are recorded.
+            if id_shaped.search(under):
+                removed.append(f"{where}: name")
+                under = REMOVED
             kept, gone = scrub(value, where, depth + 1)
-            out[key] = kept
+            out[under] = kept
             removed.extend(gone)
         return out, removed
     if isinstance(node, (list, tuple)):

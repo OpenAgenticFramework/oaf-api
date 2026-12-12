@@ -16,7 +16,7 @@ from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from oaf_kernel.errors import ApiError
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
 
-from oaf_api.m06_agents.types import AgentTool, EngineChoice
+from oaf_api.m06_agents.types import AgentModelChoice, AgentTool, EngineChoice
 from oaf_api.transfer import pack
 from oaf_api.transfer.refs import MAX_DEPTH, NAMES, REMOVED, STRUCTURAL, id_shaped
 from oaf_api.transfer.types import FORMAT_VERSION, DefinitionBundle
@@ -25,6 +25,8 @@ from tests.transfer.definitions import (
     GIT_CONNECTION,
     NOW,
     PLANTED,
+    PROVIDER,
+    READER,
     SEND_CONNECTION,
     USER,
     agent,
@@ -157,6 +159,74 @@ def test_an_identifier_under_a_nested_field_called_id_or_name_is_removed_too() -
         "agents[0].output_schema.properties.id.const",
         "agents[0].output_schema.properties.name.const",
     ]
+
+
+def test_an_identifier_used_as_a_map_key_is_removed_too() -> None:
+    """The place a walk over values never looks.
+
+    A workflow variable, a mapping field and a JSON Schema property are all **named** by whoever
+    wrote them, so a map keyed by a connection id carries it in its keys and not in its values.
+    """
+    bundle = packed(
+        agents=[agent(output_schema={"properties": {SEND_CONNECTION: {"type": "string"}}})],
+        workflows=[workflow(settings=WorkflowSettings(vars={USER: "me"})), child_workflow()],
+    )
+    assert SEND_CONNECTION not in text_of(bundle) and USER not in text_of(bundle)
+    assert bundle.agents[0].output_schema == {"properties": {REMOVED: {"type": "string"}}}
+    assert next(w for w in bundle.workflows if w.name == "daily news").settings.vars == {
+        REMOVED: "me"
+    }
+    # The path is itself part of the file, so it names where and never what.
+    assert f"agents[0].output_schema.properties.{REMOVED}: name" in bundle.removed_ids
+
+
+def test_a_model_reference_beside_other_references_keeps_both() -> None:
+    """A step kind's settings are open, so the two fields of a model reference can sit in a map
+    that carries others; recognising the pair must not end the walk over the rest."""
+    both = {
+        "provider_id": PROVIDER,
+        "model_name": "a-model",
+        "connection_id": SEND_CONNECTION,
+        "agent_id": READER,
+    }
+    graph = newsletter_graph()
+    nodes = [
+        n.model_copy(update={"settings": {**n.settings, "odd": both}}) if n.id == "write" else n
+        for n in graph.nodes
+    ]
+    bundle = packed(
+        workflows=[
+            workflow(graph=WorkflowGraph(nodes=nodes, edges=list(graph.edges))),
+            child_workflow(),
+        ]
+    )
+    assert node(bundle, "daily news", "write")["odd"] == {
+        "provider_id": "openai/a-model",
+        "model_name": "a-model",
+        "connection_id": "gmail",
+        "agent_id": "feed reader",
+    }
+    assert bundle.removed_ids == []
+
+
+def test_a_derived_blank_name_is_shortened_to_fit_the_file() -> None:
+    """Ordinary valid data composes to more than a local name may be: a 60-character provider
+    kind beside a 200-character model name. The export must answer with a file, not a 500."""
+    long_model = "m" * 200
+    kind = "k" * 60
+    bundle = packed(
+        agents=[
+            agent(
+                model=AgentModelChoice(provider_id=PROVIDER, model_name=long_model),
+                fallback="use_tenant",
+            )
+        ],
+        workflows=[],
+        provider_kinds={PROVIDER: kind},
+    )
+    (blank,) = bundle.models
+    assert len(blank.name) <= 200 and blank.model_name == long_model
+    assert bundle.agents[0].model == blank.name
 
 
 def test_the_structural_paths_that_are_kept_are_the_only_ones_kept() -> None:

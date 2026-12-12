@@ -29,9 +29,15 @@ NOW = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
 
 
 class FakeAgents:
-    """M6's four calls. ``refuse`` makes one of them answer with an ``ApiError``."""
+    """M6's four calls. ``refuse`` makes one of them answer with an ``ApiError``.
 
-    def __init__(self, known: Sequence[Agent] = ()) -> None:
+    ``log``, when it is given, is a list this fake and ``FakeWorkflows`` **share**: every call
+    that writes appends to it, so a test can see the order of two modules' calls against each
+    other. Two per-module lists cannot answer that, however many entries each has.
+    """
+
+    def __init__(self, known: Sequence[Agent] = (), log: list[str] | None = None) -> None:
+        self.log = [] if log is None else log
         self.rows: dict[str, Agent] = {one.id: one for one in known}
         self.created: list[str] = []
         self.written: dict[str, AgentDraftChange] = {}
@@ -78,6 +84,7 @@ class FakeAgents:
         return self.rows[agent_id]
 
     async def delete_agent(self, ctx: TenantContext, agent_id: str) -> None:
+        self.log.append("delete_agent")
         self._maybe_refuse("delete_agent")
         self.deleted.append(agent_id)
         self.rows.pop(agent_id, None)
@@ -88,9 +95,10 @@ class FakeAgents:
 
 
 class FakeWorkflows:
-    """M8's four calls, as ``FakeAgents`` does M6's."""
+    """M8's four calls, as ``FakeAgents`` does M6's; ``log`` is the same shared list."""
 
-    def __init__(self, known: Sequence[Workflow] = ()) -> None:
+    def __init__(self, known: Sequence[Workflow] = (), log: list[str] | None = None) -> None:
+        self.log = [] if log is None else log
         self.rows: dict[str, Workflow] = {one.id: one for one in known}
         self.created: list[str] = []
         self.written: dict[str, WorkflowDraftChange] = {}
@@ -148,6 +156,7 @@ class FakeWorkflows:
         return self.rows[workflow_id]
 
     async def delete_workflow(self, ctx: TenantContext, workflow_id: str) -> None:
+        self.log.append("delete_workflow")
         self._maybe_refuse("delete_workflow")
         self.deleted.append(workflow_id)
         self.rows.pop(workflow_id, None)

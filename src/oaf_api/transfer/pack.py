@@ -44,6 +44,7 @@ from oaf_api.transfer.types import (
 
 __all__ = [
     "AGENT_LEFT_OUT",
+    "MAX_LOCAL_NAME",
     "TYPED_IN",
     "WORKFLOW_LEFT_OUT",
     "pack",
@@ -77,16 +78,29 @@ TYPED_IN: tuple[str, ...] = ("args", "fields", "headers", "body", "source", "url
 #: What a blank is called when nothing better is known.
 _A_CONNECTION = "connection"
 _A_MODEL = "model"
+#: ``types.LocalName``'s bound, which every name this module makes has to fit.
+MAX_LOCAL_NAME = 200
 
 
-def unique_name(wanted: str, taken: Sequence[str]) -> str:
-    """``wanted``, or ``wanted (2)``, ``wanted (3)``... until it is not in ``taken``."""
-    if wanted not in taken:
-        return wanted
+def unique_name(wanted: str, taken: Sequence[str], limit: int = MAX_LOCAL_NAME) -> str:
+    """``wanted``, or ``wanted (2)``, ``wanted (3)``... until it is not in ``taken``, and never
+    longer than ``limit``.
+
+    **The bound is not decoration.** A model blank's name is *derived* --
+    ``<provider kind>/<model name>`` -- and a provider kind of 60 characters beside a model name
+    of 200 is ordinary valid data that composes to more than a local name may be. Without the
+    shortening, ``BundleModelBlank`` refuses its own name and the export answers 500 for a
+    workspace whose model happens to have a long name.
+    """
+    room = limit - len(" (999)")
+    base = wanted if len(wanted) <= limit else wanted[:room]
+    if base not in taken:
+        return base
+    short = base[:room]
     nth = 2
-    while f"{wanted} ({nth})" in taken:
+    while f"{short} ({nth})" in taken:
         nth += 1
-    return f"{wanted} ({nth})"
+    return f"{short} ({nth})"
 
 
 def _local_names(items: Sequence[str]) -> list[str]:
