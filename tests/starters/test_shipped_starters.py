@@ -6,7 +6,6 @@
 
 import csv
 import io
-import re
 from typing import Any
 
 import pytest
@@ -129,7 +128,7 @@ def test_commas_quotes_and_lines_stay_in_their_cell() -> None:
     found = table(page(PAGES[0], ('1,000 "Places"\nto see', "£5")), page(PAGES[1], ("B", "")))
     assert found == [
         ["Title", "Price", "Page"],
-        ['1,000 "Places" to see', "£5", PAGES[0]],
+        ['1,000 "Places"\nto see', "£5", PAGES[0]],
         ["B", "", PAGES[1]],
     ]
 
@@ -145,9 +144,10 @@ def test_a_page_that_failed_is_named(missing: dict[str, Any] | None) -> None:
     assert found[-1] == ["(this page could not be read)", "", PAGES[1]]
 
 
-def test_a_changed_last_slash_is_still_the_same_page() -> None:
-    found = table(page(PAGES[0], ("A", "1")), page(PAGES[1].rstrip("/"), ("B", "2")))
-    assert len(found) == 3
+@pytest.mark.parametrize("said", ["https://www.example.org", "http://Example.org/", "example.org"])
+def test_an_address_the_agent_changed_is_still_the_same_page(said: str) -> None:
+    found = table(page(PAGES[0], ("A", "1")), page(said, ("B", "2")))
+    assert found[1:] == [["A", "1", PAGES[0]], ["B", "2", PAGES[1]]]
 
 
 def test_no_page_read_fails_the_run() -> None:
@@ -169,12 +169,17 @@ def test_a_formula_is_kept_as_text(given: str, shown: str) -> None:
     assert table(page(PAGES[0], (given, "1")), page(PAGES[1]))[1][0] == shown
 
 
-def test_the_best_fit_comes_first() -> None:
-    rows = [{"fit": 2}, {"fit": 9}, {"fit": 5}]
+def test_the_best_fit_comes_first_whatever_the_score_is_sent_as() -> None:
+    rows = [{"fit": 2}, {"fit": "9"}, {"fit": "high"}, {"fit": 5}, "not a row"]
     data = {"page": PAGES[0], "read": True, "items": rows}
     found = table(data, page(PAGES[1]), columns=[("fit", "Fit")], best_first="fit")
-    assert [r[0] for r in found[1:]] == ["9", "5", "2"]
+    assert [r[0] for r in found[1:]] == ["9", "5", "2", "high"]
 
 
-def test_the_code_holds_no_blank_left_unfilled() -> None:
-    assert not re.search(r"__[A-Z_]+__", table_source(PAGES, COLUMNS, "es"))
+def test_the_persons_words_never_become_code_or_a_formula() -> None:
+    pages = ["https://example.com/?q=__COLUMNS__", "https://example.com/'+__PAGE__"]
+    scope: dict[str, Any] = {}
+    exec(table_source(pages, [("c1", "=A1 __UNREAD__")], "es"), scope)
+    assert scope["PAGES"] == pages
+    (out,) = scope["run"]([{"data": page(pages[0], ("A", ""))}, {"data": page(pages[1])}])
+    assert out["text"].splitlines()[0] == "\ufeff'=A1 __UNREAD__,Página"

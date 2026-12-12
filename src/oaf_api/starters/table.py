@@ -10,6 +10,7 @@ asked to write the file itself left a comma unquoted and repeated a row. One pag
 also keeps a long page from crowding out the others.
 """
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -36,28 +37,42 @@ UNREAD = __UNREAD__
 
 
 def cell(value):
-    """The value on one line. Text a spreadsheet would run as a formula gets a quote in front."""
-    text = " ".join(str("" if value is None else value).split())
+    """The value, tidied. Text a spreadsheet would run as a formula gets a quote in front."""
+    lines = (" ".join(line.split()) for line in str("" if value is None else value).splitlines())
+    text = "\\n".join(line for line in lines if line)
     sum_like = text[:1] in ("+", "-") and not re.fullmatch(r"[+-][\\d\\s().,%/-]*", text)
     return "'" + text if text[:1] in ("=", "@") or sum_like else text
 
 
+def plain(address):
+    """The address without what an agent may drop or add when it repeats it."""
+    return re.sub(r"^(https?://)?(www\\.)?", "", str(address).strip().lower()).rstrip("/")
+
+
+def score(row):
+    try:
+        return float(row.get(BEST_FIRST) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def run(items):
+    known = {plain(page): page for page in PAGES}
     found, read = [], set()
     for item in items:
         data = item.get("data") or {}
         if not data.get("read"):
             continue
-        page = str(data.get("page") or "")
-        read.add(page.rstrip("/"))
-        found += [(row, page) for row in data.get("items") or []]
+        page = known.get(plain(data.get("page")), data.get("page") or "")
+        read.add(page)
+        found += [(row, page) for row in data.get("items") or [] if isinstance(row, dict)]
     if not read:
         raise ValueError("none of the pages could be read")
     if BEST_FIRST:
-        found.sort(key=lambda pair: -(pair[0].get(BEST_FIRST) or 0))
+        found.sort(key=lambda pair: -score(pair[0]))
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow([title for _, title in COLUMNS] + [PAGE])
+    writer.writerow([cell(title) for _, title in COLUMNS] + [PAGE])
     seen = set()
     for row, page in found:
         cells = tuple(cell(row.get(key)) for key, _ in COLUMNS)
@@ -65,7 +80,7 @@ def run(items):
             seen.add(cells)
             writer.writerow([*cells, page])
     for page in PAGES:
-        if page.rstrip("/") not in read:
+        if page not in read:
             writer.writerow([UNREAD] + [""] * (len(COLUMNS) - 1) + [page])
     # Excel reads accents and currency signs right only with this mark at the start.
     return [{"text": "\\ufeff" + out.getvalue()}]
@@ -80,17 +95,15 @@ def table_source(
 ) -> str:
     """The ``table`` step's code. ``columns`` are each field's key and its title in the file;
     ``best_first`` is the number field to sort by."""
-    source = _TABLE
-    for blank, value in (
-        ("__PAGES__", pages),
-        ("__BEST_FIRST__", best_first),
-        ("__PAGE__", _PAGE[language]),
-        ("__UNREAD__", _UNREAD[language]),
-        # Last, because it holds the person's own words.
-        ("__COLUMNS__", columns),
-    ):
-        source = source.replace(blank, repr(value), 1)
-    return source
+    blanks = {
+        "__PAGES__": pages,
+        "__COLUMNS__": columns,
+        "__BEST_FIRST__": best_first,
+        "__PAGE__": _PAGE[language],
+        "__UNREAD__": _UNREAD[language],
+    }
+    # In one pass, so a blank's name inside the person's own words is left alone.
+    return re.sub("|".join(blanks), lambda found: repr(blanks[found[0]]), _TABLE)
 
 
 def rows_schema(row: dict[str, dict[str, Any]]) -> dict[str, Any]:
