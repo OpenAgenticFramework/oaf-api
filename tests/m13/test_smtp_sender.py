@@ -222,7 +222,7 @@ async def test_a_login_the_server_closes_on_is_refused_and_one_it_ignores_times_
 ) -> None:
     """oaf-api#101: SendGrid closes the connection on a wrong login instead of answering."""
     async with LocalSmtpServer(tls="starttls", cert=cert, on_auth=on_auth) as smtp:
-        with pytest.raises(expected):
+        with pytest.raises(expected) as raised:
             await SmtpMailbox(timeout=2, tls_context=trusting(cert[0])).deliver(
                 to=TO,
                 language="en",
@@ -231,6 +231,7 @@ async def test_a_login_the_server_closes_on_is_refused_and_one_it_ignores_times_
                 server=server_at(smtp.port, "starttls"),
             )
     assert len(smtp.auth) == 1 and smtp.received == []
+    assert raised.value.__context__ is None and raised.value.__cause__ is None
 
 
 async def test_the_credential_is_in_no_error_and_no_log_line(

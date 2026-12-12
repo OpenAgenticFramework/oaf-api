@@ -322,7 +322,10 @@ def _login(client: smtplib.SMTP, login: tuple[str, str]) -> None:
     except smtplib.SMTPServerDisconnected as exc:
         if isinstance(exc.__context__, TimeoutError):
             raise
-        raise SmtpAuthRefused() from None
+    else:
+        return
+    # Raised after the handler, so it carries no ``__context__`` (as in ``_send``).
+    raise SmtpAuthRefused()
 
 
 def _step(client: smtplib.SMTP, deadline: float) -> None:
