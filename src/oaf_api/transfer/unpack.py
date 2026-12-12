@@ -38,7 +38,7 @@ from oaf_api.m06_agents.types import (
 )
 from oaf_api.m08_workflows.types import WorkflowDraftChange
 from oaf_api.new_drafts import DraftAgent, DraftWorkflow, Made
-from oaf_api.transfer.refs import scrub, with_ids
+from oaf_api.transfer.refs import scrub, too_deep, with_ids
 from oaf_api.transfer.types import (
     FORMAT_VERSION,
     MAX_BUNDLE_BYTES,
@@ -71,9 +71,17 @@ def _refused(field: str, reason: str, **rest: Any) -> ApiError:
     )
 
 
-def _canonical(bundle: DefinitionBundle) -> bytes:
+def _document(bundle: DefinitionBundle) -> dict[str, Any]:
+    """The file as plain JSON values. The serializer gives up some way past ``MAX_DEPTH``, before
+    the walks below could refuse the file, so its error is the same refusal."""
+    try:
+        return bundle.model_dump(mode="json")
+    except (ValueError, RecursionError):
+        raise too_deep() from None
+
+
+def _canonical(document: Mapping[str, Any]) -> bytes:
     """The file as one byte string, so "how big is it" has one answer whatever a client sent."""
-    document = bundle.model_dump(mode="json")
     return json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -81,7 +89,8 @@ def check(bundle: DefinitionBundle) -> None:
     """Refuse the file, or return. See the module docstring for what each refusal is about."""
     if bundle.format_version != FORMAT_VERSION:
         raise _refused("format_version", "unsupported", supported=[FORMAT_VERSION])
-    size = len(_canonical(bundle))
+    document = _document(bundle)
+    size = len(_canonical(document))
     if size > MAX_BUNDLE_BYTES:
         raise ApiError(
             "request.too_large",
@@ -96,7 +105,7 @@ def check(bundle: DefinitionBundle) -> None:
     _no_duplicate("workflows", [w.name for w in bundle.workflows])
     _no_duplicate("connections", [c.name for c in bundle.connections])
     _no_duplicate("models", [m.name for m in bundle.models])
-    _, found = scrub(bundle.model_dump(mode="json"))
+    _, found = scrub(document)
     if found:
         # A file this release wrote never carries one. One that does was edited, and the values it
         # carries would be written straight into a draft of this workspace.

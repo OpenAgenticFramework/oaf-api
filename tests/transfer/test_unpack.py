@@ -249,11 +249,12 @@ def test_the_refusal_says_where_and_never_what() -> None:
     assert "conn_" + "5" * 32 not in json.dumps(caught.value.details)
 
 
-def test_a_file_nested_deeper_than_the_limit_is_refused_not_a_crash() -> None:
-    """An open map arriving from a file with 1,500 levels in it is a refusal with a reason, not a
-    ``RecursionError`` and a 500."""
+@pytest.mark.parametrize("levels", [MAX_DEPTH + 10, 300, 900])
+def test_a_file_nested_deeper_than_the_limit_is_refused_not_a_crash(levels: int) -> None:
+    """Just past the limit, and past where the serializer itself gives up: both are a refusal with
+    a reason, not an error of this process and a 500."""
     deep: Any = {"end": True}
-    for _ in range(MAX_DEPTH + 10):
+    for _ in range(levels):
         deep = {"in": deep}
     document = packed().model_dump(mode="json")
     document["agents"][0]["output_schema"] = deep
