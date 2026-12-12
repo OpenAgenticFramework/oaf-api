@@ -12,6 +12,8 @@ say yet:
   ``mail_read`` and ``mail_send``, expanded by the kernel's ``mail_route_specs`` from the
   connection's ``imap_host`` and ``smtp_host``; it is brokered, and its password never enters a
   box. ``delivery`` ``injected`` (P3S-4) is superseded and no shipped kind uses it.
+* ``optional_settings``: the settings a connection may leave out. An ``imap_smtp`` connection
+  with no ``imap_host`` only sends, and one with no ``sender`` sends from its user name;
 * ``hosts_from``: the settings whose host starts the connection's ``secret_hosts``, for a kind
   with no fixed upstream (the three HTTP kinds name their own ``base_url``; ``imap_smtp`` its two
   servers). R29: ``secret_hosts`` starts as the kind's upstream host, and that host is the
@@ -40,6 +42,7 @@ from oaf_kernel.contracts.m05_tools import ConnectionKind as KernelKind
 from oaf_kernel.contracts.m05_tools import RouteAuth, RouteTemplate
 from oaf_kernel.contracts.m10_runner import AllowedRequest, InjectEncoding
 from oaf_kernel.errors import ApiError
+from oaf_kernel.mail_routes import sender_valid
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 __all__ = [
@@ -50,13 +53,14 @@ __all__ = [
     "check_base_url",
     "check_header_name",
     "check_host",
+    "check_sender",
     "load_kinds",
 ]
 
 _MODEL = ConfigDict(frozen=True, extra="forbid")
 
 #: Settings each kind may take, and the one place their spelling is checked.
-SETTING_NAMES = ("repository", "base_url", "header_name", "imap_host", "smtp_host")
+SETTING_NAMES = ("repository", "base_url", "header_name", "imap_host", "smtp_host", "sender")
 #: ``http_api_key``'s header when the connection names none.
 DEFAULT_KEY_HEADER = "X-API-Key"
 
@@ -93,6 +97,14 @@ def check_host(value: str) -> str:
     if not _HOST.fullmatch(host):
         raise _invalid()
     return host
+
+
+def check_sender(value: str) -> str:
+    """One email address, by the rule the broker applies before it sends."""
+    sender = value.strip()
+    if not sender_valid(sender):
+        raise _invalid()
+    return sender
 
 
 def check_base_url(value: str) -> str:
@@ -190,6 +202,8 @@ class KindDefinition(BaseModel):
     secret_kind: str = Field(min_length=1)
     secret_fields: tuple[str, ...] = Field(min_length=1)
     settings: tuple[str, ...] = ()
+    #: The settings a connection may leave out.
+    optional_settings: tuple[str, ...] = ()
     secret_hosts: tuple[str, ...] = ()
     hosts_from: tuple[str, ...] = ()
     delivery: Literal["brokered", "injected"]
@@ -204,6 +218,10 @@ class KindDefinition(BaseModel):
     def _consistent(self) -> "KindDefinition":
         if any(s not in SETTING_NAMES for s in self.settings):
             raise ValueError(f"{self.kind}: an unknown setting")
+        if not set(self.optional_settings) <= set(self.settings):
+            raise ValueError(f"{self.kind}: only its own settings are optional")
+        if self.hosts_from and set(self.hosts_from) <= set(self.optional_settings):
+            raise ValueError(f"{self.kind}: at least one host is always named")
         if not set(self.hosts_from) <= set(self.settings):
             raise ValueError(f"{self.kind}: hosts come from its own settings")
         if not self.secret_hosts and not self.hosts_from:

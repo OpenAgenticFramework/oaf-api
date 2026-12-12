@@ -148,6 +148,18 @@ def imap_request(username: str, password: str) -> CreateConnectionRequest:
     )
 
 
+def send_only_request(
+    username: str, password: str, *, sender: str | None = None
+) -> CreateConnectionRequest:
+    """``createConnection`` of kind ``imap_smtp`` with no IMAP server: it only sends."""
+    return CreateConnectionRequest(
+        name="Relay",
+        kind="imap_smtp",
+        secret=ConnectionSecret(username=SecretStr(username), password=SecretStr(password)),
+        settings=NewConnectionSettings(smtp_host="smtp.example.test", sender=sender),
+    )
+
+
 class FakeEgress:
     """``M10.proxy_fetch`` as the connection test meets it (R18): one ``egress.unreachable`` for a
     private, loopback, link-local, metadata or internal address **and** for a host that is down,

@@ -4080,6 +4080,13 @@
             "title": "Mintable",
             "type": "boolean"
           },
+          "optional_settings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Optional Settings",
+            "type": "array"
+          },
           "secret_fields": {
             "items": {
               "type": "string"
@@ -4320,6 +4327,17 @@
               }
             ],
             "title": "Repository"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
           },
           "smtp_host": {
             "anyOf": [
@@ -9452,6 +9470,18 @@
               }
             ],
             "title": "Repository"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "maxLength": 320,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
           },
           "smtp_host": {
             "anyOf": [

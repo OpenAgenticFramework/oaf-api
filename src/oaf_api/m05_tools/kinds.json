@@ -152,6 +152,9 @@
         "base_url",
         "header_name"
       ],
+      "optional_settings": [
+        "header_name"
+      ],
       "secret_hosts": [],
       "hosts_from": [
         "base_url"
@@ -520,7 +523,12 @@
       ],
       "settings": [
         "imap_host",
-        "smtp_host"
+        "smtp_host",
+        "sender"
+      ],
+      "optional_settings": [
+        "imap_host",
+        "sender"
       ],
       "secret_hosts": [],
       "hosts_from": [

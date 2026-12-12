@@ -411,6 +411,56 @@ async def test_imap_smtp_cannot_enter_the_box_and_is_bindable_on_a_remote_runner
         await harness.connections.check_bindable_on_runner(builder, [mail], True)
 
 
+async def test_a_mail_connection_may_only_send(harness: RealConnectionsHarness) -> None:
+    """oaf-api#99: with no IMAP server a connection has the sending route alone, from the address
+    it names, and its password may go to the SMTP server alone."""
+    from tests.m05.harness import send_only_request
+
+    owner = await harness.context("t1", "session", "builder")
+    relay = await harness.connections.create(
+        owner, send_only_request("apikey", "planted-relay-key-99", sender=" news@example.test ")
+    )
+    assert relay.settings.imap_host is None
+    assert relay.settings.sender == "news@example.test"
+    assert relay.secret_hosts == ["smtp.example.test"]
+    run = await harness.run_context("t1", [relay.id])
+    [send] = await harness.connections.route_specs(run, [relay.id])
+    assert send.template == "mail_send" and send.mail is not None
+    assert (send.mail.host, send.mail.sender) == ("smtp.example.test", "news@example.test")
+
+
+async def test_a_connection_that_only_sends_has_an_address_to_send_from(
+    harness: RealConnectionsHarness,
+) -> None:
+    """A user name that is an address will do; one that is not needs a sender, when the connection
+    is made and when its key is replaced. A refusal stores nothing."""
+    from tests.m05.harness import imap_request, send_only_request
+
+    owner = await harness.context("t1", "session", "builder")
+    for refused in (
+        send_only_request("apikey", "pw"),
+        send_only_request("apikey", "pw", sender="not an address"),
+        send_only_request("me@example.test", "pw", sender="a@example.test, b@example.test"),
+        send_only_request("me@example.test", "pw", sender="a@example.test\r\nBcc: b@example.test"),
+    ):
+        assert await _code(harness.connections.create(owner, refused)) == "request.validation"
+    assert harness.rows(owner.tenant_id) == [] and harness.secret_names(owner.tenant_id) == []
+
+    plain = await harness.connections.create(owner, send_only_request("me@example.test", "pw"))
+    named = await harness.connections.create(
+        owner, send_only_request("apikey", "pw", sender="news@example.test")
+    )
+    new_key = _secret(username="apikey", password="pw2")
+    assert await _code(harness.connections.replace_secret(owner, plain.id, new_key)) == (
+        "request.validation"
+    )
+    assert await _vault_field(harness, owner, plain.id, "username") == "me@example.test"
+    await harness.connections.replace_secret(owner, named.id, new_key)
+    assert await _vault_field(harness, owner, named.id, "password") == "pw2"
+    # A mailbox that also reads keeps taking any user name, as before.
+    await harness.connections.create(owner, imap_request("mailer", "pw"))
+
+
 # ---------------------------------------------------------------- the audit is the change's
 
 
@@ -601,6 +651,9 @@ async def test_operations_admit_only_their_credential_kinds(
         False,
     )
     assert by_kind["http_api_key"].hosts_from == ["base_url"]
+    assert by_kind["http_api_key"].optional_settings == ["header_name"]
+    assert by_kind["imap_smtp"].optional_settings == ["imap_host", "sender"]
+    assert by_kind["http_bearer"].optional_settings == []
 
 
 # ================================================================ phase 3 (oaf-api#42)

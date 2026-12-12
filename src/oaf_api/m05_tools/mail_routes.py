@@ -9,10 +9,12 @@ OpenAgenticFramework#382)*, ruling P4S-42; as amended 2026-12-02, OpenAgenticFra
 and the field ``password`` -- never a value. The broker speaks IMAP and SMTP upstream; the box sends
 four HTTP requests and never sees the password.
 
-As the kind ships, the user name is in the secret (``username_password``), so ``username`` and
-``sender`` are ``None`` and the broker reads the user name from the same M03 value. Until the kind
-stores ``imap_port``, ``smtp_port``, ``sender`` and ``mailboxes``, the routes use the kernel's
-defaults: 993 and 465 with implicit TLS, mailboxes ``INBOX`` and ``Sent``. A host the connection's
+The user name is in the secret (``username_password``), so ``username`` is ``None`` and the broker
+reads it from the same M03 value. ``sender`` is the connection's own when it names one; with
+``None`` the broker sends from the user name. A connection with no ``imap_host`` only sends: it has
+``mail_send`` and no ``mail_read``. Until the kind stores ``imap_port``, ``smtp_port`` and
+``mailboxes``, the routes use the kernel's defaults: 993 and 465 with implicit TLS, mailboxes
+``INBOX`` and ``Sent``. A host the connection's
 ``secret_hosts`` no longer lists leaves its route out (R29), so the broker refuses it as unbound.
 """
 
@@ -25,12 +27,21 @@ __all__ = ["mail_specs"]
 
 
 def mail_specs(connection: ConnectionInfo, settings: Mapping[str, Any]) -> list[RouteSpec]:
-    """The connection's mail routes; none when either host setting is missing (fail closed)."""
+    """The connection's mail routes; none when it names no SMTP server (fail closed)."""
     imap_host, smtp_host = settings.get("imap_host"), settings.get("smtp_host")
-    if not isinstance(imap_host, str) or not isinstance(smtp_host, str):
+    if not isinstance(smtp_host, str):
         return []
+    sender = settings.get("sender")
     try:
-        return list(mail_route_specs(connection, imap_host=imap_host, smtp_host=smtp_host))
+        return list(
+            mail_route_specs(
+                connection,
+                # ``secret_hosts`` never holds an empty name, so this leaves ``mail_read`` out.
+                imap_host=imap_host if isinstance(imap_host, str) else "",
+                smtp_host=smtp_host,
+                sender=sender if isinstance(sender, str) else None,
+            )
+        )
     except ValueError:
         # A stored host the broker's ``MailRoute`` would refuse (a bare ``localhost``, say, from
         # before the kernel checked it at the spec): no route, so the broker refuses it as

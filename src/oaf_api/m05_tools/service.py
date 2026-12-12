@@ -86,6 +86,7 @@ from oaf_kernel.db import scoped_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import from_uuid, new_id, to_uuid
 from oaf_kernel.internal import current_connection
+from oaf_kernel.mail_routes import sender_valid
 from oaf_kernel.pagination import Page, PageParams, decode_cursor, encode_cursor
 from pydantic import BaseModel, SecretStr, ValidationError
 from sqlalchemy import text
@@ -99,6 +100,7 @@ from oaf_api.m05_tools.kinds import (
     check_base_url,
     check_header_name,
     check_host,
+    check_sender,
     url_host,
 )
 from oaf_api.m05_tools.kinds import KINDS as CATALOGUE
@@ -452,6 +454,7 @@ def _kind_view(kind: KindDefinition, setup_needed: Sequence[SetupNeeded] = ()) -
         auth_method=kind.auth_method,
         secret_fields=list(kind.secret_fields),
         settings=list(kind.settings),
+        optional_settings=list(kind.optional_settings),
         secret_hosts=list(kind.secret_hosts),
         hosts_from=list(kind.hosts_from),
         delivery=kind.delivery,
@@ -518,9 +521,9 @@ def _settings(
 
     Each setting is checked here: ``repository`` with the kernel's ``check_repository``
     (``connection.repository_invalid``, absent included), a base URL as an ``https`` URL, a
-    header name as a header the platform does not own, a server as a host. A setting the kind
-    does not take, or one it needs left out, is ``request.validation``. ``secret_hosts`` starts as
-    the kind's upstream hosts and the hosts its settings name (R29).
+    header name as a header the platform does not own, a server as a host, a sender as one email
+    address. A setting the kind does not take, or one it needs left out, is ``request.validation``.
+    ``secret_hosts`` starts as the kind's upstream hosts and the hosts its settings name (R29).
     """
     values = {} if given is None else {k: v for k, v in given if v is not None}
     if set(values) - set(kind.settings):
@@ -539,15 +542,32 @@ def _settings(
             other[name] = check_base_url(value)
         elif name == "header_name":
             other[name] = check_header_name(value or DEFAULT_KEY_HEADER)
-        else:  # imap_host, smtp_host
-            if value is None:
+        elif value is None:  # imap_host, smtp_host, sender
+            if name not in kind.optional_settings:
                 raise _invalid()
+        elif name == "sender":
+            other[name] = check_sender(value)
+        else:
             other[name] = check_host(value)
     hosts = list(kind.secret_hosts)
     for name in kind.hosts_from:
-        value = other[name]
+        value = other.get(name)
+        if value is None:
+            continue
         hosts.append(url_host(value) if name == "base_url" else value)
     return repository, other, list(dict.fromkeys(hosts))
+
+
+def _check_mail_sender(
+    kind: KindDefinition, settings: Mapping[str, Any], secret: SecretValue
+) -> None:
+    """A mail connection that only sends must have an address to send from: its ``sender``, or a
+    user name that is an address. Without either the broker would refuse every send. One that
+    also reads is not asked, because it is of use without sending."""
+    if not kind.mail_routes or "imap_host" in settings or "sender" in settings:
+        return
+    if not sender_valid(secret.fields["username"].get_secret_value()):
+        raise ApiError("request.validation", status=400, details={"field": "sender"})
 
 
 def _test_path(kind: KindDefinition, row: _Row) -> str:
@@ -883,6 +903,7 @@ class PostgresConnections:
                 raise _invalid()
         else:
             value = _secret_value(kind, body.secret)
+            _check_mail_sender(kind, settings, value)
         connection_id = new_id("conn")
         meta: SecretMeta | None = None
         if value is not None:
@@ -1173,6 +1194,7 @@ class PostgresConnections:
         if kind.is_oauth or row.handle is None:
             raise _invalid()
         value = _secret_value(kind, body.secret)
+        _check_mail_sender(kind, row.settings, value)
         meta = await self._secrets.create_secret(
             ctx,
             f"connection:{row.public_id}:{uuid.uuid4().hex[:12]}",
