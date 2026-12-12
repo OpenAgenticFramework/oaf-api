@@ -219,6 +219,24 @@ def test_a_file_hiding_an_identifier_under_a_nested_id_field_is_refused_too() ->
     assert caught.value.details["at"] == ["agents[0].output_schema.properties.id.const"]
 
 
+def test_a_hand_edited_name_or_node_id_holding_an_identifier_is_refused() -> None:
+    """The paths a file this release wrote can never carry one, so a file that does was edited.
+
+    These two were exempt from the check until a reviewer pointed out that a name is derived from
+    a person's own text: an agent named ``agt_...`` passed, and the import wrote that as the new
+    draft's name.
+    """
+    for where, edit in (
+        ("a name", lambda d: d["agents"][0].update(name="agt_" + "1" * 32)),
+        ("a node id", lambda d: d["workflows"][0]["graph"]["nodes"][0].update(id="nd_" + "1" * 32)),
+    ):
+        document = packed().model_dump(mode="json")
+        edit(document)
+        with pytest.raises(ApiError, match="request.validation") as caught:
+            unpack.check(DefinitionBundle.model_validate(document))
+        assert caught.value.details["reason"] == "holds_an_identifier", where
+
+
 def test_the_refusal_says_where_and_never_what() -> None:
     """``details.at`` is a path, and a path runs through map keys -- so the refusal that says an
     identifier was found must not quote the identifier back."""

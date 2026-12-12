@@ -18,8 +18,14 @@ The order of the work, and why:
 3. **Then the items**, with ``refs.with_names`` run over every open map (a node's settings, the
    workflow settings, the agent's engine settings) and the typed fields swapped by hand.
 4. **Then ``refs.scrub`` over the whole document**, which removes anything that still looks like
-   an id of this install and records where. Steps 1-3 are how a normal definition travels whole;
-   step 4 is why an odd one cannot leak.
+   an id of this install -- key or value, at any depth, with nothing exempt -- and records where.
+   Steps 1-3 are how a normal definition travels whole; step 4 is why an odd one cannot leak.
+
+The names in step 1 are made safe rather than scrubbed in step 4, because every reference in the
+file **is** a name and a name the scrub emptied would point at nothing (``unique_name``). The one
+value a definition can legally hold that step 4 cannot fix either way is a **node id**, which may
+have an id's shape; a workflow carrying one is refused, with the reason, rather than renamed under
+the person (``_node_ids_are_not_id_shaped``).
 """
 
 from collections.abc import Mapping, Sequence
@@ -28,10 +34,11 @@ from typing import Any
 
 from oaf_kernel.contracts.m06_agents import AgentEngineSettings
 from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
+from oaf_kernel.errors import ApiError
 
 from oaf_api.m06_agents.types import Agent, AgentModelChoice
 from oaf_api.m08_workflows.types import Workflow
-from oaf_api.transfer.refs import found_in, scrub, with_names
+from oaf_api.transfer.refs import REMOVED, found_in, id_shaped, scrub, with_names
 from oaf_api.transfer.types import (
     FORMAT_VERSION,
     BundleAgent,
@@ -83,8 +90,14 @@ MAX_LOCAL_NAME = 200
 
 
 def unique_name(wanted: str, taken: Sequence[str], limit: int = MAX_LOCAL_NAME) -> str:
-    """``wanted``, or ``wanted (2)``, ``wanted (3)``... until it is not in ``taken``, and never
-    longer than ``limit``.
+    """``wanted`` with any id's shape taken out of it, or ``... (2)``, ``... (3)``... until it is
+    not in ``taken``, and never longer than ``limit``.
+
+    **The shape is taken out here and not left to ``scrub``**, because a name is the one thing in
+    the file that cannot be scrubbed afterwards: every reference in the file is a name, and a
+    name the scrub emptied would be a reference pointing at nothing. And a name is derived from
+    text a person wrote -- an agent's own name, and a model blank's ``<provider kind>/<model
+    name>`` -- so "a name cannot hold an id" is not something the shape of a name guarantees.
 
     **The bound is not decoration.** A model blank's name is *derived* --
     ``<provider kind>/<model name>`` -- and a provider kind of 60 characters beside a model name
@@ -92,8 +105,9 @@ def unique_name(wanted: str, taken: Sequence[str], limit: int = MAX_LOCAL_NAME) 
     shortening, ``BundleModelBlank`` refuses its own name and the export answers 500 for a
     workspace whose model happens to have a long name.
     """
+    safe = id_shaped.sub(REMOVED, wanted)
     room = limit - len(" (999)")
-    base = wanted if len(wanted) <= limit else wanted[:room]
+    base = safe if len(safe) <= limit else safe[:room]
     if base not in taken:
         return base
     short = base[:room]
@@ -312,6 +326,33 @@ def _workflow_item(
     )
 
 
+def _node_ids_are_not_id_shaped(workflows: Sequence[Workflow], names: Sequence[str]) -> None:
+    """Refuse a workflow with a node whose **id** has one of this install's ids' shape.
+
+    A node id is the one legal value in a definition that can: ``[a-z][a-z0-9_]{0,63}`` admits
+    ``conn_`` and 32 hex digits. It names a node of its own graph and refers to nothing outside
+    it, but the string is still an id of this install, and "no id of the source appears in the
+    file" is worth more as a rule with no exceptions than as one with a footnote.
+
+    **Refused rather than renamed**: every edge endpoint has to match a node id, so renaming one
+    rewrites the graph under the person. A refusal naming the workflow tells them to rename the
+    node, which is a thing they can do and nobody does by accident. The node id is not quoted
+    back -- that is the value being refused.
+    """
+    for workflow, name in zip(workflows, names, strict=True):
+        for node in workflow.graph.nodes:
+            if id_shaped.fullmatch(node.id):
+                raise ApiError(
+                    "request.validation",
+                    status=422,
+                    details={
+                        "field": "workflow_ids",
+                        "reason": "node_id_looks_like_an_identifier",
+                        "at": f"workflow:{name}",
+                    },
+                )
+
+
 def pack(
     agents: Sequence[Agent],
     workflows: Sequence[Workflow],
@@ -325,6 +366,7 @@ def pack(
     workflow_names = _local_names([w.name for w in workflows])
     agent_by_id = dict(zip([a.id for a in agents], agent_names, strict=True))
     workflow_by_id = dict(zip([w.id for w in workflows], workflow_names, strict=True))
+    _node_ids_are_not_id_shaped(workflows, workflow_names)
     connections, models = _gather(agents, workflows, agent_names, workflow_names)
     connection_blanks, model_blanks, by_connection, by_model = _blanks(
         connections, models, connection_kinds, provider_kinds

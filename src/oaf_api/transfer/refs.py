@@ -37,7 +37,6 @@ __all__ = [
     "MODEL_FIELDS",
     "NAMES",
     "REMOVED",
-    "STRUCTURAL",
     "Found",
     "found_in",
     "id_shaped",
@@ -56,15 +55,6 @@ id_shaped = re.compile(r"[a-z]{2,5}_[0-9a-f]{32}")
 #: the file are bounded ``min_length=1``, and a value that fails the file's own model would turn
 #: a leak just stopped into a 500.
 REMOVED = "<removed>"
-
-#: The exact paths in the file that ``scrub`` leaves alone, because they are the file's own
-#: structure rather than a value (``scrub``'s docstring says which and why). Exact paths, never
-#: field names: a nested ``id`` or ``name`` anywhere else is a value and is scrubbed.
-STRUCTURAL = re.compile(
-    r"(?:agents|workflows|connections|models)\[\d+\]\.name"
-    r"|workflows\[\d+\]\.graph\.nodes\[\d+\]\.id"
-    r"|workflows\[\d+\]\.graph\.edges\[\d+\]\.(?:from_node|to_node)"
-)
 
 #: How deep **these walks** go into an open map before they refuse it. Node settings, a workflow's
 #: variables, an engine's settings and an agent's input and output schemas are open by design and
@@ -358,23 +348,20 @@ def scrub(node: Any, at: str = "", depth: int = 0) -> tuple[Any, list[str]]:
     property. A string that **contains** one is replaced whole rather than edited, because half of
     a value is not a value.
 
-    **Keys are scrubbed as well as values**: a variable, a mapping field and a JSON Schema
-    property are named by whoever wrote them, so a map keyed by a connection id would otherwise
-    carry it where a walk over values never looks.
+    **Keys as well as values, at every depth, with nothing exempt.** A variable, a mapping field
+    and a JSON Schema property are named by whoever wrote them, so a map keyed by a connection id
+    carries it where a walk over values never looks. And there is no field this skips: every
+    earlier shape of this function exempted somewhere -- first every field called ``id`` or
+    ``name`` at any depth, which is a hole the size of every open map the file carries; then an
+    exact list of paths that "name something inside the file", which was true of a node's ``id``
+    and false of every ``name``, because a name is **derived from the definition's own text** and
+    a model blank's is derived from a model name a person typed. So the rule is now simply: no
+    string anywhere, key or value, may have an id's shape.
 
-    **``STRUCTURAL`` is skipped, and it is a list of exact paths rather than of field names.** A
-    name is skipped at ``agents[0].name`` and nowhere else, so an id sitting in an agent's
-    ``output_schema`` under a property called ``id`` -- a perfectly ordinary JSON Schema -- is
-    still removed. Skipping by field name instead would exempt every nested ``id`` and ``name`` in
-    the file, which is a hole the size of every open map it carries.
-
-    What those paths are, and why each may keep an id's shape: **every one of them names
-    something inside the file and nothing in the install the file came from.** An item's and a
-    blank's ``name`` is the file's own way of referring to things; a node's ``id`` (with the edge
-    endpoints that must match it) names a node of the same graph, and ``send_`` plus 32 hex digits
-    is a valid node id. So a value there that happens to look like an id is a coincidence of
-    shape, not a reference -- nothing resolves it, here or in the workspace the file is imported
-    into. Every value that *could* be a reference is scrubbed.
+    What makes that possible without mangling the file: ``pack`` makes the names safe before it
+    uses them, and refuses a definition whose **node id** has an id's shape -- a node id is the
+    one place a legal value could, and renaming it would rewrite the graph's edges under the
+    person rather than tell them.
 
     ``REMOVED`` rather than an empty string: several fields of the file are bounded
     ``min_length=1``, and a value that fails the file's own model would turn a leak this call just
@@ -392,9 +379,6 @@ def scrub(node: Any, at: str = "", depth: int = 0) -> tuple[Any, list[str]]:
             # a path through a map keyed by a connection id would otherwise carry that id into
             # the very record that says an id was removed.
             where = f"{at}.{id_shaped.sub(REMOVED, under)}" if at else id_shaped.sub(REMOVED, under)
-            if STRUCTURAL.fullmatch(where):
-                out[key] = value
-                continue
             # The **key** too: a variable, a mapping field and a JSON Schema property are all
             # named by whoever wrote them, and a map keyed by a connection id would otherwise
             # carry it in the one place a walk over values never looks. Two such keys in one map

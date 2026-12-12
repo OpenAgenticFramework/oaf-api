@@ -16,13 +16,19 @@ from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from oaf_kernel.errors import ApiError
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
 
-from oaf_api.m06_agents.types import AgentModelChoice, AgentTool, EngineChoice
-from oaf_api.transfer import pack
-from oaf_api.transfer.refs import MAX_DEPTH, NAMES, REMOVED, STRUCTURAL, id_shaped
+from oaf_api.m06_agents.types import (
+    AgentModelChoice,
+    AgentTool,
+    DraftExample,
+    EngineChoice,
+)
+from oaf_api.transfer import pack, unpack
+from oaf_api.transfer.refs import MAX_DEPTH, NAMES, REMOVED, id_shaped
 from oaf_api.transfer.types import FORMAT_VERSION, DefinitionBundle
 from tests.transfer.definitions import (
     AVATAR,
     GIT_CONNECTION,
+    HELPER,
     NOW,
     PLANTED,
     PROVIDER,
@@ -229,44 +235,89 @@ def test_a_derived_blank_name_is_shortened_to_fit_the_file() -> None:
     assert bundle.agents[0].model == blank.name
 
 
-def test_the_structural_paths_that_are_kept_are_the_only_ones_kept() -> None:
-    """A node id may legitimately have an id's shape, and so may a thing's own name; a value
-    anywhere else may not. Both halves, so the exemption cannot quietly widen."""
-    kept = (
-        "agents[0].name",
-        "workflows[3].name",
-        "connections[0].name",
-        "models[1].name",
-        "workflows[0].graph.nodes[2].id",
-        "workflows[0].graph.edges[1].from_node",
-        "workflows[0].graph.edges[1].to_node",
+def test_nothing_in_the_file_is_exempt_from_the_scrub() -> None:
+    """The rule with no exceptions, driven from the outside: an id put in **every** free-form
+    place a definition has, and not one of them in the file.
+
+    Earlier shapes of this exempted a field name, then an exact list of paths. Both were holes:
+    the first covered every nested ``id`` and ``name``, the second covered an item's own name,
+    which is derived from text a person wrote.
+    """
+    odd = "conn_" + "5" * 32
+    bundle = packed(
+        agents=[
+            agent(
+                name=odd,
+                role=odd,
+                purpose=odd,
+                background_knowledge=odd,
+                prompt=odd,
+                guidelines=odd,
+                examples=[DraftExample(input=odd, output=odd)],
+                runner_labels=[odd],
+                allowed_hosts=[odd],
+                output_schema={odd: {"const": odd}},
+                input_schema={"properties": {odd: {"enum": [odd]}}},
+            )
+        ],
+        workflows=[
+            workflow(name=odd, settings=WorkflowSettings(vars={odd: odd}, allowed_hosts=[odd])),
+            child_workflow(),
+        ],
     )
-    scrubbed = (
-        "agents[0].output_schema.properties.id",
-        "agents[0].engine_settings.git.name",
-        "workflows[0].graph.nodes[2].settings.id",
-        "workflows[0].settings.vars.name",
-        "connections[0].kind",
-        "name",
-        "id",
-    )
-    assert [one for one in kept if not STRUCTURAL.fullmatch(one)] == []
-    assert [one for one in scrubbed if STRUCTURAL.fullmatch(one)] == []
+    assert odd not in text_of(bundle)
+    assert id_shaped.search(text_of(bundle)) is None
+    # The names were made safe where they were made, so they still refer to something.
+    assert bundle.agents[0].name == REMOVED
+    assert node(bundle, REMOVED, "read")["agent_id"] == REMOVED
 
 
-def test_a_node_id_shaped_like_an_identifier_survives_the_export() -> None:
+def test_two_names_the_scrub_would_collapse_stay_two_names() -> None:
+    """Why the shape is taken out of a name where the name is **made** and not left to the scrub.
+
+    The scrub has no exemptions, so it would reach a name too -- and turn two different names
+    into one ``<removed>``, which is a file with two agents of one name that this release's own
+    import then refuses as a duplicate. Taking the shape out first lets the usual numbering do
+    its job.
+    """
+    bundle = packed(
+        agents=[
+            agent(name="conn_" + "5" * 32),
+            agent(agent_id=HELPER, name="prv_" + "7" * 32),
+        ],
+        workflows=[],
+    )
+    assert [a.name for a in bundle.agents] == [REMOVED, f"{REMOVED} (2)"]
+    unpack.check(bundle)  # and the file this made is one its own import accepts
+
+
+def test_a_node_id_shaped_like_an_identifier_is_refused_not_renamed() -> None:
+    """A node id is the one legal value a definition can hold that has an id's shape, and every
+    edge endpoint has to match it -- so the export says so instead of rewriting the graph.
+
+    The refusal names the workflow and not the node id, which is the value being refused.
+    """
     odd = "send_" + "5" * 32
     graph = newsletter_graph()
     nodes = [n.model_copy(update={"id": odd}) if n.id == "send" else n for n in graph.nodes]
     edges = [
-        e.model_copy(update={"to_node": odd}) if e.to_node == "send" else e for e in graph.edges
+        e.model_copy(
+            update={
+                "from_node": odd if e.from_node == "send" else e.from_node,
+                "to_node": odd if e.to_node == "send" else e.to_node,
+            }
+        )
+        for e in graph.edges
     ]
-    edges = [e.model_copy(update={"from_node": odd}) if e.from_node == "send" else e for e in edges]
     renamed = WorkflowGraph(nodes=nodes, edges=edges)
-    bundle = packed(workflows=[workflow(graph=renamed), child_workflow()], agents=[])
-    daily = next(w for w in bundle.workflows if w.name == "daily news")
-    assert odd in [n.id for n in daily.graph.nodes]
-    assert odd in [e.to_node for e in daily.graph.edges]
+    with pytest.raises(ApiError) as caught:
+        packed(workflows=[workflow(graph=renamed), child_workflow()], agents=[])
+    assert caught.value.details == {
+        "field": "workflow_ids",
+        "reason": "node_id_looks_like_an_identifier",
+        "at": "workflow:daily news",
+    }
+    assert odd not in str(caught.value.details)
 
 
 def test_what_is_left_behind_still_passes_the_files_own_model() -> None:
