@@ -1871,18 +1871,17 @@ def create_app(
         )
         if ingestion_client is not None:
             closers.append(ingestion_client.aclose)
-        install_knowledge(
-            gateway,
-            PostgresKnowledge(
-                engine,
-                parts["audit"],
-                parts["authorizer"],
-                m04.providers,
-                None if ingestion_client is None else OrchestratorIngestion(ingestion_client),
-                # A file source is admitted only if the editor can read the file (M18).
-                files=files,
-            ),
+        knowledge = PostgresKnowledge(
+            engine,
+            parts["audit"],
+            parts["authorizer"],
+            m04.providers,
+            None if ingestion_client is None else OrchestratorIngestion(ingestion_client),
+            # A file source is admitted only if the editor can read the file (M18).
+            files=files,
         )
+        files.use_knowledge(knowledge)
+        install_knowledge(gateway, knowledge)
         # OpenAPI imports (oaf-api#66): an uploaded document read through M18 under the caller's
         # credential, a document named by URL through the egress proxy (R18), a named connection's
         # secret through M3's door for M5 (reason ``openapi_import``, R29).
