@@ -228,6 +228,8 @@ def test_load_kinds_refuses_mail_routes_that_are_not_brokered_from_the_two_hosts
     for change in (
         {"delivery": "injected", "can_enter_box": True},
         {"hosts_from": ["imap_host"]},
+        {"optional_settings": ["imap_host", "smtp_host"]},
+        {"optional_settings": ["base_url"]},
     ):
         with pytest.raises(ValueError):
             load_kinds({"kinds": [{**entry, **change}]})

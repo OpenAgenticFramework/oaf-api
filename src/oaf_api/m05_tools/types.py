@@ -98,6 +98,7 @@ class NewConnectionSettings(BaseModel):
     header_name: str | None = Field(default=None, max_length=64)
     imap_host: str | None = Field(default=None, max_length=253)
     smtp_host: str | None = Field(default=None, max_length=253)
+    sender: str | None = Field(default=None, max_length=320)
 
 
 #: The root ``/`` exactly, or one or more non-empty segments of RFC 3986 path characters but ``%``,
@@ -203,6 +204,7 @@ class ConnectionSettings(BaseModel):
     header_name: str | None = None
     imap_host: str | None = None
     smtp_host: str | None = None
+    sender: str | None = None
 
 
 class ConnectionLimit(BaseModel):
@@ -292,6 +294,8 @@ class ConnectionKind(BaseModel):
     auth_method: Literal["api_key", "oauth", "basic", "ssh_key", "aws_key_pair"]
     secret_fields: list[str]
     settings: list[str]
+    #: The ones of ``settings`` a connection may leave out.
+    optional_settings: list[str] = Field(default_factory=list)
     secret_hosts: list[str]
     #: The settings whose host starts a new connection's ``secret_hosts``, for a kind with no
     #: fixed upstream.
