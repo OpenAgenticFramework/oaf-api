@@ -13,8 +13,10 @@ from oaf_kernel.contracts.m01_identity import RunScope
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import new_id, to_uuid
 from oaf_kernel.pagination import PageParams
+from oaf_kernel.testing.m01_identity import Session
 from pydantic import SecretStr
 
+from oaf_api.m01_identity import totp
 from oaf_api.m01_identity.resolver import DEFAULT_REFRESH_S, _usable_interval, cache_refresh
 from tests.m01.harness import RealM01Harness, sha256
 
@@ -497,3 +499,142 @@ async def test_the_refresh_loop_waits_on_the_resolved_interval_not_the_given_one
         asyncio.sleep = real_sleep  # type: ignore[assignment]
     assert waits, "the loop never waited"
     assert waits[0] == DEFAULT_REFRESH_S, waits[0]
+
+
+# --- the enrolment gate a workspace policy raises (oaf-api#91) ----------------------------------
+
+
+ENROLMENT_REQUIRED = "auth.two_factor_enrolment_required"
+
+
+def _away_from_a_step_boundary() -> None:
+    """Sleep past the next TOTP step boundary when one is under four seconds away, so the code this
+    test computes is still the current one when the service reads it (``test_two_factor.py``)."""
+    remaining = totp.STEP_SECONDS - (time.time() % totp.STEP_SECONDS)
+    if remaining < 4:
+        time.sleep(remaining + 0.2)
+
+
+async def _enrol(harness: RealM01Harness, session: Session) -> None:
+    """Enrol through the real two-factor service, the way the gate expects to be lifted."""
+    enrollment = await harness.start_two_factor(session)
+    await harness.confirm_two_factor(session, enrollment, harness.totp("ana@example.com"))
+
+
+async def test_a_workspace_requiring_two_factor_holds_an_unenrolled_member_to_enrolment(
+    harness: RealM01Harness,
+) -> None:
+    """oaf-api#91. Setting ``require_two_factor`` used to lock out every member who had not already
+    enrolled: their login asked for no code, and entering the workspace answered
+    ``auth.step_up_required``, which nobody without a seed can answer. Such a member is now held to
+    **enrolment** -- the same gate, the same ``ADMITTED_BEFORE_ENROLMENT`` list and the same code as
+    the first-admin exception (``tests/m17/test_first_admin.py`` covers which operations that list
+    lifts) -- and reaches the workspace once enrolled.
+
+    ``listMembers`` stands for "any operation that is not enrolment": a viewer may call it, so a
+    200 here is the gate lifted and not another refusal wearing its clothes.
+    """
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    session = await harness.login("ana@example.com", tenant="A")
+
+    held = await harness.http("listMembers", session=session)
+
+    assert (held.status, held.error_code) == (403, ENROLMENT_REQUIRED), held.body
+    assert await harness.resolver.enrolment_only(await harness.resolve(session))
+    # The credential itself is still admitted: the gate is at the request door, not the admission.
+    assert (await harness.resolve(session)).tenant_id == harness.tenant("A")
+
+    _away_from_a_step_boundary()
+    await _enrol(harness, session)
+
+    assert (await harness.http("listMembers", session=session)).status == 200
+    assert not await harness.resolver.enrolment_only(await harness.resolve(session))
+
+
+async def test_turning_the_setting_on_does_not_cut_off_the_sessions_already_signed_in(
+    harness: RealM01Harness,
+) -> None:
+    """The third bullet of oaf-api#91: an admin who turns the setting on mid-afternoon does not
+    strand everybody who is signed in; each of them is held at their **next** login. The policy
+    records when it was last turned on and the gate holds only a session whose login is at or after
+    that, so the two sessions here -- the same user, the same workspace -- differ in nothing but
+    which side of the change they were signed in on."""
+    await harness.member("ana@example.com", "A", "viewer")
+    before = await harness.login("ana@example.com", tenant="A")
+    assert (await harness.http("listMembers", session=before)).status == 200
+
+    await harness.set_tenant("A", require_two_factor=True)
+    after = await harness.login("ana@example.com", tenant="A")
+
+    assert (await harness.http("listMembers", session=before)).status == 200
+    later = await harness.http("listMembers", session=after)
+    assert (later.status, later.error_code) == (403, ENROLMENT_REQUIRED), later.body
+
+
+async def test_the_gate_leaves_an_enrolled_member_and_an_ordinary_workspace_alone(
+    harness: RealM01Harness,
+) -> None:
+    """The two negative controls. An enrolled member of a workspace that requires two-factor is not
+    held -- she is asked for a code at login, as before. A member who has not enrolled is not held
+    in a workspace that does not require it, which is every workspace by default, and may still
+    set a factor up and remove it there."""
+    await harness.user("ana@example.com", two_factor=True)
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    enrolled = await harness.login("ana@example.com", tenant="A")
+    assert (await harness.http("listMembers", session=enrolled)).status == 200
+
+    await harness.member("bo@example.com", "B", "viewer")
+    unenrolled = await harness.login("bo@example.com", tenant="B")
+    assert (await harness.http("listMembers", session=unenrolled)).status == 200
+    assert not await harness.resolver.enrolment_only(await harness.resolve(unenrolled))
+
+
+async def test_turning_the_setting_off_lifts_the_gate_at_the_next_request(
+    harness: RealM01Harness,
+) -> None:
+    """A held session is re-read from the database on every refused request (the resolver's
+    "cached in the safe direction only"), so a policy an admin switches off stops holding anybody
+    at once rather than when a cache entry expires."""
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    session = await harness.login("ana@example.com", tenant="A")
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+
+    await harness.set_tenant("A", require_two_factor=False)
+
+    assert (await harness.http("listMembers", session=session)).status == 200
+
+
+async def test_saving_the_setting_again_never_lets_a_held_session_through(
+    harness: RealM01Harness,
+) -> None:
+    """Through the real ``updateTenantAuthPolicy``. Saving an already-on policy keeps its start,
+    whatever it is -- NULL is "since always" and stays so -- because a start moved to now would
+    make every session the gate holds older than the policy and let it in with no factor. A start
+    left behind on a policy that is **off** is the other way round: turning it on begins a new
+    grace, so nobody signed in is cut off."""
+    await harness.member("owner@example.com", "A", "owner")
+    owner = await harness.resolve(await harness.login("owner@example.com", tenant="A"))
+    await harness.member("ana@example.com", "A", "viewer")
+    tenant = to_uuid(harness.tenant("A"), "ten")
+
+    await harness.identity.update_auth_policy(owner, True)
+    session = await harness.login("ana@example.com", tenant="A")
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+    await harness.identity.update_auth_policy(owner, True)
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+
+    plant = (
+        "UPDATE m01_identity.tenant_auth_policy SET require_two_factor = %s, "
+        "require_two_factor_since = CASE WHEN %s THEN now() - interval '1 day' END "
+        "WHERE tenant_id = %s"
+    )
+    harness.su.execute(plant, (True, False, tenant))  # on, start unknown
+    await harness.identity.update_auth_policy(owner, True)
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+
+    harness.su.execute(plant, (False, True, tenant))  # off, an old start left behind
+    await harness.identity.update_auth_policy(owner, True)
+    assert (await harness.http("listMembers", session=session)).status == 200

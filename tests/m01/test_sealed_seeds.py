@@ -83,7 +83,7 @@ async def world(install: Install, fresh_db: str, tmp_path: Path) -> AsyncIterato
     # M1 over M3's real seal: planted seeds and enrolment both go through it.
     h.m01.vault = vault
     h.m01.two_factor = TwoFactorService(
-        h.m01.auth_engine, totp.SeedStore(vault), h.m01.ordered_audit
+        h.m01.auth_engine, totp.SeedStore(vault), h.m01.ordered_audit, h.m01.sessions
     )
     try:
         yield h

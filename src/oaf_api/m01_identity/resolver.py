@@ -57,16 +57,39 @@ the fake reads it: a session whose user is the installation operator and has no 
 two-factor enrolment, which is exactly the state A131 leaves and A132 restores. It is decided in the
 database, through A46 and A139 (both already ``oaf_app``'s), not from anything the request carries.
 
+**The same gate for a workspace that requires two-factor** (oaf-api#91). A workspace can be set to
+require a second factor of its members (``updateTenantAuthPolicy``), and until this ticket the
+setting could only be satisfied by somebody already enrolled: entering the workspace answered
+``auth.step_up_required``, which a user with no seed cannot answer, so turning it on locked out
+every member who had not set two-factor up. A member of such a workspace who is not enrolled is now
+held to **enrolment** -- the same ``ADMITTED_BEFORE_ENROLMENT`` list, the same
+``auth.two_factor_enrolment_required`` -- and reaches the workspace once they enrol. That covers
+somebody who registers or accepts an invitation into one too: the gate asks about the session in
+hand and about nothing else the request carries, so no sign-up path has to remember to apply it.
+The question is ``oaf.current_session_enrolment_required()`` (m01_identity/0053), asked of the
+session's **own** tenant and ORed into the statement above.
+
+**Turning the setting on does not cut off the people already signed in.** The policy row records
+when the setting was last turned on (``require_two_factor_since``), and the gate holds only a
+session whose login is at or after it, so an admin who turns it on at four o'clock does not strand
+everybody mid-task; each of them is held at their next login. A row whose flag is on with no start
+time at all -- which 0053 backfills, so only a row written outside ``updateTenantAuthPolicy`` can
+still be in that state -- is read as "since always" rather than as "never": of the two readings
+only that one refuses to keep the defect this gate removes.
+
 **Cached in the safe direction only.** The flag is part of the admission, so a user who is not
 enrolment-only costs nothing per request. A cached ``True`` is re-read on every refused request, so
-the gate lifts at the first request after ``confirmTwoFactorEnrollment`` rather than when the entry
-expires. A cached ``False`` cannot go stale into a hole: an enrolled operator becomes unenrolled
-only through A132, which revokes every session that user holds, and a revoked session is refused at
-its first data access whatever this cache says. Only ``resolve(request)`` gates -- the public door,
+the gate lifts at the first request after ``confirmTwoFactorEnrollment`` -- or after the policy is
+turned off again -- rather than when the entry expires. A cached ``False`` cannot go stale into a
+hole: an enrolled operator becomes unenrolled only through A132, which revokes every session that
+user holds, and a revoked session is refused at its first data access whatever this cache says. For
+the workspace policy a cached ``False`` can outlive its reason in one case: a member who removes
+their factor from another workspace, which does not require it, keeps a session here until the entry
+expires, a few seconds later, and is then held. Only ``resolve(request)`` gates -- the public door,
 including the routes the gateway forwards to ``oaf-auth`` (oaf-api#281), whose operation it reads
 through ``gateway.operation_of``. That covers a forwarded request **with a bearer** only: one that
-carries just the refresh cookie resolves to no caller here, so ``oaf-auth`` applies the same gate
-to the refresh family on its cookie-authenticated operations
+carries just the refresh cookie resolves to no caller here, so ``oaf-auth`` applies the same gate to
+the refresh family on its cookie-authenticated operations
 (``routes_auth._refuse_before_enrolment``).
 An internal call (``resolve_credential``) forwards a credential a public request already presented,
 and the enrolment flow itself makes such calls (M3's seal of the new seed).
@@ -120,12 +143,21 @@ _ON_BEHALF_OF = text(
     "SELECT r.on_behalf_of_user_id FROM m01_identity.run_scopes r "
     "WHERE r.tenant_id = oaf.current_tenant() AND r.run_id = oaf.current_subject()"
 )
-# The first-admin gate's question, in the database: the installation operator (A46, which refuses a
-# restore session) with no confirmed two-factor enrolment (A139's ``two_factor_enrolled``).
+# The gate's question, in the database, as two reasons ORed into one answer (oaf-api#91):
+#
+# * the first-admin exception -- the installation operator (A46, which refuses a restore session)
+#   with no confirmed two-factor enrolment (A139's ``two_factor_enrolled``);
+# * this session's own workspace requiring two-factor of a user who has not enrolled
+#   (``oaf.current_session_enrolment_required()``, m01_identity/0053), which also carries the
+#   grace that keeps a session signed in before the setting was turned on out of the gate.
+#
+# One SQL statement and one code for both: nothing a caller sees says which reason held it, and the
+# route list that lifts the gate is the same list either way.
 _LINK_TENANT_STATE = text("SELECT oaf.link_tenant_state()")
 _ENROLMENT_ONLY = text(
-    "SELECT COALESCE(oaf.current_credential_is_operator(), false) "
-    "AND NOT COALESCE((SELECT p.two_factor_enrolled FROM oaf.my_profile() p), false)"
+    "SELECT (COALESCE(oaf.current_credential_is_operator(), false) "
+    "        AND NOT COALESCE((SELECT p.two_factor_enrolled FROM oaf.my_profile() p), false)) "
+    "    OR COALESCE(oaf.current_session_enrolment_required(), false)"
 )
 # M01 section 2: what a first-admin or recovered session may call before it enrols.
 ENROLMENT_OPERATIONS = frozenset(
@@ -167,7 +199,8 @@ class _Admission:
     actor: Actor
     source: AuditSource
     deadline: float
-    # The first-admin gate (module docstring): a session of the operator who has not enrolled.
+    # The enrolment gate (module docstring): a session of the operator who has not enrolled, or of
+    # a member of a workspace that requires two-factor who has not enrolled either.
     enrolment_only: bool = False
 
 
@@ -267,7 +300,8 @@ class PostgresContextResolver:
         return ctx
 
     async def enrolment_only(self, ctx: TenantContext) -> bool:
-        """Whether ``ctx`` is held to enrolment by the first-admin gate (module docstring).
+        """Whether ``ctx`` is held to enrolment -- by the first-admin exception or by its own
+        workspace's two-factor policy (module docstring).
 
         From the cached admission when it says no; re-read from the database when it says yes, so
         the gate lifts at the first request after enrolment is confirmed. A re-read that finds the

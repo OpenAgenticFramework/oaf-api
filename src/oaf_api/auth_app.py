@@ -324,7 +324,7 @@ def create_auth_app(
             clients.extend([m13, m03])
             observability = _InternalObservability(m13)
             seeds = SeedStore(_InternalSealing(m03))
-            two_factor = TwoFactorService(engine, seeds, observability)
+            two_factor = TwoFactorService(engine, seeds, observability, sessions)
             # M1's sealed-seed report (M03 OQ 7, oaf-api#360), in the process that holds the seeds.
             seed_report = SeedReport(engine, seeds)
             accounts = AccountService(

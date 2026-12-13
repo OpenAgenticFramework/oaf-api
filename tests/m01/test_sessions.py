@@ -725,6 +725,23 @@ def session_rows(su: psycopg.Connection, user: uuid.UUID) -> int:
     return int(row[0])
 
 
+def enrol(su: psycopg.Connection, user: uuid.UUID) -> None:
+    """A confirmed two-factor enrolment for ``user``.
+
+    This is the row the switch reads to tell "present a code" from "go and set one up"
+    (oaf-api#91): a user with no enrolment cannot step up, so the switch sends them to enrolment
+    instead. Nothing here opens the seed, so the blob is a placeholder; the step-up itself, with a
+    real seal and a real code, is ``test_two_factor.py``'s.
+    """
+    su.execute(
+        "INSERT INTO m01_identity.two_factor "
+        "(user_id, sealed_seed, installation_key_version, enrolled_at) "
+        "VALUES (%s, %s, 1, now()) "
+        "ON CONFLICT (user_id) DO UPDATE SET enrolled_at = now()",
+        (user, b"not-a-sealed-seed"),
+    )
+
+
 def record_factor(su: psycopg.Connection, family: uuid.UUID) -> None:
     """What ``stepUp`` leaves on a family: a second factor, now (the step-up itself is tested in
     ``test_two_factor.py``; this is the state the switch reads)."""
@@ -863,7 +880,7 @@ async def test_an_owner_switches_into_their_own_suspended_workspace(
     """PR #272 ruling: the owner of a suspended workspace may switch in (M02: they can still sign
     in, read and export). The two-factor rule is the same as for an active target: without a
     factor where one is required, ``auth.step_up_required`` and nothing minted; with one, the
-    token."""
+    token. The user is enrolled, so the refusal is the step-up and not the enrolment gate."""
     user, home = plant_member(su)
     target, membership = plant_membership(
         su,
@@ -874,6 +891,7 @@ async def test_an_owner_switches_into_their_own_suspended_workspace(
         require_two_factor=require_two_factor,
     )
     minted = await service.start(user, home, auth_method="password")
+    enrol(su, user)
     assert minted.refresh_token is not None
     before = session_rows(su, user)
 
@@ -907,12 +925,14 @@ async def test_a_target_requiring_two_factor_refuses_without_a_factor_and_admits
 ) -> None:
     """ADR 0009 point 8: the target's requirement, read through ``oaf.tenant_two_factor_policy``,
     against the factor recorded on the family. Without one: ``auth.step_up_required`` and nothing
-    minted. With one: the token. Where nothing is required, no factor is needed."""
+    minted. With one: the token. Where nothing is required, no factor is needed. The user is
+    enrolled throughout, so a refusal here is the step-up; the unenrolled case is the next test."""
     user, home = plant_member(su)
     target, membership = plant_membership(
         su, user, role=role, publisher=publisher, require_two_factor=require_two_factor
     )
     minted = await service.start(user, home, auth_method="password")
+    enrol(su, user)
     assert minted.refresh_token is not None
     before = session_rows(su, user)
 
@@ -935,12 +955,54 @@ async def test_a_factor_on_another_family_of_the_same_user_does_not_count(
     _, membership = plant_membership(su, user, require_two_factor=True)
     laptop = await service.start(user, home, auth_method="password")
     phone = await service.start(user, home, auth_method="password")
+    enrol(su, user)
     assert laptop.refresh_token is not None
     record_factor(su, phone.family_id)
 
     refused = service.switch(laptop.access_token, laptop.refresh_token, membership)
 
     assert await switch_code(refused) == ("auth.step_up_required", 401)
+
+
+@pytest.mark.parametrize(
+    ("role", "publisher", "require_two_factor"),
+    [
+        ("viewer", False, True),  # the target workspace's own policy
+        ("owner", True, False),  # an owner of a publisher, which requires one too
+    ],
+)
+async def test_a_member_with_no_enrolment_is_sent_to_enrolment_not_to_a_step_up(
+    service: SessionService,
+    su: psycopg.Connection,
+    role: str,
+    publisher: bool,
+    require_two_factor: bool,
+) -> None:
+    """oaf-api#91: a step-up spends a code from an enrolled seed, so a user who has never set
+    two-factor up cannot answer one -- and until this ticket that was the only answer a workspace
+    requiring two-factor ever gave them, which locked out every such member. They are refused
+    ``auth.two_factor_enrolment_required`` (403) instead, nothing is minted, and once they are
+    enrolled the same switch asks for the code it always did."""
+    user, home = plant_member(su)
+    target, membership = plant_membership(
+        su, user, role=role, publisher=publisher, require_two_factor=require_two_factor
+    )
+    minted = await service.start(user, home, auth_method="password")
+    assert minted.refresh_token is not None
+    before = session_rows(su, user)
+
+    refused = service.switch(minted.access_token, minted.refresh_token, membership)
+
+    assert await switch_code(refused) == ("auth.two_factor_enrolment_required", 403)
+    assert session_rows(su, user) == before, "nothing was minted"
+    # Enrolled, the demand becomes the step-up it has always been, and a factor on the family
+    # passes it.
+    enrol(su, user)
+    still = service.switch(minted.access_token, minted.refresh_token, membership)
+    assert await switch_code(still) == ("auth.step_up_required", 401)
+    record_factor(su, minted.family_id)
+    admitted = await service.switch(minted.access_token, minted.refresh_token, membership)
+    assert session_token_tenant(admitted.access_token.get_secret_value()) == target.hex
 
 
 async def test_a_switch_refuses_halves_of_different_families_and_dead_cookies(

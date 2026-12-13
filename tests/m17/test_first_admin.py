@@ -398,7 +398,7 @@ class _M3Seal:
 def _seal_with_m3(h: RealM17Harness) -> None:
     """M1's two-factor service over M3's real seal instead of the harness's ``SealingVault``."""
     h.m01.two_factor = TwoFactorService(
-        h.m01.auth_engine, totp_math.SeedStore(_M3Seal(h)), h.m01.ordered_audit
+        h.m01.auth_engine, totp_math.SeedStore(_M3Seal(h)), h.m01.ordered_audit, h.m01.sessions
     )
 
 

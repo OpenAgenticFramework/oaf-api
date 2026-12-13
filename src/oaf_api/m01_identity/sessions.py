@@ -23,11 +23,11 @@ import hashlib
 import logging
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from ipaddress import ip_address
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import SplitResult, urlsplit
 
 from oaf_kernel.contracts.m17_setup import PublicOrigins
@@ -82,6 +82,9 @@ _STATUS = {
     "auth.refresh_invalid": 401,
     "auth.refresh_reused": 401,
     "auth.step_up_required": 401,
+    # 403, as the first-admin gate's copy of it is (``m01_identity/common.py``): the caller is told
+    # to go and set a second factor up, not asked to present one they do not have.
+    "auth.two_factor_enrolment_required": 403,
     "auth.membership_not_found": 404,
     "auth.unauthenticated": 401,
     "tenant.suspended": 403,
@@ -91,6 +94,23 @@ _STATUS = {
 
 def _err(code: str) -> ApiError:
     return ApiError(code, status=_STATUS.get(code, 400))
+
+
+# What entering a workspace demands of the caller when the family carries no second factor
+# (oaf-api#91). ``step_up`` for a user with a seed to spend a code from; ``enrolment`` for one with
+# none, who would otherwise be asked for a code that cannot exist.
+FactorDemand = Literal["none", "step_up", "enrolment"]
+_FACTOR_REFUSAL: dict[FactorDemand, str] = {
+    "step_up": "auth.step_up_required",
+    "enrolment": "auth.two_factor_enrolment_required",
+}
+
+
+class SecondFactorDue(Exception):
+    """``start`` minted nothing: the user is enrolled and this login presented no factor.
+
+    The login checked before the user enrolled and got here after. The caller answers it with the
+    same second step a login that began later gets."""
 
 
 def _digest(value: SecretStr) -> str:
@@ -446,12 +466,20 @@ class SessionService:
 
         ``second_factor_method`` is set by ``completeSecondFactor`` (oaf-api#228): the login itself
         presented the factor, so the family starts with ``second_factor_at = now()`` -- the same
-        transaction time as ``auth_time`` -- and that method. Every other login starts with none.
+        transaction time as ``auth_time`` -- and that method. Every other login starts with none,
+        and is refused with ``SecondFactorDue`` when the user is enrolled. That is read here, under
+        the user's lock, and not only by the login: ``confirmTwoFactorEnrollment`` holds the same
+        lock while it enrols and ends the sign-ins the gate was holding, so a login that
+        checked just before it cannot mint another one just after it.
         """
         async with no_tenant_transaction(self._engine) as conn:
             # Before anything is minted: a logout-everywhere holding this lock must not have a new
             # family appear behind the list it already enumerated.
             await conn.execute(self._LOCK_USER, {"user": str(user_id)})
+            if second_factor_method is None and (
+                (await conn.execute(self._IS_ENROLLED, {"user": user_id})).scalar()
+            ):
+                raise SecondFactorDue
             refresh, digest = self._new_refresh()
             row = (
                 await conn.execute(
@@ -470,6 +498,10 @@ class SessionService:
             access, expires_at = await self._mint_access(conn, row, tenant_id)
         return MintedSession(access, expires_at, refresh, row.family_id)
 
+    _IS_ENROLLED = text(
+        "SELECT EXISTS (SELECT 1 FROM m01_identity.two_factor "
+        "WHERE user_id = :user AND enrolled_at IS NOT NULL)"
+    )
     _INSERT_LOGIN = text(
         "INSERT INTO m01_identity.refresh_tokens "
         "(hash, user_id, family_id, last_tenant_id, idle_expires_at, absolute_expires_at, "
@@ -922,28 +954,54 @@ class SessionService:
             {"user": user_id},
         )
 
-    async def revoke_user_except(
-        self, conn: AsyncConnection, user_id: uuid.UUID, keep_family: uuid.UUID
-    ) -> None:
-        """Every refresh family of one user but ``keep_family``, each whole, on the caller's
-        transaction.
-
-        ``changePassword`` signs the user out everywhere else and keeps the sign-in that changed
-        it. The locks are ``revoke_user``'s, in the same order; the kept family is locked too, so a
-        refresh racing this cannot slip a new family in between.
+    async def lock_user(self, conn: AsyncConnection, user_id: uuid.UUID) -> None:
+        """The user's lock, then every one of their families' by ascending key: ``revoke_user``'s
+        order. A caller that also locks one of the user's rows takes these first, so it cannot hold
+        the row while waiting on a family somebody else holds. ``confirmPasswordReset`` cannot: the
+        user is known only from the token row it has locked. Run beside a ``changePassword`` of the
+        same user, one of the two may be aborted whole by Postgres.
         """
         await conn.execute(self._LOCK_USER, {"user": str(user_id)})
         await self._lock_keys(
             conn, self._LOCK_KEY_FAMILY, self._FAMILY_KEYS_OF_USERS, {"users": [user_id]}
         )
+
+    async def revoke_user_except(
+        self,
+        conn: AsyncConnection,
+        user_id: uuid.UUID,
+        keep_family: uuid.UUID,
+        *,
+        spare_tenants: Collection[uuid.UUID] = (),
+        spare_before: datetime | None = None,
+    ) -> None:
+        """Every refresh family of one user but ``keep_family``, each whole, on the caller's
+        transaction.
+
+        ``changePassword`` signs the user out everywhere else and keeps the sign-in that changed it.
+        ``confirmTwoFactorEnrollment`` does the same but leaves the sign-ins made before
+        ``spare_before`` that have only ever been in ``spare_tenants``: every unrevoked token of the
+        family counts, because a superseded one can still mint for its own tenant inside the grace.
+        With neither given nothing is spared. The locks are ``revoke_user``'s, in the same order;
+        the kept family is locked too, so a refresh racing this cannot slip a new family in between.
+        """
+        await self.lock_user(conn, user_id)
         others = (
             await conn.execute(
                 text(
-                    "SELECT DISTINCT family_id FROM m01_identity.refresh_tokens "
+                    "SELECT family_id FROM m01_identity.refresh_tokens "
                     "WHERE user_id = :user AND family_id <> :keep AND NOT revoked "
+                    "GROUP BY family_id HAVING NOT COALESCE(bool_and("
+                    "last_tenant_id = ANY(CAST(:spare AS uuid[])) "
+                    "AND auth_time < CAST(:before AS timestamptz)), false) "
                     "ORDER BY family_id"
                 ),
-                {"user": user_id, "keep": keep_family},
+                {
+                    "user": user_id,
+                    "keep": keep_family,
+                    "spare": list(spare_tenants),
+                    "before": spare_before,
+                },
             )
         ).fetchall()
         for family in others:
@@ -975,21 +1033,29 @@ class SessionService:
 
     async def _target_requires_factor(
         self, access_token: SecretStr, *, user_id: uuid.UUID, tenant_id: uuid.UUID
-    ) -> bool:
-        """Whether a switch into ``tenant_id`` needs a second factor on the family (ADR 0009
-        point 8), or ``auth.membership_not_found`` when the policy answers nothing.
+    ) -> FactorDemand:
+        """What a switch into ``tenant_id`` demands of the caller (ADR 0009 point 8), or
+        ``auth.membership_not_found`` when the policy answers nothing.
 
-        Required when the target's ``tenant_auth_policy.require_two_factor`` is set, when the user
-        owns the target as a publisher, and always for the operator -- except an operator who has
-        not enrolled yet, which is the first-admin exception (M01 section 2), whose session is held
-        to enrolment by ``require_operator`` instead.
+        A factor is required when the target's ``tenant_auth_policy.require_two_factor`` is set,
+        when the user owns the target as a publisher, and always for the operator -- except an
+        operator for whom nothing **but** being the operator requires one and who has not enrolled
+        yet, which is the first-admin exception (M01 section 2), whose session is held to enrolment
+        by ``require_operator`` instead.
+
+        **Which of the two it demands turns on whether the user has enrolled at all** (oaf-api#91).
+        A step-up spends a code from an enrolled seed, so asking a user who has none to step up is
+        asking for something they cannot produce, and until this ticket that was the whole answer:
+        a workspace that required two-factor refused every member who had not set it up, with no
+        way through. An unenrolled user is therefore sent to **enrolment** instead, the same place
+        the first-admin exception sends the operator, and reaches the workspace once they enrol.
 
         **The policy is asked under the presented access token** (coordinator ruling,
         2026-11-05): ``oaf.tenant_two_factor_policy`` takes the user from that credential, never
         from an argument, and answers nothing unless the user holds a membership in a tenant of
         that id that is active, or suspended with that user its owner (m01_identity/0017).
         ``user_id`` is what the caller already resolved from the same credential
-        and is used only for the operator rows.
+        and is used only for the operator rows and for the enrolment one, both global.
         """
         value = access_token.get_secret_value()
         parsed = parse_value(value)
@@ -1003,9 +1069,15 @@ class SessionService:
             subject = (await conn.execute(self._FACTOR_SUBJECT, {"user": user_id})).one()
         if policy is None:
             raise _err("auth.membership_not_found")
-        if subject.operator and not subject.enrolled:
-            return False
-        return bool(subject.operator or policy.require_two_factor or policy.is_publisher_owner)
+        by_target = bool(policy.require_two_factor or policy.is_publisher_owner)
+        if not (by_target or subject.operator):
+            return "none"
+        if subject.enrolled:
+            return "step_up"
+        # Nothing about the target requires it and the operator has not enrolled: the first-admin
+        # exception, whose session ``require_operator`` holds to enrolment on operator routes. The
+        # switch itself is not what holds them, so it admits as it always has.
+        return "enrolment" if by_target else "none"
 
     async def require_target_factor(
         self,
@@ -1015,14 +1087,15 @@ class SessionService:
         tenant_id: uuid.UUID,
         family_has_factor: bool,
     ) -> None:
-        """``auth.step_up_required`` when the target needs a second factor and the family has none
+        """``auth.step_up_required`` -- or ``auth.two_factor_enrolment_required`` for a user with
+        nothing to step up with -- when the target needs a second factor and the family has none
         (``_target_requires_factor``). ``switch`` makes the same decision with the family's factor
         read under the family lock; this form is the policy alone, for its own tests."""
-        required = await self._target_requires_factor(
+        demand = await self._target_requires_factor(
             access_token, user_id=user_id, tenant_id=tenant_id
         )
-        if required and not family_has_factor:
-            raise _err("auth.step_up_required")
+        if demand != "none" and not family_has_factor:
+            raise _err(_FACTOR_REFUSAL[demand])
 
     _SESSION_OF = text("SELECT user_id, refresh_family_id FROM oaf.session_of(:hash)")
     _TARGET = text(
@@ -1067,8 +1140,9 @@ class SessionService:
            who may switch in (M02: an owner of a suspended workspace can still sign in, read and
            export; coordinator ruling on PR #272); the two-factor rule below still applies;
         4. the target's two-factor requirement, through ``oaf.tenant_two_factor_policy`` under the
-           presented token, against the factor recorded on the family:
-           ``auth.step_up_required`` when it is required and absent.
+           presented token, against the factor recorded on the family: ``auth.step_up_required``
+           when it is required and absent, or ``auth.two_factor_enrolment_required`` when the user
+           has no enrolled factor to present one from (oaf-api#91, ``_target_requires_factor``).
 
         **"Recent" is "recorded on this family"** (ADR 0009 point 8: "if the family's login did not
         include the required second factor"; M01 open question 11: "if the family lacks the
@@ -1122,7 +1196,7 @@ class SessionService:
         if target.state == "suspended" and target.role != "owner":
             raise _err("tenant.suspended")
         tenant_id = uuid.UUID(str(target.tenant_id))
-        required = await self._target_requires_factor(
+        demand = await self._target_requires_factor(
             access_token, user_id=caller.user_id, tenant_id=tenant_id
         )
 
@@ -1141,8 +1215,8 @@ class SessionService:
                 raise _err("auth.unauthenticated")
             if still.refresh_family_id != row.family_id or still.user_id != row.user_id:
                 raise _err("auth.refresh_invalid")
-            if required and not row.has_second_factor:
-                raise _err("auth.step_up_required")
+            if demand != "none" and not row.has_second_factor:
+                raise _err(_FACTOR_REFUSAL[demand])
             try:
                 access, expires_at = await self._mint_access(conn, row, tenant_id)
             except DBAPIError as exc:

@@ -12,6 +12,7 @@ copy-forward on rotation, the routes over HTTP and the one test oaf-api#15 wrote
 import base64
 import hashlib
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -318,12 +319,39 @@ async def test_only_oaf_auth_may_call_either_definer(harness: RealM01Harness, ro
             conn.rollback()
 
 
+@pytest.mark.parametrize("role", ["oaf_auth", "oaf_worker"])
+async def test_only_oaf_app_may_ask_whether_a_session_must_enrol(
+    harness: RealM01Harness, role: str
+) -> None:
+    """oaf-api#91's definer is the resolver's, and the resolver runs as ``oaf_app``.
+
+    ``oaf-auth`` is given no grant on it on purpose: its own gate answers a **refresh family**, and
+    a cookie-authenticated request carries no credential hash for this body to read, so a grant
+    here would be a privilege nothing can use. Asked outside any scoped transaction -- no hash, no
+    tenant -- the answer is ``false``, which is the whole of what a caller with no live session can
+    learn from it.
+    """
+    with psycopg.connect(harness.install.url(role, harness.database)) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT oaf.current_session_enrolment_required()")
+    with psycopg.connect(harness.install.url("oaf_app", harness.database)) as conn:
+        assert conn.execute("SELECT oaf.current_session_enrolment_required()").fetchone() == (
+            False,
+        )
+
+
 async def test_the_policy_answers_only_for_the_presenting_users_own_live_membership(
     harness: RealM01Harness,
 ) -> None:
     """The presenting user's membership in an active tenant, or in a suspended one that user owns
     (m01_identity/0017, PR #272 ruling); nothing for another user's tenant, a suspended tenant the
-    user does not own, or a deleted one."""
+    user does not own, or a deleted one.
+
+    Ana is enrolled, so a tenant that requires a factor asks her to step up; which of the two
+    refusals an unenrolled user gets is ``test_sessions.py``'s (oaf-api#91). What this test is
+    about is which tenants the policy answers for at all.
+    """
+    await harness.user("ana@example.com", two_factor=True)
     await harness.member("ana@example.com", "A", "viewer")
     await harness.member("ana@example.com", "T", "viewer")
     await harness.member("ana@example.com", "P", "owner")
@@ -738,6 +766,144 @@ async def test_remove_is_refused_for_an_owner_of_a_suspended_publisher(
     # The same owner of the same tenant, no longer a publisher, may remove it: the refusal was the
     # publisher, not the suspension or the ownership.
     await harness.set_tenant("P", is_publisher=False)
+    await harness.remove_two_factor(session, harness.totp("ana@example.com"))
+    assert factor_row(harness, "ana@example.com") is None
+
+
+async def test_enrolling_ends_the_other_sign_ins_the_gate_was_holding(
+    harness: RealM01Harness,
+) -> None:
+    """oaf-api#91. A sign-in made with a stolen password is held at the enrolment gate of a
+    workspace that requires two-factor. The gate asks whether the **user** is enrolled, so without
+    this the owner of the account enrolling on their own device would let the other one through
+    with no code ever presented. The other sign-in ends, both halves of it; the one that enrolled
+    carries on, and so do another user's and Ana's own in a workspace that does not require a
+    factor, which is asked for a code when it tries to enter the one that does."""
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.member("bo@example.com", "B", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    other = await harness.login("ana@example.com", tenant="A")
+    mine = await harness.login("ana@example.com", tenant="A")
+    bo = await harness.login("bo@example.com", tenant="B")
+    await harness.member("ana@example.com", "B", "viewer")
+    elsewhere = await harness.login("ana@example.com", tenant="B")
+    assert (await harness.http("listMembers", session=other)).status == 403
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+
+    # A wrong code enrols nothing and ends nothing.
+    wrong = wrong_code(harness, "ana@example.com")
+    assert await code_of(harness.confirm_two_factor(mine, enrollment, wrong)) == INVALID
+    assert (await harness.http("listMembers", session=other)).status == 403
+
+    await harness.confirm_two_factor(mine, enrollment, harness.totp("ana@example.com"))
+
+    assert (await harness.http("listMembers", session=other)).status == 401
+    assert await code_of(harness.refresh(other)) in ("auth.refresh_invalid", "auth.refresh_reused")
+    assert (await harness.http("listMembers", session=mine)).status == 200
+    assert (await harness.refresh(mine)).session.access_token.get_secret_value()
+    assert (await harness.http("listMembers", session=bo)).status == 200
+    assert (await harness.http("listMembers", session=elsewhere)).status == 200
+    assert await code_of(harness.switch(elsewhere, "A")) == "auth.step_up_required"
+
+
+async def test_enrolling_the_operator_ends_their_other_sign_ins_in_any_workspace(
+    harness: RealM01Harness,
+) -> None:
+    """The first-admin gate holds an unenrolled operator whatever the workspace's policy says, so
+    the operator's other sign-in ends even in a workspace that requires no two-factor."""
+    await harness.user("root@example.com", operator=True)
+    await harness.member("root@example.com", "A", "owner")
+    other = await harness.login("root@example.com", tenant="A")
+    mine = await harness.login("root@example.com", tenant="A")
+    held = await harness.http("listMembers", session=other)
+    assert held.error_code == "auth.two_factor_enrolment_required"
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+
+    await harness.confirm_two_factor(mine, enrollment, harness.totp("root@example.com"))
+
+    assert (await harness.http("listMembers", session=other)).status == 401
+    assert (await harness.http("listMembers", session=mine)).status == 200
+
+
+async def test_a_sign_in_made_while_the_enrolment_is_being_confirmed_is_not_spared(
+    harness: RealM01Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The policy is read before the enrolling transaction. Turned on, and signed in under, in
+    between: that sign-in is held by the gate, and the earlier "not required" must not spare it."""
+    await harness.member("ana@example.com", "A", "viewer")
+    mine = await harness.login("ana@example.com", tenant="A")
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+    read = harness.two_factor._not_held
+    since: list[Any] = []
+
+    async def read_then_turn_on(caller: Any) -> Any:
+        answer = await read(caller)
+        await harness.set_tenant("A", require_two_factor=True)
+        since.append(await harness.login("ana@example.com", tenant="A"))
+        return answer
+
+    monkeypatch.setattr(harness.two_factor, "_not_held", read_then_turn_on)
+
+    await harness.confirm_two_factor(mine, enrollment, harness.totp("ana@example.com"))
+
+    assert (await harness.http("listMembers", session=since[0])).status == 401
+    assert (await harness.http("listMembers", session=mine)).status == 200
+
+
+async def test_a_login_that_checked_before_the_enrolment_still_gets_the_second_step(
+    harness: RealM01Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """oaf-api#91. The login reads "not enrolled", then the owner enrols and the sign-ins
+    being held are ended, then the login goes to mint: it must not leave a sign-in that never
+    presented a code. Driven in that order by enrolling at the login's own step in between."""
+    ana = await harness.user("ana@example.com")
+    await harness.member("ana@example.com", "A", "viewer")
+    mine = await harness.login("ana@example.com", tenant="A")
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+    code = harness.totp("ana@example.com")
+    between = harness.accounts._tenant_for
+
+    async def enrol_then_choose(conn: Any, user: uuid.UUID) -> uuid.UUID:
+        await harness.confirm_two_factor(mine, enrollment, code)
+        return await between(conn, user)
+
+    monkeypatch.setattr(harness.accounts, "_tenant_for", enrol_then_choose)
+
+    outcome = await harness.login_with_password("ana@example.com", PASSWORD)
+
+    assert outcome.session is None and outcome.attempt_id is not None
+    live = harness.su.execute(
+        "SELECT DISTINCT second_factor_method FROM m01_identity.refresh_tokens "
+        "WHERE user_id = %s AND NOT revoked",
+        (to_uuid(ana, "usr"),),
+    ).fetchall()
+    assert live == [("totp",)]
+
+
+async def test_remove_is_refused_while_the_callers_workspace_requires_two_factor(
+    harness: RealM01Harness,
+) -> None:
+    """oaf-api#91: "anyone may set up or remove their own two-factor" holds **where the workspace
+    does not require it**. Where it does, removal is refused whatever the code -- otherwise a
+    member held to enrolment by the setting could enrol, remove the factor and be held again at
+    the next login, and the requirement would be satisfied by nobody."""
+    await harness.user("ana@example.com", two_factor=True)
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    session = await harness.login("ana@example.com", tenant="A")
+    away_from_a_step_boundary()
+
+    refused = harness.remove_two_factor(session, harness.totp("ana@example.com"))
+
+    assert await code_of(refused) == "auth.two_factor_required_for_role"
+    assert factor_row(harness, "ana@example.com") is not None
+    # The same member of the same workspace, once the setting is off again: the refusal was the
+    # policy and nothing else.
+    await harness.set_tenant("A", require_two_factor=False)
     await harness.remove_two_factor(session, harness.totp("ana@example.com"))
     assert factor_row(harness, "ana@example.com") is None
 

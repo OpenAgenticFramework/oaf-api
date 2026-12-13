@@ -20,8 +20,8 @@ What a good code changes, in **one** transaction that also spends the step:
   *Operator two-factor*);
 * ``stepUp`` records the factor on the family, after refusing an access token and a cookie of
   different families (M01 *Amendments (2026-10-31)* point 5);
-* ``removeTwoFactor`` deletes the row, refused first for the operator and for an owner of a
-  publisher tenant.
+* ``removeTwoFactor`` deletes the row, refused first for the operator, for an owner of a
+  publisher tenant, and for a member of a workspace that requires two-factor (oaf-api#91).
 
 **The seed is opened before the transaction and checked again inside it.** Opening is a call to M3
 over the internal listener; holding row locks across a network call would make one slow vault
@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from oaf_api.m01_identity import sealed_seeds, totp
 from oaf_api.m01_identity.bearer import bearer_hash
 from oaf_api.m01_identity.common import user_id
+from oaf_api.m01_identity.sessions import SessionService
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,17 @@ _COOKIE_LOCKED = text(
 )
 _IS_OPERATOR = text("SELECT EXISTS (SELECT 1 FROM m01_identity.operators WHERE user_id = :user)")
 _OWNS_PUBLISHER = text("SELECT oaf.owns_a_publisher_tenant()")
+_SIGNED_IN_TENANTS = text(
+    "SELECT DISTINCT last_tenant_id FROM m01_identity.refresh_tokens "
+    "WHERE user_id = :user AND NOT revoked AND last_tenant_id IS NOT NULL"
+)
+# ``removeTwoFactor``'s third refusal (oaf-api#91): the caller's own workspace requires a second
+# factor of its members. Asked of the tenant the caller's credential is scoped to, under that
+# credential, so the definer reads the policy of the workspace the caller is actually in.
+# ``confirmTwoFactorEnrollment`` asks it of each workspace the user is signed in to.
+_TENANT_POLICY = text(
+    "SELECT require_two_factor, is_publisher_owner FROM oaf.tenant_two_factor_policy(:tenant)"
+)
 
 
 @dataclass(frozen=True)
@@ -336,12 +348,14 @@ class TwoFactorService:
         engine: AsyncEngine,
         seeds: totp.SeedStore,
         audit: AuditLog,
+        sessions: SessionService,
         *,
         issuer: str = DEFAULT_ISSUER,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._engine = engine
         self._seeds = seeds
+        self._sessions = sessions
         self._check = FactorCheck(engine, seeds, audit, clock=clock)
         self._issuer = issuer
 
@@ -429,7 +443,15 @@ class TwoFactorService:
     async def confirm_enrollment(
         self, access_token: SecretStr, enrollment_id: str, code: str
     ) -> None:
-        """A code from the pending seed enrols it and counts as presenting the factor now."""
+        """A code from the pending seed enrols it and counts as presenting the factor now.
+
+        **The user's other sign-ins the enrolment gate may be holding are revoked** (oaf-api#91).
+        They began before there was a factor, so none of them presented one, and the gate asks only
+        whether the user is enrolled: a sign-in made with a stolen password and held at the gate
+        would otherwise be let through by the owner of the account enrolling somewhere else. Each
+        signs in again, with a code. What stays is ``_not_held``'s: a sign-in that needed no factor
+        where it is, and is asked for a step-up before it enters a workspace that needs one.
+        """
         caller = await self.caller(access_token)
         opened = await self._check.seed_of(caller.user_id, enrolled=False)
         if (
@@ -441,22 +463,64 @@ class TwoFactorService:
             current = opened
         else:
             current = None  # a stale or unknown enrolment id: the code is wrong, and counted
+        spare, spare_before = await self._not_held(caller)
         async with no_tenant_transaction(self._engine) as conn:
-            if caller.family_id is not None:
-                await conn.execute(_LOCK_FAMILY, {"family": str(caller.family_id)})
+            # Before ``spend`` locks the factor row, which a step-up takes after its family's lock.
+            await self._sessions.lock_user(conn, caller.user_id)
             await self._still(conn, caller)
             verdict = await self._check.spend(conn, caller.user_id, current, code, enrolled=False)
             if verdict == "admitted":
                 await conn.execute(_ENROL, {"user": caller.user_id})
                 await self._record(conn, caller)
+                if caller.family_id is None:
+                    await self._sessions.revoke_user(conn, caller.user_id)
+                else:
+                    await self._sessions.revoke_user_except(
+                        conn,
+                        caller.user_id,
+                        caller.family_id,
+                        spare_tenants=spare,
+                        spare_before=spare_before,
+                    )
         if verdict != "admitted":
             raise await self._check.failed(caller.user_id, "confirmTwoFactorEnrollment", verdict)
 
+    async def _not_held(self, caller: Caller) -> tuple[set[uuid.UUID], datetime]:
+        """The tenants whose sign-ins enrolling leaves alone, and the time that was true at.
+
+        A tenant the user is signed in to, whose policy answers that this user needs no factor
+        there. None at all for the operator, whom the first-admin gate holds in every workspace
+        whatever its policy.
+
+        Read before the enrolling transaction, because the policy is asked under the caller's own
+        session. It is used only to **spare**, and only sign-ins older than the time returned, which
+        the database reads first: a tenant with no answer, or a sign-in made since, is not spared.
+        """
+        async with no_tenant_transaction(self._engine) as conn:
+            read_at: datetime = (await conn.execute(_DB_NOW)).scalar_one()
+            if (await conn.execute(_IS_OPERATOR, {"user": caller.user_id})).scalar():
+                return set(), read_at
+            tenants = (
+                (await conn.execute(_SIGNED_IN_TENANTS, {"user": caller.user_id})).scalars().all()
+            )
+        spare: set[uuid.UUID] = set()
+        async with scope_transaction(
+            self._engine, caller.credential_hash, from_uuid(caller.tenant_id, "ten")
+        ) as (conn, _kind):
+            for tenant in tenants:
+                policy = (await conn.execute(_TENANT_POLICY, {"tenant": tenant})).first()
+                if policy is not None and not (
+                    policy.require_two_factor or policy.is_publisher_owner
+                ):
+                    spare.add(tenant)
+        return spare, read_at
+
     async def remove(self, access_token: SecretStr, code: str) -> None:
         """Delete the factor, after a good code. Refused first, whatever the code, for the
-        operator and for an owner of a publisher tenant (``auth.two_factor_required_for_role``)."""
+        operator, for an owner of a publisher tenant, and for a member of a workspace that requires
+        two-factor (``auth.two_factor_required_for_role``)."""
         caller = await self.caller(access_token)
-        if await self._required_for_role(caller):
+        if await self._required_of_caller(caller):
             raise _err("auth.two_factor_required_for_role")
         opened = await self._check.seed_of(caller.user_id, enrolled=True)
         async with no_tenant_transaction(self._engine) as conn:
@@ -467,13 +531,23 @@ class TwoFactorService:
         if verdict != "admitted":
             raise await self._check.failed(caller.user_id, "removeTwoFactor", verdict)
 
-    async def _required_for_role(self, caller: Caller) -> bool:
-        """Operator, or owner of any publisher tenant in any state, suspended included (M01
-        section 3, ``removeTwoFactor``: "always").
+    async def _required_of_caller(self, caller: Caller) -> bool:
+        """Operator, owner of any publisher tenant in any state -- suspended included (M01
+        section 3, ``removeTwoFactor``: "always") -- or a member of a workspace that requires a
+        second factor of its members (oaf-api#91).
 
-        The publisher half asks ``oaf.owns_a_publisher_tenant()`` under the caller's own session:
-        the definer takes the user from that credential, never from here. Its NULL -- the
-        credential is no longer a live session -- is a refusal, never a pass.
+        The last of the three is what makes ``require_two_factor`` mean anything: without it a
+        member held to enrolment by that setting could enrol, remove the factor again, and be held
+        at the next login, and the workspace's requirement would be satisfied by nobody. M01's
+        "anyone may set up or remove their own two-factor" still holds wherever the workspace does
+        not require it, which is every workspace by default.
+
+        Both halves after the operator ask a definer under the caller's **own** session: each takes
+        the user from that credential, never from here. ``oaf.owns_a_publisher_tenant()`` answering
+        NULL -- the credential is no longer a live session -- is a refusal, never a pass.
+        ``oaf.tenant_two_factor_policy`` answers no row for a tenant that is not active (and not
+        suspended under this owner), and no row is not a requirement: a workspace nobody can work
+        in cannot strand anybody, and its members are held at their next login anyway.
         """
         async with no_tenant_transaction(self._engine) as conn:
             if (await conn.execute(_IS_OPERATOR, {"user": caller.user_id})).scalar():
@@ -482,7 +556,10 @@ class TwoFactorService:
             self._engine, caller.credential_hash, from_uuid(caller.tenant_id, "ten")
         ) as (conn, _kind):
             owns = (await conn.execute(_OWNS_PUBLISHER)).scalar()
-        return owns is not False
+            policy = (await conn.execute(_TENANT_POLICY, {"tenant": caller.tenant_id})).first()
+        if owns is not False:
+            return True
+        return policy is not None and bool(policy.require_two_factor)
 
     # --- step-up --------------------------------------------------------------------------------
 

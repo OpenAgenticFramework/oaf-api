@@ -539,8 +539,9 @@ SETTINGS_WRITER = "oaf_auth_settings_writer"
 # and the three columns are what its WHERE reads -- so it writes a token hash and cannot read one
 # back.
 RESET_LINK = "oaf_reset_link"
-# The owner of ``oaf.tenant_two_factor_policy(uuid)`` and ``oaf.owns_a_publisher_tenant()``
-# (oaf-api#228). NOLOGIN and BYPASSRLS, because the one table it exists to read --
+# The owner of ``oaf.tenant_two_factor_policy(uuid)``, ``oaf.owns_a_publisher_tenant()``
+# (oaf-api#228) and ``oaf.current_session_enrolment_required()`` (oaf-api#91, which also adds its
+# three column grants). NOLOGIN and BYPASSRLS, because the one table it exists to read --
 # m01_identity.tenant_auth_policy -- carries FORCE row-level
 # security keyed on the presented credential's tenant, which is the tenant being switched FROM; a
 # non-bypassing owner would read nothing for the tenant being switched TO and answer "no second
@@ -2335,6 +2336,10 @@ M01_WORKSPACE_CREATION = "m01_identity/0050_workspace_creation"
 # The operator's user directory (``listUserDirectory``): every user with their memberships, read
 # only, behind the operator check.
 M01_USER_DIRECTORY = "m01_identity/0051_operator_user_directory"
+# oaf-api#91: ``tenant_auth_policy.require_two_factor_since`` and
+# ``oaf.current_session_enrolment_required()``, so a workspace that requires two-factor holds its
+# unenrolled members to enrolment instead of to a code prompt they cannot answer.
+M01_TWO_FACTOR_SINCE = "m01_identity/0053_two_factor_required_since"
 # The operator's workspace directory (``listWorkspaceDirectory``): every workspace with its member
 # count and owner ids, read only, behind the operator check.
 M02_WORKSPACE_DIRECTORY = "m02_tenancy/0033_operator_ws_directory"
@@ -4164,6 +4169,18 @@ DEFINERS: tuple[DefinerPin, ...] = (
     # removeTwoFactor's publisher half (security review round 1 on oaf-api#265): whether the
     # presenting session's own user owns a publisher tenant in any state.
     _pin("oaf.owns_a_publisher_tenant()", FACTOR_POLICY, {AUTH}, "s", 1, M01_TWO_FACTOR),
+    # oaf-api#91. STABLE: it reads. Whether the session in scope is held to enrolment by its own
+    # tenant's policy, for the resolver's gate; ``false`` for anything that is not a live
+    # non-restore session, so no caller tells those apart. ``oaf_app`` alone: the question is
+    # asked of a bearer, and oaf-auth's cookie gate has no credential hash for the body to read.
+    _pin(
+        "oaf.current_session_enrolment_required()",
+        FACTOR_POLICY,
+        {APP},
+        "s",
+        1,
+        M01_TWO_FACTOR_SINCE,
+    ),
     # A134 (oaf-api#226). The sign-in provider writer, which refuses a handle A142 does not vouch
     # for. Same owner and the same column grants as A133, so it adds no table privilege; what it
     # adds is one EXECUTE on A142, granted in A142's own chain. Replaced in place by 0021, which

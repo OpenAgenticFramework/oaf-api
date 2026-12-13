@@ -523,7 +523,7 @@ class RealM01Harness:
         self.ordered_audit = OrderedAudit(self.audit_log)
         self.vault = SealingVault()
         self.two_factor = TwoFactorService(
-            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit
+            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit, self.sessions
         )
         self.seeds: dict[str, bytes] = {}  # email -> the plaintext seed its app holds
         self._membership_seq = 0
@@ -561,7 +561,7 @@ class RealM01Harness:
         self.ordered_audit = OrderedAudit(self.audit_log)
         # The second factor audits its refusals to the same stream (oaf-api#265).
         self.two_factor = TwoFactorService(
-            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit
+            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit, self.sessions
         )
         self.accounts = self._accounts()
 
@@ -870,12 +870,19 @@ class RealM01Harness:
             )
         if require_two_factor is not None:
             # updateTenantAuthPolicy's row, planted: the policy is the input under test, not the
-            # route that writes it.
+            # route that writes it. ``require_two_factor_since`` is stamped ``now()`` whenever the
+            # setting is planted on and cleared when it is planted off (oaf-api#91), so a session
+            # signed in after this call is held by the gate and one signed in before it is not --
+            # which is the behaviour, not an artefact of the planting. The route itself keeps an
+            # existing start when an already-on policy is saved again; nothing here needs that
+            # distinction, and stamping each call is the one a test can reason about.
             self.su.execute(
-                "INSERT INTO m01_identity.tenant_auth_policy (tenant_id, require_two_factor) "
-                "VALUES (%s, %s) ON CONFLICT (tenant_id) "
-                "DO UPDATE SET require_two_factor = EXCLUDED.require_two_factor",
-                (to_uuid(tenant, "ten"), require_two_factor),
+                "INSERT INTO m01_identity.tenant_auth_policy "
+                "(tenant_id, require_two_factor, require_two_factor_since) "
+                "VALUES (%s, %s, CASE WHEN %s THEN now() END) ON CONFLICT (tenant_id) "
+                "DO UPDATE SET require_two_factor = EXCLUDED.require_two_factor, "
+                "require_two_factor_since = EXCLUDED.require_two_factor_since",
+                (to_uuid(tenant, "ten"), require_two_factor, require_two_factor),
             )
         if parent is not None:
             self.su.execute(
@@ -979,9 +986,17 @@ class RealM01Harness:
         user = self._user_uuid(email)
         assert user is not None, email
         named = None if tenant is None else to_uuid(self.tenant(tenant), "ten")
-        session = self._session(await self.accounts._start(user, "password", tenant=named))
-        # An enrolled user's sign-in counts as presenting the factor, which is what A129 reads.
-        # Seeded rather than written by the login, because the writer is oaf-api#129's.
+        enrolled = self.su.execute(
+            "SELECT 1 FROM m01_identity.two_factor WHERE user_id = %s AND enrolled_at IS NOT NULL",
+            (user,),
+        ).fetchone()
+        # An enrolled user's sign-in counts as presenting the factor, which is what A129 reads:
+        # ``completeSecondFactor``'s, since no other login of an enrolled user mints (oaf-api#91).
+        session = self._session(
+            await self.accounts._start(
+                user, "password", tenant=named, second_factor="totp" if enrolled else None
+            )
+        )
         self.record_second_factor(email)
         return session
 
