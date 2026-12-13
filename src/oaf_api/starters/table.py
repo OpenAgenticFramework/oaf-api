@@ -19,12 +19,23 @@ from oaf_kernel.contracts.m08_workflows import WorkflowGraph
 from oaf_api.starters.parts import edge, node
 from oaf_api.starters.types import Language
 
-__all__ = ["rows_schema", "table_graph", "table_source"]
+__all__ = ["CELL", "rows_schema", "table_graph", "table_source"]
 
 _PAGE = {"en": "Page", "es": "Página"}
 _UNREAD = {"en": "(this page could not be read)", "es": "(no se pudo leer esta página)"}
 
-_TABLE = '''\
+#: A step's ``cell``: every CSV a starter writes goes through it. It needs ``re``.
+CELL = '''\
+def cell(value):
+    """The value, tidied. Text a spreadsheet would run as a formula gets a quote in front."""
+    lines = (" ".join(line.split()) for line in str("" if value is None else value).splitlines())
+    text = "\\n".join(line for line in lines if line)
+    sum_like = text[:1] in ("+", "-") and not re.fullmatch(r"[+-][\\d\\s().,%/-]*", text)
+    return "'" + text if text[:1] in ("=", "@") or sum_like else text
+'''
+
+_TABLE = (
+    """\
 import csv
 import io
 import re
@@ -36,13 +47,9 @@ PAGE = __PAGE__
 UNREAD = __UNREAD__
 
 
-def cell(value):
-    """The value, tidied. Text a spreadsheet would run as a formula gets a quote in front."""
-    lines = (" ".join(line.split()) for line in str("" if value is None else value).splitlines())
-    text = "\\n".join(line for line in lines if line)
-    sum_like = text[:1] in ("+", "-") and not re.fullmatch(r"[+-][\\d\\s().,%/-]*", text)
-    return "'" + text if text[:1] in ("=", "@") or sum_like else text
-
+"""
+    + CELL
+    + '''
 
 def plain(address):
     """The address without what an agent may drop or add when it repeats it."""
@@ -85,6 +92,7 @@ def run(items):
     # Excel reads accents and currency signs right only with this mark at the start.
     return [{"text": "\\ufeff" + out.getvalue()}]
 '''
+)
 
 
 def table_source(

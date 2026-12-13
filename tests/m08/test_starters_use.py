@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from oaf_kernel.context import TenantContext, current_context
 from oaf_kernel.contracts.m04_providers import ModelDefaults, ModelRef
+from oaf_kernel.contracts.m05_tools import AssignmentTarget
 from oaf_kernel.errors import ApiError, install_error_handler
 from oaf_kernel.pagination import PageParams
 
@@ -87,10 +88,13 @@ async def test_each_starter_is_made_and_its_agent_publishes(
     harness: RealWorkflowsHarness, slug: str
 ) -> None:
     ctx = await harness.context("t1", "session", "builder")
-    used = await starters(harness).use_starter(ctx, slug, ALL_VALUES[slug], "es")
-    (agent_id,) = used.agent_ids
-    agent = await harness.agents.get_agent(ctx, agent_id)
-    await harness.agents.publish_agent(ctx, agent.id, agent.revision)
+    given = dict(ALL_VALUES[slug])
+    if "connection_id" in given:
+        given["connection_id"] = harness.connections.add(ctx.actor.id, kind="http_api_key")
+    used = await starters(harness).use_starter(ctx, slug, given, "es")
+    for agent_id in used.agent_ids:
+        agent = await harness.agents.get_agent(ctx, agent_id)
+        await harness.agents.publish_agent(ctx, agent.id, agent.revision)
     assert (used.workflow_id is not None) == (SPECS[slug].starter.kind == "workflow")
     if used.workflow_id is not None:
         workflow = await harness.service.get_workflow(ctx, used.workflow_id)
@@ -132,6 +136,28 @@ async def test_the_connection_must_be_the_callers_and_an_email_account(
     with pytest.raises(ApiError, match="connection.use_forbidden"):
         await starters(harness).use_starter(ctx, "newsletter", values(harness, other), "en")
     assert await left(harness, ctx) == (0, 0)
+
+
+@pytest.mark.parametrize(("creator", "breaks"), [(True, False), (False, False), (True, True)])
+async def test_the_new_workflow_may_use_the_key_when_the_person_may_allow_it(
+    harness: RealWorkflowsHarness, creator: bool, breaks: bool
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    key = harness.connections.add(ctx.actor.id, kind="http_api_key")
+    harness.connections.may_assign = creator
+    harness.connections.assign_breaks = breaks
+    given = {**ALL_VALUES["lead-finder"], "connection_id": key}
+    used = await starters(harness).use_starter(ctx, "lead-finder", given, "en")
+    assert used.workflow_id is not None
+    target = AssignmentTarget(target_kind="workflow", target_id=used.workflow_id)
+    assert harness.connections.assigned == ([(key, target)] if creator and not breaks else [])
+    assert await left(harness, ctx) == (0, 1)
+
+
+async def test_an_email_account_is_not_assigned(harness: RealWorkflowsHarness) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    await starters(harness).use_starter(ctx, "newsletter", values(harness, ctx), "en")
+    assert harness.connections.assigned == []
 
 
 async def test_no_default_model_is_named(harness: RealWorkflowsHarness) -> None:

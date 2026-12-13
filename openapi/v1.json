@@ -8109,6 +8109,75 @@
         "title": "ItemsSummary",
         "type": "object"
       },
+      "KeyConnection": {
+        "description": "What a person's new connection to one outside service needs besides their own key, so the\npage asks for the key alone (oaf-api#110).",
+        "properties": {
+          "base_url": {
+            "title": "Base Url",
+            "type": "string"
+          },
+          "header_name": {
+            "title": "Header Name",
+            "type": "string"
+          },
+          "key_url": {
+            "title": "Key Url",
+            "type": "string"
+          },
+          "kind": {
+            "default": "http_api_key",
+            "title": "Kind",
+            "type": "string"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/KeyRequest"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "key_url",
+          "base_url",
+          "header_name",
+          "limits"
+        ],
+        "title": "KeyConnection",
+        "type": "object"
+      },
+      "KeyRequest": {
+        "description": "One exact request a new connection is allowed to make.",
+        "properties": {
+          "method": {
+            "default": "GET",
+            "title": "Method",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "query_keys": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Query Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "KeyRequest",
+        "type": "object"
+      },
       "KeyTestResult": {
         "additionalProperties": false,
         "properties": {
@@ -15759,6 +15828,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/LocalText"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key_connection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KeyConnection"
               },
               {
                 "type": "null"
