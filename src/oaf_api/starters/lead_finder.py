@@ -36,6 +36,10 @@ from oaf_api.starters.types import (
 
 __all__ = ["LEAD_FINDER"]
 
+#: The most businesses of one run, shared between its cities. What one step hands to the next must
+#: stay under 1 MiB (oaf-box#21); the service sends about 2 KB for each.
+MOST_PLACES = 250
+
 SERVICE = KeyConnection(
     service="Geoapify",
     key_url="https://myprojects.geoapify.com/",
@@ -44,9 +48,7 @@ SERVICE = KeyConnection(
     limits=(
         KeyRequest(path="/v1/ipinfo"),
         KeyRequest(path="/v1/geocode/search", query_keys=("text", "format", "limit", "lang")),
-        KeyRequest(
-            path="/v2/places", query_keys=("categories", "filter", "limit", "offset", "lang")
-        ),
+        KeyRequest(path="/v2/places", query_keys=("categories", "filter", "limit", "lang")),
     ),
 )
 
@@ -79,8 +81,8 @@ STARTER = Starter(
             max_items=5,
             label=LocalText(en="Cities", es="Ciudades"),
             help=LocalText(
-                en="One per line, with the country: Austin, Texas, USA. Up to 200 businesses each.",
-                es="Una por línea, con el país: Valparaíso, Chile. Hasta 200 negocios en cada una.",
+                en="One per line with its country: Austin, Texas, USA. At most 250 in all.",
+                es="Una por línea, con el país: Valparaíso, Chile. Hasta 250 en total.",
             ),
         ),
         StarterField(
@@ -192,7 +194,7 @@ def answer(item):
     return json.loads(item["body"])
 '''
 
-#: Two pages of 100 for each city. The categories are added at the end of ``path`` by the next step.
+#: One search for each city. The categories are added at the end of ``path`` by the next step.
 _PAGES = (
     """\
 import json
@@ -200,6 +202,7 @@ from urllib.parse import urlencode
 
 CITIES = __CITIES__
 LANG = __LANG__
+MOST = __MOST__
 SAID = __SAID__
 
 
@@ -213,14 +216,12 @@ def run(items):
         found = answer(item).get("results") or []
         if not found:
             raise ValueError(SAID["city"] + city)
-        for offset in (0, 100):
-            asked = {
-                "filter": "place:" + found[0]["place_id"],
-                "limit": 100,
-                "offset": offset,
-                "lang": LANG,
-            }
-            paths.append({"path": "/v2/places?" + urlencode(asked) + "&categories="})
+        asked = {
+            "filter": "place:" + found[0]["place_id"],
+            "limit": MOST // len(CITIES),
+            "lang": LANG,
+        }
+        paths.append({"path": "/v2/places?" + urlencode(asked) + "&categories="})
     return paths
 """
 )
@@ -302,6 +303,7 @@ def build(
         "__BUSINESS__": values["business"],
         "__CITIES__": values["cities"],
         "__LANG__": language,
+        "__MOST__": MOST_PLACES,
         "__COLUMNS__": _COLUMNS[language],
         "__SOURCE__": _SOURCE[language],
         "__SAID__": _SAID[language],

@@ -95,7 +95,8 @@ def test_every_request_is_one_the_new_connection_allows() -> None:
     found = said({"results": [{"place_id": "51ab"}]})
     paths = [i["path"] for i in step("look", [{"answer": "healthcare.dentist"}])]
     paths += [i["path"] + "healthcare.dentist" for i in step("pages", [found, found])]
-    assert len(paths) == 6
+    assert len(paths) == 4
+    assert all("limit=125&" in path for path in paths[2:])
     for path in paths:
         asked = urlsplit(path)
         query = [(k, v) for k, vs in parse_qs(asked.query).items() for v in vs]
@@ -135,7 +136,6 @@ def test_a_business_is_copied_from_the_answer() -> None:
             "Raw",
             datasource={"raw": {"contact:phone": "+56 32 1234567", "website": "https://c.example"}},
         ),
-        place("Full"),
         place(None),
     )
     assert found[0][:5] == ["Name", "Kind", "Phone", "Email", "Website"]
@@ -150,6 +150,10 @@ def test_a_business_is_copied_from_the_answer() -> None:
         "United States",
         "© OpenStreetMap contributors, via Geoapify",
     ]
+
+
+def test_a_business_listed_twice_is_kept_once() -> None:
+    assert len(table(place("Full"), place("Full"), place("Other"))) == 3
 
 
 def test_a_name_that_is_a_formula_is_kept_as_text() -> None:
