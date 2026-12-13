@@ -31,6 +31,7 @@ from oaf_api.starters.competitor_watch import COMPETITOR_WATCH
 from oaf_api.starters.documents import DOCUMENTS
 from oaf_api.starters.lead_finder import LEAD_FINDER
 from oaf_api.starters.lead_research import LEAD_RESEARCH
+from oaf_api.starters.market_research import MARKET_RESEARCH
 from oaf_api.starters.newsletter import NEWSLETTER
 from oaf_api.starters.seo_check import SEO_CHECK
 from oaf_api.starters.types import (
@@ -53,6 +54,7 @@ STARTERS: tuple[StarterSpec, ...] = (
     COMPETITOR_WATCH,
     WEBSITE_CSV,
     LEAD_FINDER,
+    MARKET_RESEARCH,
     LEAD_RESEARCH,
     SEO_CHECK,
     DOCUMENTS,

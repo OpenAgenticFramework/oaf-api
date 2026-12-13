@@ -59,7 +59,8 @@ class KeyRequest(BaseModel):
 
 class KeyConnection(BaseModel):
     """What a person's new connection to one outside service needs besides their own key, so the
-    page asks for the key alone (oaf-api#110)."""
+    page asks for the key alone (oaf-api#110). A kind made for the service knows its own address,
+    header and requests, so only a generic one gives them."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -68,10 +69,10 @@ class KeyConnection(BaseModel):
     #: Where a person gets their key.
     key_url: str
     kind: str = "http_api_key"
-    base_url: str
-    header_name: str
+    base_url: str | None = None
+    header_name: str | None = None
     #: The first ``GET`` is also the connection's test, so it takes no query.
-    limits: tuple[KeyRequest, ...]
+    limits: tuple[KeyRequest, ...] = ()
 
 
 class StarterField(BaseModel):
@@ -89,7 +90,7 @@ class StarterField(BaseModel):
     #: The connection kinds a ``connection`` field accepts.
     connection_kinds: tuple[str, ...] = ()
     #: For one outside service: how to make the connection from a key. A connection that fits the
-    #: field has the same ``base_url``.
+    #: field has the same ``base_url``, when one is given.
     key_connection: KeyConnection | None = None
 
 

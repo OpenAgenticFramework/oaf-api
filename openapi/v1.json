@@ -8110,15 +8110,29 @@
         "type": "object"
       },
       "KeyConnection": {
-        "description": "What a person's new connection to one outside service needs besides their own key, so the\npage asks for the key alone (oaf-api#110).",
+        "description": "What a person's new connection to one outside service needs besides their own key, so the\npage asks for the key alone (oaf-api#110). A kind made for the service knows its own address,\nheader and requests, so only a generic one gives them.",
         "properties": {
           "base_url": {
-            "title": "Base Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
           },
           "header_name": {
-            "title": "Header Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Name"
           },
           "key_url": {
             "title": "Key Url",
@@ -8130,6 +8144,7 @@
             "type": "string"
           },
           "limits": {
+            "default": [],
             "items": {
               "$ref": "#/components/schemas/KeyRequest"
             },
@@ -8143,10 +8158,7 @@
         },
         "required": [
           "service",
-          "key_url",
-          "base_url",
-          "header_name",
-          "limits"
+          "key_url"
         ],
         "title": "KeyConnection",
         "type": "object"

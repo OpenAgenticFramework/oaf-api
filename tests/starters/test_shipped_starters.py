@@ -48,6 +48,14 @@ VALUES: dict[str, dict[str, Any]] = {
         "cities": ["Austin, Texas", "Valparaíso, Chile"],
         "connection_id": "conn_1",
     },
+    "market-research": {
+        "name": "Dog food",
+        "market": "dog food {at} home __PLACE__",
+        "place": "Santiago, Chile",
+        "search_id": "conn_2",
+        "to": ["ana@example.com"],
+        "connection_id": "conn_1",
+    },
     "seo-check": {"name": "Our site", "pages": PAGES},
     "answers-from-documents": {"name": "Help desk", "about": "returns {and} manuals"},
 }
