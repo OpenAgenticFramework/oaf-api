@@ -192,6 +192,28 @@ def test_long_notes_are_cut_at_a_line() -> None:
     assert watch.kept[A].splitlines()[-1].endswith("x" * 90)
 
 
+def test_what_was_cut_from_long_notes_is_not_new_every_day() -> None:
+    watch = Watch([A])
+    facts = [f"line {n} " + "x" * 90 for n in range(1000)]
+    watch.day(saw(A, *facts))
+    tail = [("line 999", "", "there"), ("line 1", "$1", "$2")]
+    for _ in range(2):
+        assert watch.day(saw(A, *facts, changes=tail)) == f"{A}\n- line 1: it was $1, now it is $2"
+
+
+def test_a_page_whose_facts_all_went_away_is_told() -> None:
+    watch = Watch([A])
+    watch.day(saw(A, "Plan A: $10"))
+    told = watch.day(saw(A, changes=[("Plan A", "$10", "")]))
+    assert told == f"{A}\n- No longer there: Plan A: $10"
+
+
+def test_a_change_without_a_name_still_reads_well() -> None:
+    watch = Watch([A])
+    watch.day(saw(A, "Plan A: $10"))
+    assert watch.day(saw(A, "Plan A: $10", changes=[("", "", "Plan Z")])) == f"{A}\n- New: Plan Z"
+
+
 def test_a_long_address_has_a_key_that_fits_and_is_its_own() -> None:
     one, two = ("https://a.example/?" + "q" * 300 + end for end in "12")
     assert len(page_key(one)) <= 200 and page_key(one) != page_key(two)

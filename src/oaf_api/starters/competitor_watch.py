@@ -224,6 +224,7 @@ PAGES = __PAGES__
 KEYS = __KEYS__
 UNREAD_KEY = __UNREAD_KEY__
 KEPT_CHARS = __KEPT_CHARS__
+LONGEST = 2000
 WORDS = __WORDS__
 
 
@@ -240,12 +241,13 @@ def told(change):
     if before == now:
         return None
     kind = "new" if not before else "gone" if not now else "changed"
-    return "- " + WORDS[kind].format(what=what, before=before, now=now)
+    line = WORDS[kind] if what else WORDS[kind].replace("{what}: ", "")
+    return "- " + line.format(what=what, before=before, now=now)
 
 
 def cut(notes):
     lines, size = [], 0
-    for line in filter(None, (one_line(n, 2000) for n in notes)):
+    for line in filter(None, (one_line(n, LONGEST) for n in notes)):
         size += len(line) + 1
         if size > KEPT_CHARS:
             break
@@ -263,8 +265,14 @@ def run(items):
     for page, key in zip(PAGES, KEYS):
         answer = answers.get(page.rstrip("/"), {})
         notes = cut(answer.get("notes") or [])
-        changes = [t for t in map(told, answer.get("changes") or []) if t]
-        if not answer or not notes and (changes or key not in before):
+        found = answer.get("changes") or []
+        if len(before.get(key, "")) > KEPT_CHARS - LONGEST:
+            # Notes this long were cut, so what they lack may not be new.
+            found = [c for c in found if one_line(c.get("before") or "")]
+        changes = [t for t in map(told, found) if t]
+        # Empty notes are right when every fact went away, or nothing changed.
+        emptied = not any(one_line(c.get("now") or "") for c in found)
+        if not answer or not notes and (key not in before or not emptied):
             unread.append(page)
             continue
         if key not in before:
