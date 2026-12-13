@@ -31,7 +31,7 @@ from oaf_api.m06_agents.types import (
     AgentToolChoice,
 )
 from oaf_api.starters.newsletter import SEND_TOOLS
-from oaf_api.starters.parts import cel, edge, node, site_hosts
+from oaf_api.starters.parts import cel, edge, into, node, site_hosts
 from oaf_api.starters.types import (
     AgentDraft,
     Built,
@@ -464,8 +464,8 @@ def build(
                 edge("keys", "recall"),
                 edge("recall", "tasks"),
                 edge("tasks", "look", "item.text"),
-                _into("recall", "together", 1),
-                _into("look", "together", 2),
+                into("recall", "together", 1),
+                into("look", "together", 2),
                 edge("together", "report"),
                 *(
                     [edge("report", "send")]
@@ -501,10 +501,6 @@ def build(
         graph=graph,
         settings=WorkflowSettings(max_run_time_s=None if unattended else _RUN_FOR_S),
     )
-
-
-def _into(source: str, target: str, place: int) -> Edge:
-    return Edge(from_node=source, from_port="main", to_node=target, to_port=f"in_{place}")
 
 
 COMPETITOR_WATCH = StarterSpec(starter=STARTER, build=build)

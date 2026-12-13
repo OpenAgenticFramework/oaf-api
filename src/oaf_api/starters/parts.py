@@ -55,3 +55,8 @@ def edge(source: str, target: str, task: str | None = None, port: str = "main") 
         to_port="main",
         mapping=None if task is None else Mapping(fields={"task": task}),
     )
+
+
+def into(source: str, target: str, place: int) -> Edge:
+    """An edge into one of a merge step's places, counted from 1."""
+    return Edge(from_node=source, from_port="main", to_node=target, to_port=f"in_{place}")
