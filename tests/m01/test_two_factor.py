@@ -12,6 +12,7 @@ copy-forward on rotation, the routes over HTTP and the one test oaf-api#15 wrote
 import base64
 import hashlib
 import time
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -799,6 +800,37 @@ async def test_enrolling_signs_the_user_out_of_every_other_sign_in(
     assert (await harness.http("listMembers", session=mine)).status == 200
     assert (await harness.refresh(mine)).session.access_token.get_secret_value()
     assert (await harness.http("listMembers", session=bo)).status == 200
+
+
+async def test_a_login_that_checked_before_the_enrolment_still_gets_the_second_step(
+    harness: RealM01Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """oaf-api#91. The login reads "not enrolled", then the owner enrols and is signed out
+    everywhere else, then the login goes to mint: it must not leave a sign-in that never presented
+    a code. Driven in that order by enrolling at the login's own step in between."""
+    ana = await harness.user("ana@example.com")
+    await harness.member("ana@example.com", "A", "viewer")
+    mine = await harness.login("ana@example.com", tenant="A")
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+    code = harness.totp("ana@example.com")
+    between = harness.accounts._tenant_for
+
+    async def enrol_then_choose(conn: Any, user: uuid.UUID) -> uuid.UUID:
+        await harness.confirm_two_factor(mine, enrollment, code)
+        return await between(conn, user)
+
+    monkeypatch.setattr(harness.accounts, "_tenant_for", enrol_then_choose)
+
+    outcome = await harness.login_with_password("ana@example.com", PASSWORD)
+
+    assert outcome.session is None and outcome.attempt_id is not None
+    live = harness.su.execute(
+        "SELECT DISTINCT second_factor_method FROM m01_identity.refresh_tokens "
+        "WHERE user_id = %s AND NOT revoked",
+        (to_uuid(ana, "usr"),),
+    ).fetchall()
+    assert live == [("totp",)]
 
 
 async def test_remove_is_refused_while_the_callers_workspace_requires_two_factor(

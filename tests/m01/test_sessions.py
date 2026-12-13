@@ -882,7 +882,6 @@ async def test_an_owner_switches_into_their_own_suspended_workspace(
     factor where one is required, ``auth.step_up_required`` and nothing minted; with one, the
     token. The user is enrolled, so the refusal is the step-up and not the enrolment gate."""
     user, home = plant_member(su)
-    enrol(su, user)
     target, membership = plant_membership(
         su,
         user,
@@ -892,6 +891,7 @@ async def test_an_owner_switches_into_their_own_suspended_workspace(
         require_two_factor=require_two_factor,
     )
     minted = await service.start(user, home, auth_method="password")
+    enrol(su, user)
     assert minted.refresh_token is not None
     before = session_rows(su, user)
 
@@ -928,11 +928,11 @@ async def test_a_target_requiring_two_factor_refuses_without_a_factor_and_admits
     minted. With one: the token. Where nothing is required, no factor is needed. The user is
     enrolled throughout, so a refusal here is the step-up; the unenrolled case is the next test."""
     user, home = plant_member(su)
-    enrol(su, user)
     target, membership = plant_membership(
         su, user, role=role, publisher=publisher, require_two_factor=require_two_factor
     )
     minted = await service.start(user, home, auth_method="password")
+    enrol(su, user)
     assert minted.refresh_token is not None
     before = session_rows(su, user)
 
@@ -952,10 +952,10 @@ async def test_a_factor_on_another_family_of_the_same_user_does_not_count(
     """The factor is the presented family's, read under its lock: a step-up on the user's phone
     does not admit the laptop."""
     user, home = plant_member(su)
-    enrol(su, user)
     _, membership = plant_membership(su, user, require_two_factor=True)
     laptop = await service.start(user, home, auth_method="password")
     phone = await service.start(user, home, auth_method="password")
+    enrol(su, user)
     assert laptop.refresh_token is not None
     record_factor(su, phone.family_id)
 

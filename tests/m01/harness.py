@@ -986,9 +986,17 @@ class RealM01Harness:
         user = self._user_uuid(email)
         assert user is not None, email
         named = None if tenant is None else to_uuid(self.tenant(tenant), "ten")
-        session = self._session(await self.accounts._start(user, "password", tenant=named))
-        # An enrolled user's sign-in counts as presenting the factor, which is what A129 reads.
-        # Seeded rather than written by the login, because the writer is oaf-api#129's.
+        enrolled = self.su.execute(
+            "SELECT 1 FROM m01_identity.two_factor WHERE user_id = %s AND enrolled_at IS NOT NULL",
+            (user,),
+        ).fetchone()
+        # An enrolled user's sign-in counts as presenting the factor, which is what A129 reads:
+        # ``completeSecondFactor``'s, since no other login of an enrolled user mints (oaf-api#91).
+        session = self._session(
+            await self.accounts._start(
+                user, "password", tenant=named, second_factor="totp" if enrolled else None
+            )
+        )
         self.record_second_factor(email)
         return session
 

@@ -106,6 +106,13 @@ _FACTOR_REFUSAL: dict[FactorDemand, str] = {
 }
 
 
+class SecondFactorDue(Exception):
+    """``start`` minted nothing: the user is enrolled and this login presented no factor.
+
+    The login checked before the user enrolled and got here after. The caller answers it with the
+    same second step a login that began later gets."""
+
+
 def _digest(value: SecretStr) -> str:
     """The stored form of a refresh token: sha256 of the value, lowercase hex. Never the value."""
     return hashlib.sha256(value.get_secret_value().encode()).hexdigest()
@@ -459,12 +466,20 @@ class SessionService:
 
         ``second_factor_method`` is set by ``completeSecondFactor`` (oaf-api#228): the login itself
         presented the factor, so the family starts with ``second_factor_at = now()`` -- the same
-        transaction time as ``auth_time`` -- and that method. Every other login starts with none.
+        transaction time as ``auth_time`` -- and that method. Every other login starts with none,
+        and is refused with ``SecondFactorDue`` when the user is enrolled. That is read here, under
+        the user's lock, and not only by the login: ``confirmTwoFactorEnrollment`` holds the same
+        lock while it enrols and signs the user out everywhere else, so a login that checked just
+        before it cannot mint a sign-in just after it that nobody asked for a code.
         """
         async with no_tenant_transaction(self._engine) as conn:
             # Before anything is minted: a logout-everywhere holding this lock must not have a new
             # family appear behind the list it already enumerated.
             await conn.execute(self._LOCK_USER, {"user": str(user_id)})
+            if second_factor_method is None and (
+                (await conn.execute(self._IS_ENROLLED, {"user": user_id})).scalar()
+            ):
+                raise SecondFactorDue
             refresh, digest = self._new_refresh()
             row = (
                 await conn.execute(
@@ -483,6 +498,10 @@ class SessionService:
             access, expires_at = await self._mint_access(conn, row, tenant_id)
         return MintedSession(access, expires_at, refresh, row.family_id)
 
+    _IS_ENROLLED = text(
+        "SELECT EXISTS (SELECT 1 FROM m01_identity.two_factor "
+        "WHERE user_id = :user AND enrolled_at IS NOT NULL)"
+    )
     _INSERT_LOGIN = text(
         "INSERT INTO m01_identity.refresh_tokens "
         "(hash, user_id, family_id, last_tenant_id, idle_expires_at, absolute_expires_at, "

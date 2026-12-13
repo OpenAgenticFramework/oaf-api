@@ -82,13 +82,14 @@ enrolment-only costs nothing per request. A cached ``True`` is re-read on every 
 the gate lifts at the first request after ``confirmTwoFactorEnrollment`` -- or after the policy is
 turned off again -- rather than when the entry expires. A cached ``False`` cannot go stale into a
 hole: an enrolled operator becomes unenrolled only through A132, which revokes every session that
-user holds, and a revoked session is refused at its first data access whatever this cache says; and
-for the workspace policy a cached ``False`` is a session the grace exempts anyway, which stays
-exempt for as long as it lives. Only ``resolve(request)`` gates -- the public door,
+user holds, and a revoked session is refused at its first data access whatever this cache says. For
+the workspace policy a cached ``False`` can outlive its reason in one case: a member who removes
+their factor from another workspace, which does not require it, keeps a session here until the entry
+expires, a few seconds later, and is then held. Only ``resolve(request)`` gates -- the public door,
 including the routes the gateway forwards to ``oaf-auth`` (oaf-api#281), whose operation it reads
 through ``gateway.operation_of``. That covers a forwarded request **with a bearer** only: one that
-carries just the refresh cookie resolves to no caller here, so ``oaf-auth`` applies the same gate
-to the refresh family on its cookie-authenticated operations
+carries just the refresh cookie resolves to no caller here, so ``oaf-auth`` applies the same gate to
+the refresh family on its cookie-authenticated operations
 (``routes_auth._refuse_before_enrolment``).
 An internal call (``resolve_credential``) forwards a credential a public request already presented,
 and the enrolment flow itself makes such calls (M3's seal of the new seed).

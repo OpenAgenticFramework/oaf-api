@@ -66,6 +66,7 @@ from oaf_api.m01_identity.reset_token import admin_reset_membership
 from oaf_api.m01_identity.sessions import (
     MintedSession,
     RecordedOrigins,
+    SecondFactorDue,
     SessionService,
     ui_link,
 )
@@ -937,6 +938,20 @@ class AccountService:
             raise _err("platform.unavailable") from None
         return minted
 
+    async def _start_or_challenge(
+        self, user: uuid.UUID, method: str, *, enrolled: bool
+    ) -> MintedSession | SecondFactorChallenge:
+        """The session, or the second step for an enrolled user.
+
+        ``enrolled`` is what the login read. A user who enrolled since is caught by
+        ``SessionService.start`` and gets the same step."""
+        if not enrolled:
+            try:
+                return await self._start(user, method)
+            except SecondFactorDue:
+                pass
+        return await self._challenge(user, method)
+
     async def _challenge(self, user: uuid.UUID, method: str) -> SecondFactorChallenge:
         """The pending second step: a fresh attempt id, of which only the sha256 is kept."""
         token = secrets.token_urlsafe(32)
@@ -971,11 +986,9 @@ class AccountService:
             raise _err("auth.invalid_credentials")
         if user.email_verified_at is None:
             raise _err("auth.email_not_verified")
-        if user.two_factor:
-            # Checked only after the password verified and the address is verified, so an attempt
-            # id is never evidence about an account to someone without its password.
-            return await self._challenge(user.id, "password")
-        return await self._start(user.id, "password")
+        # Reached only after the password verified and the address is verified, so an attempt id is
+        # never evidence about an account to someone without its password.
+        return await self._start_or_challenge(user.id, "password", enrolled=user.two_factor)
 
     # --- the redirect handoff -------------------------------------------------------------------
 
@@ -1002,9 +1015,7 @@ class AccountService:
             raise _err("auth.handoff_invalid")
         if user.email_verified_at is None:
             raise _err("auth.email_not_verified")
-        if user.two_factor:
-            return await self._challenge(user.id, attempt.provider)
-        return await self._start(user.id, attempt.provider)
+        return await self._start_or_challenge(user.id, attempt.provider, enrolled=user.two_factor)
 
     # --- the second factor ----------------------------------------------------------------------
 
@@ -1181,6 +1192,9 @@ class AccountService:
         )
         verdict: Verdict = "admitted"
         async with no_tenant_transaction(self._engine) as conn:
+            # Before ``spend`` locks the factor row: the order ``confirmTwoFactorEnrollment`` and
+            # ``stepUp`` take them in.
+            await self._sessions.lock_user(conn, caller.user_id)
             still = (await conn.execute(_SESSION_OF, {"hash": digest})).first()
             if still is None or still.user_id != caller.user_id:
                 raise _err("auth.unauthenticated")  # signed out meanwhile
