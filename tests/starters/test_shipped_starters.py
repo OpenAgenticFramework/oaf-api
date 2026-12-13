@@ -27,6 +27,14 @@ MODEL = AgentModelChoice(provider_id="prv_1", model_name="m")
 PAGES = ["https://example.com/a", "https://www.example.org/"]
 VALUES: dict[str, dict[str, Any]] = {
     "newsletter": NEWSLETTER_VALUES,
+    "competitor-watch": {
+        "name": "Rivals",
+        "pages": PAGES,
+        "send_at": "07:30",
+        "time_zone": "America/Santiago",
+        "to": ["ana@example.com"],
+        "connection_id": "conn_1",
+    },
     "website-to-csv": {"name": "Shop", "pages": PAGES, "columns": ["Título {x}", "price"]},
     "lead-research": {
         "name": "Leads",

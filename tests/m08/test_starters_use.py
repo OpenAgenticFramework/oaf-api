@@ -89,8 +89,10 @@ async def test_each_starter_is_made_and_its_agent_publishes(
 ) -> None:
     ctx = await harness.context("t1", "session", "builder")
     given = dict(ALL_VALUES[slug])
-    if "connection_id" in given:
-        given["connection_id"] = harness.connections.add(ctx.actor.id, kind="http_api_key")
+    for field in SPECS[slug].starter.fields:
+        if field.kind == "connection":
+            kind = field.connection_kinds[0]
+            given[field.name] = harness.connections.add(ctx.actor.id, kind=kind)
     used = await starters(harness).use_starter(ctx, slug, given, "es")
     for agent_id in used.agent_ids:
         agent = await harness.agents.get_agent(ctx, agent_id)

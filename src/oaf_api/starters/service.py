@@ -27,6 +27,7 @@ from oaf_kernel.errors import ApiError
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
 from oaf_api.m08_workflows.types import WorkflowDraftChange
 from oaf_api.new_drafts import Agents, DraftAgent, DraftWorkflow, Made, Workflows, create_drafts
+from oaf_api.starters.competitor_watch import COMPETITOR_WATCH
 from oaf_api.starters.documents import DOCUMENTS
 from oaf_api.starters.lead_finder import LEAD_FINDER
 from oaf_api.starters.lead_research import LEAD_RESEARCH
@@ -49,6 +50,7 @@ log = logging.getLogger(__name__)
 
 STARTERS: tuple[StarterSpec, ...] = (
     NEWSLETTER,
+    COMPETITOR_WATCH,
     WEBSITE_CSV,
     LEAD_FINDER,
     LEAD_RESEARCH,
