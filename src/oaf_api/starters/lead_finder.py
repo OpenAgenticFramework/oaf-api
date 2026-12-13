@@ -102,12 +102,17 @@ STARTER = Starter(
 
 _CHOOSE = {
     "en": "The task names a kind of business. Reply with the categories from the list below that "
-    "mean that kind, at most 5, separated by commas, and nothing else. Choose the most exact ones. "
-    "A category that is only near it is not it: if none means that kind, reply: none\n\n",
+    "mean that kind, at most 5, separated by commas, and nothing else. Many places are listed only "
+    "under a wider category, so add the wider one when most of what it holds is that kind: for "
+    "gyms, sport.fitness with sport.fitness.gym; for Italian restaurants, only "
+    "catering.restaurant.italian. A category that is only near that kind is not it: if none means "
+    "it, reply: none\n\n",
     "es": "La tarea nombra un tipo de negocio. Responde con las categorías de la lista de abajo "
-    "que significan ese tipo, 5 como máximo, separadas por comas, y nada más. Elige las más "
-    "exactas. Una categoría que solo se le acerca no sirve: si ninguna significa ese tipo, "
-    "responde: none\n\n",
+    "que significan ese tipo, 5 como máximo, separadas por comas, y nada más. Muchos lugares están "
+    "solo en una categoría más amplia, así que agrega la más amplia cuando casi todo lo que "
+    "contiene es de ese tipo: para gimnasios, sport.fitness con sport.fitness.gym; para "
+    "restaurantes italianos, solo catering.restaurant.italian. Una categoría que solo se acerca a "
+    "ese tipo no sirve: si ninguna lo significa, responde: none\n\n",
 }
 _DESCRIPTION = {
     "en": "Finds businesses of one kind in some cities and saves them as one CSV file.",
