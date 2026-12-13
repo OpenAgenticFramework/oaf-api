@@ -41,8 +41,8 @@ whoever may read the workflow, cleared by whoever may edit it, and deleted with 
 that, and reads and deletes through ``workflow_memory_in`` and ``forget_workflow_in``. An agent's is
 listed and deleted with its notes, and never given to it unasked (``list_notes`` leaves it out).
 
-It does not read the agent's notes setting: giving an agent the memory tools is
-what turns it on. Notes are handed to the model unasked, and this is read only when a run asks.
+It does not read the agent's notes setting: giving an agent the memory tools is what turns it on.
+Notes are handed to the model unasked, and this is read only when a run asks.
 """
 
 import json

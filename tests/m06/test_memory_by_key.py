@@ -49,7 +49,7 @@ async def test_a_run_reaches_only_its_own_workflows_or_agents_memory(mh: MemoryH
     workflow = new_id("wf")
     run = await _run_of(mh, f"workflow:{workflow}:1")
     await mh.memory.save_memory(run, PAGE, "mine")
-    agent, owner = await mh.agent()
+    agent, owner = await mh.agent(notes=True)
     agent_run = await mh.run(agent, owner)
     strangers = (
         await _run_of(mh, f"workflow:{new_id('wf')}:1"),
@@ -61,9 +61,12 @@ async def test_a_run_reaches_only_its_own_workflows_or_agents_memory(mh: MemoryH
         await mh.memory.save_memory(stranger, PAGE, "theirs")
     assert (await mh.memory.read_memory(run, PAGE)).text == "mine"
     # An agent's is seen with its notes by a person, and not handed to the agent unasked.
+    await mh.memory.save_note(agent_run, agent, None, "a note")
     notes = (await mh.memory.list_agent_notes(owner, agent, None, PageParams())).items
-    assert [n.text for n in notes] == ["theirs"]
-    assert await mh.memory.list_notes(agent_run, agent, None) == []
+    assert {n.text for n in notes} == {"theirs", "a note"}
+    assert [n.text for n in await mh.memory.list_notes(agent_run, agent, None)] == ["a note"]
+    listed = await mh.memory.list_agent_notes(agent_run, agent, None, PageParams())
+    assert [n.text for n in listed.items] == ["a note"]
     # No owner, no memory: the assistant's run, a malformed scope, and a person.
     for ref in ("assistant:1", f"agent:{agent}:1", "workflow"):
         odd = await _run_of(mh, ref)
