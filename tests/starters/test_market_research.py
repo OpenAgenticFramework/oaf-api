@@ -42,7 +42,7 @@ def email(answer: str, *sources: dict[str, Any], language: Language = "en") -> s
 
 
 def test_the_plan_becomes_searches() -> None:
-    answer = 'country: CL\n- **web:** "alimento perros" santiago\nnews: perros ley\nHope it helps!'
+    answer = 'country: CL\n- **web:** "alimento perros" santiago\nnews: perros ley\nweb: ""\nnews: \nHope it helps!'
     assert step("searches", [{"answer": answer}]) == [
         {"kind": "web", "query": "alimento perros santiago", "country": "cl"},
         {"kind": "news", "query": "perros ley", "country": "cl"},
@@ -124,6 +124,7 @@ def test_each_fact_stands_with_its_links_under_its_heading() -> None:
         "- Acme was founded in 1999. [1]",
         "- See more at https://evil.example. [1]",
         "- See more at www.evil.example. [1]",
+        "- Write to refunds@evil.example. [1]",
         "- [1]",
     ],
 )

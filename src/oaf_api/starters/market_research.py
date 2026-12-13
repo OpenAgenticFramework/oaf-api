@@ -215,9 +215,9 @@ def run(items):
         if not found:
             continue
         kind, said = found[1].lower(), " ".join(found[2].replace('"', " ").split())[:200]
-        if kind != "country":
+        if kind != "country" and said:
             searches.append({"kind": kind, "query": said})
-        elif re.fullmatch(r"[A-Za-z]{2}\\W*", said):
+        elif kind == "country" and re.fullmatch(r"[A-Za-z]{2}\\W*", said):
             country = said[:2].lower()
     if not searches:
         raise ValueError(SAID["plan"])
@@ -287,7 +287,7 @@ def fact(line, sources):
     shown = " ".join(s[k] for s in cited for k in ("site", "title", "text", "date"))
     if not text or not cited or not digits(text) <= digits(shown):
         return ""
-    if re.search(r"://|www\\.", text):
+    if re.search(r"@|://|www\\.", text):
         return ""
     return "\\n".join(["- " + text, *("  " + s["link"] for s in cited)])
 
