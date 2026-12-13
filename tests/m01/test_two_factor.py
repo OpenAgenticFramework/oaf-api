@@ -807,6 +807,52 @@ async def test_enrolling_ends_the_other_sign_ins_the_gate_was_holding(
     assert await code_of(harness.switch(elsewhere, "A")) == "auth.step_up_required"
 
 
+async def test_enrolling_the_operator_ends_their_other_sign_ins_in_any_workspace(
+    harness: RealM01Harness,
+) -> None:
+    """The first-admin gate holds an unenrolled operator whatever the workspace's policy says, so
+    the operator's other sign-in ends even in a workspace that requires no two-factor."""
+    await harness.user("root@example.com", operator=True)
+    await harness.member("root@example.com", "A", "owner")
+    other = await harness.login("root@example.com", tenant="A")
+    mine = await harness.login("root@example.com", tenant="A")
+    held = await harness.http("listMembers", session=other)
+    assert held.error_code == "auth.two_factor_enrolment_required"
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+
+    await harness.confirm_two_factor(mine, enrollment, harness.totp("root@example.com"))
+
+    assert (await harness.http("listMembers", session=other)).status == 401
+    assert (await harness.http("listMembers", session=mine)).status == 200
+
+
+async def test_a_sign_in_made_while_the_enrolment_is_being_confirmed_is_not_spared(
+    harness: RealM01Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The policy is read before the enrolling transaction. Turned on, and signed in under, in
+    between: that sign-in is held by the gate, and the earlier "not required" must not spare it."""
+    await harness.member("ana@example.com", "A", "viewer")
+    mine = await harness.login("ana@example.com", tenant="A")
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+    read = harness.two_factor._not_held
+    since: list[Any] = []
+
+    async def read_then_turn_on(caller: Any) -> Any:
+        answer = await read(caller)
+        await harness.set_tenant("A", require_two_factor=True)
+        since.append(await harness.login("ana@example.com", tenant="A"))
+        return answer
+
+    monkeypatch.setattr(harness.two_factor, "_not_held", read_then_turn_on)
+
+    await harness.confirm_two_factor(mine, enrollment, harness.totp("ana@example.com"))
+
+    assert (await harness.http("listMembers", session=since[0])).status == 401
+    assert (await harness.http("listMembers", session=mine)).status == 200
+
+
 async def test_a_login_that_checked_before_the_enrolment_still_gets_the_second_step(
     harness: RealM01Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
