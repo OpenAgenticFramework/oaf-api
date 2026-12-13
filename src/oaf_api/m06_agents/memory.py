@@ -187,10 +187,13 @@ def _memory_owner(who: MemoryPrincipal) -> tuple[str, uuid.UUID, str]:
     owner, the owner's id, and the run's."""
     kind, _, rest = (who.run_version_ref or "").partition(":")
     owner = rest.partition(":")[0]
-    if who.run_id is not None and kind == "workflow":
-        return "workflow_id", to_uuid(owner, "wf"), who.run_id
-    if who.run_id is not None and kind == "agent" and owner == who.run_agent_id:
-        return "agent_id", to_uuid(owner, "agt"), who.run_id
+    try:
+        if who.run_id is not None and kind == "workflow":
+            return "workflow_id", to_uuid(owner, "wf"), who.run_id
+        if who.run_id is not None and kind == "agent" and owner == who.run_agent_id:
+            return "agent_id", to_uuid(owner, "agt"), who.run_id
+    except ApiError:
+        pass  # a scope that names no owner has no memory
     raise ApiError("auth.forbidden", status=403)
 
 
@@ -589,12 +592,13 @@ class PostgresMemory:
         except ApiError:
             raise ApiError("workflow.not_found", status=404) from None
         target = Target(ref=TargetRef(kind="workflow", id=workflow_id))
-        try:
-            await self._authorizer.authorize(ctx, action, target)
-        except ApiError as exc:
-            if exc.code == "auth.forbidden" and action != WORKFLOW_READ:
-                await self._authorizer.authorize(ctx, WORKFLOW_READ, target)
-            raise
+        for asked in (WORKFLOW_READ, action):
+            try:
+                await self._authorizer.authorize(ctx, asked, target)
+            except ApiError as exc:
+                if exc.code == "auth.forbidden" and asked == WORKFLOW_READ:
+                    raise ApiError("workflow.not_found", status=404) from None
+                raise
         return workflow
 
     # --- section 3: the public operations -----------------------------------------------------
