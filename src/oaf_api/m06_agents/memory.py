@@ -40,6 +40,9 @@ or an agent. No argument names an owner, so a run reaches no other's. A workflow
 whoever may read the workflow, cleared by whoever may edit it, and deleted with it: M8 decides
 that, and reads and deletes through ``workflow_memory_in`` and ``forget_workflow_in``. An agent's is
 listed and deleted with its notes, and never given to it unasked (``list_notes`` leaves it out).
+
+It does not read the agent's notes setting: giving an agent the memory tools is
+what turns it on. Notes are handed to the model unasked, and this is read only when a run asks.
 """
 
 import json

@@ -647,6 +647,7 @@ MemoryKey = Annotated[
     Field(
         min_length=1,
         max_length=200,
+        pattern=r"^[^\x00]+$",  # the database refuses a NUL
         description="The name the text is kept under, for example a page's address.",
     ),
 ]

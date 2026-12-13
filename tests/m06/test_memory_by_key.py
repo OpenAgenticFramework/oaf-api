@@ -9,8 +9,9 @@ import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.ids import new_id, to_uuid
 from oaf_kernel.pagination import PageParams
+from pydantic import TypeAdapter, ValidationError
 
-from oaf_api.m06_agents.types import MAX_MEMORY_CHARS, MAX_MEMORY_KEYS
+from oaf_api.m06_agents.types import MAX_MEMORY_CHARS, MAX_MEMORY_KEYS, MemoryKey
 from tests.m06.test_memory import MemoryHarness, _code, mh
 
 __all__ = ["mh"]
@@ -103,3 +104,11 @@ async def test_the_table_refuses_two_owners_and_a_key_on_a_thread(
             "VALUES (%s, %s, gen_random_uuid(), 'k', 'x', 'run_x')",
             (to_uuid(owner.tenant_id, "ten"), to_uuid(agent, "agt")),
         )
+
+
+def test_a_key_the_database_would_refuse_is_refused_as_input() -> None:
+    key = TypeAdapter(MemoryKey)
+    assert key.validate_python("https://a.example/?q=ñ\n") == "https://a.example/?q=ñ\n"
+    for bad in ("", "a\x00b", "x" * 201):
+        with pytest.raises(ValidationError):
+            key.validate_python(bad)
