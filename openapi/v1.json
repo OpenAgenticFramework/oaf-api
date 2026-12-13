@@ -18478,14 +18478,54 @@
         "title": "UseStarterRequest",
         "type": "object"
       },
+      "UsedAgent": {
+        "description": "An agent the starter's workflow uses, or the one it made. ``reused`` is whether the caller\nhad it already, the same as the one the starter would have made.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reused": {
+            "title": "Reused",
+            "type": "boolean"
+          },
+          "state": {
+            "enum": [
+              "draft",
+              "published"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state",
+          "reused"
+        ],
+        "title": "UsedAgent",
+        "type": "object"
+      },
       "UsedStarter": {
-        "description": "The drafts that were created. An agent in ``agent_ids`` is published before the workflow\nthat uses it can be tested.",
+        "description": "What was created. An agent whose ``state`` is ``draft`` is published before the workflow\nthat uses it can be tested. ``agent_ids`` is the ids of ``agents``.",
         "properties": {
           "agent_ids": {
             "items": {
               "type": "string"
             },
             "title": "Agent Ids",
+            "type": "array"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/UsedAgent"
+            },
+            "title": "Agents",
             "type": "array"
           },
           "workflow_id": {
@@ -18502,7 +18542,8 @@
         },
         "required": [
           "workflow_id",
-          "agent_ids"
+          "agent_ids",
+          "agents"
         ],
         "title": "UsedStarter",
         "type": "object"
