@@ -642,6 +642,8 @@ async def test_operations_admit_only_their_credential_kinds(
         "http_basic",
         "http_bearer",
         "imap_smtp",
+        "serpapi",
+        "yt2txt",
     }
     assert by_kind["github_token"].secret_fields == ["token"]
     assert by_kind["github_token"].can_enter_box is False

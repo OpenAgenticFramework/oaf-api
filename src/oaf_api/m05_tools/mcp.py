@@ -849,9 +849,15 @@ class McpServers:
         if url_host(url) not in row.secret_hosts:
             raise ApiError("connection.host_not_allowed", status=403)
         kind = self._kinds.get(row.kind)
-        if kind is None or kind.test is None or row.secret_id is None:
+        if (
+            kind is None
+            or kind.test is None
+            or kind.test.inject_encoding == "query"
+            or row.secret_id is None
+        ):
             # No platform-side way to carry this kind's secret (an OAuth kind before its
-            # consent and refresh land, imap_smtp), or no secret yet.
+            # consent and refresh land, imap_smtp, a key that goes in the query string), or no
+            # secret yet.
             raise ApiError("request.validation", status=400, details={"field": "connection_id"})
         return row
 

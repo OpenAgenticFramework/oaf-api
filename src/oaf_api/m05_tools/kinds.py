@@ -25,7 +25,8 @@ say yet:
 * ``test``: the one request ``testConnection`` makes (``M10.proxy_fetch``), and how the secret is
   added to it. ``basic_pair`` (``Basic base64(user:password)``) is a platform-side encoding only:
   the broker's encodings are ``raw`` and ``basic_x_access_token``, so ``http_basic`` has a test
-  and no broker route.
+  and no broker route. ``query`` (oaf-kernel#42) puts the key in the query string, under the name
+  ``inject_header`` gives, for a service that takes it nowhere else (``serpapi``).
 
 ``kernel_spec()`` is the kernel's ``ConnectionKind`` for a kind whose routes the kernel can expand
 by itself (``github_token``), so ``route_specs_for`` stays the one expansion of a fixed allowlist.
@@ -188,7 +189,13 @@ class KindTest(BaseModel):
     path: str = Field(pattern=r"^/")
     inject_header: str = Field(min_length=1)
     inject_scheme: str | None = None
-    inject_encoding: Literal["raw", "basic_pair"] = "raw"
+    inject_encoding: Literal["raw", "basic_pair", "query"] = "raw"
+
+    @model_validator(mode="after")
+    def _a_query_key_is_sent_as_it_is(self) -> "KindTest":
+        if self.inject_encoding == "query" and self.inject_scheme is not None:
+            raise ValueError("a key in the query string has no scheme")
+        return self
 
 
 class KindDefinition(BaseModel):

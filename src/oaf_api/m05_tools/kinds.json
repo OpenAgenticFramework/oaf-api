@@ -540,6 +540,101 @@
       "can_enter_box": false,
       "route_templates": [],
       "mail_routes": true
+    },
+    {
+      "kind": "serpapi",
+      "auth_method": "api_key",
+      "secret_kind": "api_key",
+      "secret_fields": [
+        "api_key"
+      ],
+      "settings": [],
+      "secret_hosts": [
+        "serpapi.com"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "serpapi",
+          "base_url": "https://serpapi.com",
+          "inject_header": "api_key",
+          "inject_scheme": null,
+          "inject_encoding": "query",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/search.json",
+              "query_keys": [
+                "engine",
+                "q",
+                "gl",
+                "hl",
+                "start",
+                "tbm"
+              ]
+            }
+          ]
+        }
+      ],
+      "test": {
+        "base_url": "https://serpapi.com",
+        "method": "GET",
+        "path": "/account.json",
+        "inject_header": "api_key",
+        "inject_scheme": null,
+        "inject_encoding": "query"
+      }
+    },
+    {
+      "kind": "yt2txt",
+      "auth_method": "api_key",
+      "secret_kind": "api_key",
+      "secret_fields": [
+        "api_key"
+      ],
+      "settings": [],
+      "secret_hosts": [
+        "yt2txt.com"
+      ],
+      "delivery": "brokered",
+      "mintable": false,
+      "can_enter_box": false,
+      "route_templates": [
+        {
+          "name": "yt2txt",
+          "base_url": "https://yt2txt.com",
+          "inject_header": "X-API-Key",
+          "inject_scheme": null,
+          "inject_encoding": "raw",
+          "allowed": [
+            {
+              "method": "GET",
+              "path": "/v1/jobs",
+              "query_keys": [
+                "limit"
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/v1/jobs/{id}"
+            },
+            {
+              "method": "POST",
+              "path": "/v1/transcribe"
+            }
+          ]
+        }
+      ],
+      "test": {
+        "base_url": "https://yt2txt.com",
+        "method": "GET",
+        "path": "/v1/account",
+        "inject_header": "X-API-Key",
+        "inject_scheme": null,
+        "inject_encoding": "raw"
+      }
     }
   ]
 }

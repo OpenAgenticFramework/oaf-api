@@ -50,6 +50,8 @@ EXPECTED = {
     "google_calendar": ("oauth_token_set", ["access_token", "refresh_token"]),
     "github_oauth": ("oauth_token_set", ["access_token", "refresh_token"]),
     "imap_smtp": ("username_password", ["username", "password"]),
+    "serpapi": ("api_key", ["api_key"]),
+    "yt2txt": ("api_key", ["api_key"]),
 }
 
 
@@ -153,6 +155,55 @@ async def test_an_http_bearers_route_and_test_send_the_bearer(
     assert [{k: v.get_secret_value() for k, v in h.items()} for h in sent] == [
         {"Authorization": f"Bearer {BEARER}"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "host", "test", "name", "encoding", "requests"),
+    [
+        ("serpapi", "serpapi.com", "/account.json", "api_key", "query", {"GET /search.json"}),
+        (
+            "yt2txt",
+            "yt2txt.com",
+            "/v1/account",
+            "X-API-Key",
+            "raw",
+            {"GET /v1/jobs", "GET /v1/jobs/{id}", "POST /v1/transcribe"},
+        ),
+    ],
+)
+async def test_a_service_kind_needs_only_its_key_and_sends_it_where_the_service_reads_it(
+    harness: RealConnectionsHarness,
+    kind: str,
+    host: str,
+    test: str,
+    name: str,
+    encoding: str,
+    requests: set[str],
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    body = CreateConnectionRequest(
+        name="Mine", kind=kind, secret=ConnectionSecret(api_key=SecretStr(NEW))
+    )
+    created = await harness.connections.create(ctx, body)
+    assert created.secret_hosts == [host]
+    run = await harness.run_context("t1", [created.id])
+    [route] = await harness.connections.route_specs(run, [created.id])
+    assert (route.route, route.base_url, route.inject_header, route.inject_encoding) == (
+        f"{created.id}.{kind}",
+        f"https://{host}",
+        name,
+        encoding,
+    )
+    assert {f"{a.method} {a.path}" for a in route.allowed or ()} == requests
+    assert (await harness.connections.test(ctx, created.id)).ok is True
+    vetted, sent = harness.egress.requests
+    # The test's own address never names the key: it travels apart, in the one field it belongs to.
+    assert vetted.url == sent.url == f"https://{host}{test}"
+    assert not vetted.injected_headers and not vetted.injected_query
+    placed, empty = sent.injected_headers, sent.injected_query
+    if encoding == "query":
+        placed, empty = empty, placed
+    assert {k: v.get_secret_value() for k, v in placed.items()} == {name: NEW} and not empty
 
 
 async def test_a_secret_stored_under_the_earlier_kind_still_works_and_is_replaced(

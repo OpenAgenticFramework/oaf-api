@@ -29,6 +29,7 @@ from oaf_kernel.errors import ApiError, install_error_handler
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 from oaf_kernel.testing.m05_tools import REFUSED_MCP_URLS
+from pydantic import SecretStr
 from sqlalchemy import text
 
 from oaf_api.m05_tools import mcp as mcp_module
@@ -43,6 +44,7 @@ from oaf_api.m05_tools.mcp import (
     tool_schema_validator,
 )
 from oaf_api.m05_tools.routes_mcp import mcp_router
+from oaf_api.m05_tools.types import ConnectionSecret, CreateConnectionRequest
 from tests.m05.harness import RealToolsHarness, http_key_request, mcp_json
 
 URL = "https://mcp.example.test/mcp"
@@ -889,3 +891,17 @@ def test_imported_schemas_are_validated_with_a_registry_that_fetches_nothing() -
         "properties": {"a": {"$ref": "#/$defs/q"}},
     }
     assert tool_schema_validator(local).is_valid({"a": "x"})
+
+
+async def test_a_key_that_goes_in_the_query_is_refused_before_any_request(
+    tools: RealToolsHarness,
+) -> None:
+    """oaf-api#116: an MCP server takes its credential in a header, which this kind has none of."""
+    ctx = await tools.context("t1", "session", "builder")
+    body = CreateConnectionRequest(
+        name="Search", kind="serpapi", secret=ConnectionSecret(api_key=SecretStr(KEY))
+    )
+    created = await tools.connections.create(ctx, body)
+    outcome = await tools.register_mcp(ctx, "https://serpapi.com/mcp", connection_id=created.id)
+    assert (outcome.error_code, outcome.status) == ("request.validation", 400)
+    assert tools.egress.requests == []
