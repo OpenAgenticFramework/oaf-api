@@ -23,7 +23,7 @@ import hashlib
 import logging
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from ipaddress import ip_address
@@ -469,8 +469,8 @@ class SessionService:
         transaction time as ``auth_time`` -- and that method. Every other login starts with none,
         and is refused with ``SecondFactorDue`` when the user is enrolled. That is read here, under
         the user's lock, and not only by the login: ``confirmTwoFactorEnrollment`` holds the same
-        lock while it enrols and signs the user out everywhere else, so a login that checked just
-        before it cannot mint a sign-in just after it that nobody asked for a code.
+        lock while it enrols and ends the sign-ins that presented no code, so a login that checked
+        just before it cannot mint another one just after it.
         """
         async with no_tenant_transaction(self._engine) as conn:
             # Before anything is minted: a logout-everywhere holding this lock must not have a new
@@ -965,25 +965,33 @@ class SessionService:
         )
 
     async def revoke_user_except(
-        self, conn: AsyncConnection, user_id: uuid.UUID, keep_family: uuid.UUID
+        self,
+        conn: AsyncConnection,
+        user_id: uuid.UUID,
+        keep_family: uuid.UUID,
+        *,
+        spare_tenants: Collection[uuid.UUID] = (),
     ) -> None:
         """Every refresh family of one user but ``keep_family``, each whole, on the caller's
         transaction.
 
-        ``changePassword`` and ``confirmTwoFactorEnrollment`` sign the user out everywhere else and
-        keep the sign-in that made the change. The locks are ``revoke_user``'s, in the same order;
-        the kept family is locked too, so a refresh racing this cannot slip a new family in
-        between.
+        ``changePassword`` signs the user out everywhere else and keeps the sign-in that changed it.
+        ``confirmTwoFactorEnrollment`` does the same but leaves the sign-ins that are in one of
+        ``spare_tenants``; one in any other tenant, or in none, is revoked. The locks are
+        ``revoke_user``'s, in the same order; the kept family is locked too, so a refresh racing
+        this cannot slip a new family in between.
         """
         await self.lock_user(conn, user_id)
         others = (
             await conn.execute(
                 text(
-                    "SELECT DISTINCT family_id FROM m01_identity.refresh_tokens "
+                    "SELECT family_id FROM m01_identity.refresh_tokens "
                     "WHERE user_id = :user AND family_id <> :keep AND NOT revoked "
+                    "GROUP BY family_id HAVING NOT COALESCE(bool_and("
+                    "last_tenant_id = ANY(CAST(:spare AS uuid[]))), false) "
                     "ORDER BY family_id"
                 ),
-                {"user": user_id, "keep": keep_family},
+                {"user": user_id, "keep": keep_family, "spare": list(spare_tenants)},
             )
         ).fetchall()
         for family in others:

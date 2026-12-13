@@ -22,8 +22,8 @@ start is unknown rather than a policy that is off. The upgrade backfills those r
 and the body below treats a NULL start under an on flag as "since always" rather than as "never":
 the one that fails open is the reading that keeps the defect this ticket removes.
 
-The backfill lifts ``FORCE`` for its one statement and puts it back in the same transaction, as
-``m06_agents/frozen_backfill.py`` does: the migrate login owns the table but carries no tenant, so
+The backfill lifts ``FORCE`` for its one statement and puts it back in the same transaction, as the
+release generation backfill does: the migrate login owns the table but carries no tenant, so
 under a forced wall the ``UPDATE`` matches no row, raises nothing, and leaves every member already
 signed in to such a workspace cut off at once.
 

@@ -176,9 +176,14 @@ _COOKIE_LOCKED = text(
 )
 _IS_OPERATOR = text("SELECT EXISTS (SELECT 1 FROM m01_identity.operators WHERE user_id = :user)")
 _OWNS_PUBLISHER = text("SELECT oaf.owns_a_publisher_tenant()")
+_SIGNED_IN_TENANTS = text(
+    "SELECT DISTINCT last_tenant_id FROM m01_identity.refresh_tokens "
+    "WHERE user_id = :user AND NOT revoked AND last_tenant_id IS NOT NULL"
+)
 # ``removeTwoFactor``'s third refusal (oaf-api#91): the caller's own workspace requires a second
 # factor of its members. Asked of the tenant the caller's credential is scoped to, under that
 # credential, so the definer reads the policy of the workspace the caller is actually in.
+# ``confirmTwoFactorEnrollment`` asks it of each workspace the user is signed in to.
 _TENANT_POLICY = text("SELECT require_two_factor FROM oaf.tenant_two_factor_policy(:tenant)")
 
 
@@ -438,11 +443,12 @@ class TwoFactorService:
     ) -> None:
         """A code from the pending seed enrols it and counts as presenting the factor now.
 
-        **The user's other sign-ins are revoked** (oaf-api#91). They began before there was a
-        factor, so none of them presented one, and the enrolment gate asks only whether the user is
-        enrolled: a sign-in made with a stolen password and held at the gate would otherwise be let
-        through by the owner of the account enrolling somewhere else. Each signs in again, with a
-        code. This sign-in is kept.
+        **The user's other sign-ins in a workspace that requires two-factor are revoked**
+        (oaf-api#91). They began before there was a factor, so none of them presented one, and the
+        enrolment gate asks only whether the user is enrolled: a sign-in made with a stolen password
+        and held at the gate would otherwise be let through by the owner of the account enrolling
+        somewhere else. Each signs in again, with a code. A sign-in in a workspace that does not
+        require it stays: entering one that does asks it for a step-up.
         """
         caller = await self.caller(access_token)
         opened = await self._check.seed_of(caller.user_id, enrolled=False)
@@ -455,6 +461,7 @@ class TwoFactorService:
             current = opened
         else:
             current = None  # a stale or unknown enrolment id: the code is wrong, and counted
+        spare = await self._tenants_not_requiring(caller)
         async with no_tenant_transaction(self._engine) as conn:
             # Before ``spend`` locks the factor row, which a step-up takes after its family's lock.
             await self._sessions.lock_user(conn, caller.user_id)
@@ -466,9 +473,32 @@ class TwoFactorService:
                 if caller.family_id is None:
                     await self._sessions.revoke_user(conn, caller.user_id)
                 else:
-                    await self._sessions.revoke_user_except(conn, caller.user_id, caller.family_id)
+                    await self._sessions.revoke_user_except(
+                        conn, caller.user_id, caller.family_id, spare_tenants=spare
+                    )
         if verdict != "admitted":
             raise await self._check.failed(caller.user_id, "confirmTwoFactorEnrollment", verdict)
+
+    async def _tenants_not_requiring(self, caller: Caller) -> set[uuid.UUID]:
+        """The tenants the user is signed in to whose policy answers that it needs no factor.
+
+        Read before the enrolling transaction, because the policy is asked under the caller's own
+        session. That is safe because the answer is only ever used to **spare**: a tenant that is
+        missing here -- no answer, or a sign-in that appeared since -- has its sign-ins revoked.
+        """
+        async with no_tenant_transaction(self._engine) as conn:
+            tenants = (
+                (await conn.execute(_SIGNED_IN_TENANTS, {"user": caller.user_id})).scalars().all()
+            )
+        spare: set[uuid.UUID] = set()
+        async with scope_transaction(
+            self._engine, caller.credential_hash, from_uuid(caller.tenant_id, "ten")
+        ) as (conn, _kind):
+            for tenant in tenants:
+                policy = (await conn.execute(_TENANT_POLICY, {"tenant": tenant})).first()
+                if policy is not None and policy.require_two_factor is False:
+                    spare.add(tenant)
+        return spare
 
     async def remove(self, access_token: SecretStr, code: str) -> None:
         """Delete the factor, after a good code. Refused first, whatever the code, for the

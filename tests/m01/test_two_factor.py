@@ -770,20 +770,23 @@ async def test_remove_is_refused_for_an_owner_of_a_suspended_publisher(
     assert factor_row(harness, "ana@example.com") is None
 
 
-async def test_enrolling_signs_the_user_out_of_every_other_sign_in(
+async def test_enrolling_ends_the_other_sign_ins_the_gate_was_holding(
     harness: RealM01Harness,
 ) -> None:
     """oaf-api#91. A sign-in made with a stolen password is held at the enrolment gate of a
     workspace that requires two-factor. The gate asks whether the **user** is enrolled, so without
     this the owner of the account enrolling on their own device would let the other one through
     with no code ever presented. The other sign-in ends, both halves of it; the one that enrolled
-    carries on, and so does another user's."""
+    carries on, and so do another user's and Ana's own in a workspace that does not require a
+    factor, which is asked for a code when it tries to enter the one that does."""
     await harness.member("ana@example.com", "A", "viewer")
     await harness.member("bo@example.com", "B", "viewer")
     await harness.set_tenant("A", require_two_factor=True)
     other = await harness.login("ana@example.com", tenant="A")
     mine = await harness.login("ana@example.com", tenant="A")
     bo = await harness.login("bo@example.com", tenant="B")
+    await harness.member("ana@example.com", "B", "viewer")
+    elsewhere = await harness.login("ana@example.com", tenant="B")
     assert (await harness.http("listMembers", session=other)).status == 403
     away_from_a_step_boundary()
     enrollment = await harness.start_two_factor(mine)
@@ -800,14 +803,16 @@ async def test_enrolling_signs_the_user_out_of_every_other_sign_in(
     assert (await harness.http("listMembers", session=mine)).status == 200
     assert (await harness.refresh(mine)).session.access_token.get_secret_value()
     assert (await harness.http("listMembers", session=bo)).status == 200
+    assert (await harness.http("listMembers", session=elsewhere)).status == 200
+    assert await code_of(harness.switch(elsewhere, "A")) == "auth.step_up_required"
 
 
 async def test_a_login_that_checked_before_the_enrolment_still_gets_the_second_step(
     harness: RealM01Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """oaf-api#91. The login reads "not enrolled", then the owner enrols and is signed out
-    everywhere else, then the login goes to mint: it must not leave a sign-in that never presented
-    a code. Driven in that order by enrolling at the login's own step in between."""
+    """oaf-api#91. The login reads "not enrolled", then the owner enrols and the sign-ins
+    being held are ended, then the login goes to mint: it must not leave a sign-in that never
+    presented a code. Driven in that order by enrolling at the login's own step in between."""
     ana = await harness.user("ana@example.com")
     await harness.member("ana@example.com", "A", "viewer")
     mine = await harness.login("ana@example.com", tenant="A")
