@@ -74,6 +74,8 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from oaf_api.m06_agents.types import WorkflowMemoryEntry
+
 __all__ = [
     "DEFAULT_WORKFLOW_IMAGE_VERSION",
     "LOCK_LIFECYCLE",
@@ -173,7 +175,13 @@ class AgentPins(Protocol):
         self, conn: AsyncConnection, ctx: TenantContext, referrer: AgentReferrer
     ) -> None: ...
 
-    async def forget_workflow_in(self, conn: AsyncConnection, workflow_id: str) -> None: ...
+    async def workflow_memory_in(
+        self, conn: AsyncConnection, workflow_id: str
+    ) -> list[WorkflowMemoryEntry]: ...
+
+    async def forget_workflow_in(
+        self, conn: AsyncConnection, workflow_id: str, key: str | None = None
+    ) -> None: ...
 
     async def newer_versions(
         self, ctx: TenantContext, refs: list[AgentVersionRef]

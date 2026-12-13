@@ -10,7 +10,7 @@ from oaf_kernel.context import TenantContext
 from oaf_kernel.ids import new_id, to_uuid
 from oaf_kernel.pagination import PageParams
 
-from oaf_api.m06_agents.types import MAX_MEMORY_CHARS, MAX_MEMORY_KEYS, MEMORY_PREVIEW_CHARS
+from oaf_api.m06_agents.types import MAX_MEMORY_CHARS, MAX_MEMORY_KEYS
 from tests.m06.test_memory import MemoryHarness, _code, mh
 
 __all__ = ["mh"]
@@ -27,17 +27,6 @@ async def _run_of(h: MemoryHarness, ref: str, tenant: str = "t1") -> TenantConte
         (to_uuid(run.tenant_id, "ten"), to_uuid(run.actor.id, "run"), ref),
     )
     return run
-
-
-async def _workflow(h: MemoryHarness, owner: TenantContext) -> str:
-    """A workflow as M1 knows it: what decides who may read and edit it."""
-    workflow = new_id("wf")
-    h.su.execute(
-        "INSERT INTO m01_identity.resources (tenant_id, kind, id, created_by) "
-        "VALUES (%s, 'workflow', %s, %s)",
-        (to_uuid(owner.tenant_id, "ten"), workflow, to_uuid(owner.actor.id, "usr")),
-    )
-    return workflow
 
 
 async def test_a_later_run_reads_what_an_earlier_one_saved(mh: MemoryHarness) -> None:
@@ -99,36 +88,6 @@ async def test_two_runs_saving_one_key_at_once_both_succeed(mh: MemoryHarness) -
     runs = [await _run_of(mh, f"workflow:{workflow}:1") for _ in range(5)]
     await asyncio.gather(*(mh.memory.save_memory(r, PAGE, str(n)) for n, r in enumerate(runs)))
     assert (await mh.memory.read_memory(runs[0], PAGE)).text in {"0", "1", "2", "3", "4"}
-
-
-async def test_people_see_and_clear_a_workflows_memory(mh: MemoryHarness) -> None:
-    owner = await mh.context("t1", "session", "owner")
-    workflow = await _workflow(mh, owner)
-    run = await _run_of(mh, f"workflow:{workflow}:1")
-    for key, words in (("a", "x" * (MEMORY_PREVIEW_CHARS + 5)), ("b", "two"), ("c", "three")):
-        await mh.memory.save_memory(run, key, words)
-    seen = (await mh.memory.list_workflow_memory(owner, workflow)).items
-    assert [(e.key, len(e.preview), e.characters, e.run_id) for e in seen] == [
-        ("c", 5, 5, run.actor.id),
-        ("b", 3, 3, run.actor.id),
-        ("a", MEMORY_PREVIEW_CHARS, MEMORY_PREVIEW_CHARS + 5, run.actor.id),
-    ]
-    stranger = await mh.context("t2", "session", "owner")
-    viewer = await mh.context("t1", "session", "viewer")
-    for who in (stranger, viewer):
-        assert await _code(mh.memory.clear_workflow_memory(who, workflow, None)) in {
-            "workflow.not_found",
-            "auth.forbidden",
-        }
-    assert await _code(mh.memory.list_workflow_memory(stranger, workflow)) == "workflow.not_found"
-    assert await _code(mh.memory.list_workflow_memory(owner, "wf_x")) == "workflow.not_found"
-    await mh.memory.clear_workflow_memory(owner, workflow, "b")
-    assert [e.key for e in (await mh.memory.list_workflow_memory(owner, workflow)).items] == [
-        "c",
-        "a",
-    ]
-    await mh.memory.clear_workflow_memory(owner, workflow, None)
-    assert (await mh.memory.list_workflow_memory(owner, workflow)).items == []
 
 
 @pytest.mark.parametrize("columns", ["agent_id, workflow_id", "agent_id, thread_id"])

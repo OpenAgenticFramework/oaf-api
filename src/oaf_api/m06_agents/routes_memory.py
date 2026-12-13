@@ -10,8 +10,7 @@ box with its own credential: they reach only that run's own thread and its own a
 what is ``PostgresMemory``'s, from the credential alone.
 
 ``readMemory`` and ``saveMemory`` (oaf-api#112) are a run's too and name no owner: they reach the
-memory of the workflow or agent the run runs. ``listWorkflowMemory`` and ``clearWorkflowMemory`` are
-a person's.
+memory of the workflow or agent the run runs. What a person does with a workflow's memory is M8's.
 """
 
 from typing import Annotated
@@ -33,7 +32,6 @@ from oaf_api.m06_agents.types import (
     SaveMemoryRequest,
     ThreadMessagePage,
     ThreadPage,
-    WorkflowMemory,
 )
 
 __all__ = ["memory_router"]
@@ -43,11 +41,10 @@ Params = Annotated[PageParams, Depends(page_params)]
 AgentIdPath = Annotated[str, Field(max_length=80)]
 ThreadIdPath = Annotated[str, Field(max_length=80)]
 NoteIdPath = Annotated[str, Field(max_length=80)]
-WorkflowIdPath = Annotated[str, Field(max_length=80)]
 
 
 def memory_router(memory: PostgresMemory) -> APIRouter:
-    """The eleven memory operations, mounted under ``/v1``."""
+    """The nine memory operations, mounted under ``/v1``."""
     router = APIRouter(tags=["agents"])
 
     @router.post(
@@ -141,26 +138,5 @@ def memory_router(memory: PostgresMemory) -> APIRouter:
         """Keep a text under a key for the next runs of this run's workflow or agent, in place of
         what was there. For a run only."""
         return await memory.save_memory(ctx, body.key, body.text)
-
-    @router.get(
-        "/workflows/{workflow_id}/memory",
-        operation_id="listWorkflowMemory",
-        response_model=WorkflowMemory,
-    )
-    async def list_workflow_memory(ctx: Ctx, workflow_id: WorkflowIdPath) -> WorkflowMemory:
-        """Everything a workflow remembers between its runs, newest first."""
-        return await memory.list_workflow_memory(ctx, workflow_id)
-
-    @router.delete(
-        "/workflows/{workflow_id}/memory", operation_id="clearWorkflowMemory", status_code=204
-    )
-    async def clear_workflow_memory(
-        ctx: Ctx,
-        workflow_id: WorkflowIdPath,
-        key: Annotated[MemoryKey | None, Query()] = None,
-    ) -> Response:
-        """Make a workflow forget one key, or everything when no key is given."""
-        await memory.clear_workflow_memory(ctx, workflow_id, key)
-        return Response(status_code=204)
 
     return router

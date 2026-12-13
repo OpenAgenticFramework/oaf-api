@@ -37,7 +37,8 @@ credential and hold the owner rule in SQL (``0002_threads``, ``0010_memory``).
 **Memory under a key** (oaf-api#112) is one text for each key of one owner, kept in ``notes`` too.
 The owner is what the run runs, read from its scope: a workflow, whose quick-agent steps share it,
 or an agent. No argument names an owner, so a run reaches no other's. A workflow's is shown to
-whoever may read the workflow, cleared by whoever may edit it, and deleted with it. An agent's is
+whoever may read the workflow, cleared by whoever may edit it, and deleted with it: M8 decides
+that, and reads and deletes through ``workflow_memory_in`` and ``forget_workflow_in``. An agent's is
 listed and deleted with its notes, and never given to it unasked (``list_notes`` leaves it out).
 """
 
@@ -47,7 +48,7 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from oaf_kernel.context import CredentialKind, TenantContext
-from oaf_kernel.contracts.m01_identity import Target, TargetRef
+from oaf_kernel.contracts.m01_identity import Target
 from oaf_kernel.contracts.m06_agents import (
     MemorySettings,
     Note,
@@ -76,8 +77,6 @@ from oaf_api.m06_agents.types import (
     ThreadMessage,
     ThreadMessagePage,
     ThreadPage,
-    WorkflowMemory,
-    WorkflowMemoryEntry,
 )
 
 __all__ = ["MEMORY_TURNS", "MemoryAuthorizes", "MemoryPrincipal", "PostgresMemory"]
@@ -87,8 +86,6 @@ __all__ = ["MEMORY_TURNS", "MemoryAuthorizes", "MemoryPrincipal", "PostgresMemor
 MEMORY_TURNS = 200
 
 NOTE_DELETE = "note.delete"
-WORKFLOW_READ = "workflow.read"
-WORKFLOW_EDIT = "workflow.edit"
 
 _PERSON: frozenset[CredentialKind] = frozenset({"session", "api_key"})
 _PERSON_OR_RUN: frozenset[CredentialKind] = frozenset({"session", "api_key", "run"})
@@ -537,69 +534,6 @@ class PostgresMemory:
                 },
             )
         return SavedMemory(key=key, saved_at=saved_at)
-
-    async def list_workflow_memory(self, ctx: TenantContext, workflow_id: str) -> WorkflowMemory:
-        """``listWorkflowMemory``: for whoever may read the workflow."""
-        _admit(ctx, _PERSON)
-        workflow = await self._allowed_workflow(ctx, WORKFLOW_READ, workflow_id)
-        async with scoped_transaction(self._engine, ctx) as conn:
-            rows = (
-                await conn.execute(
-                    text(
-                        f"SELECT key, left(text, {MEMORY_PREVIEW_CHARS}) AS preview, "
-                        "length(text) AS characters, run_id, created_at "
-                        f"FROM {SCHEMA}.notes WHERE workflow_id = :w ORDER BY created_at DESC, key"
-                    ),
-                    {"w": workflow},
-                )
-            ).all()
-        return WorkflowMemory(
-            items=[
-                WorkflowMemoryEntry(
-                    key=r.key,
-                    preview=r.preview,
-                    characters=r.characters,
-                    run_id=r.run_id,
-                    saved_at=r.created_at,
-                )
-                for r in rows
-            ]
-        )
-
-    async def clear_workflow_memory(
-        self, ctx: TenantContext, workflow_id: str, key: str | None
-    ) -> None:
-        """``clearWorkflowMemory``: one key, or all of them, for whoever may edit the workflow.
-        A key that is not there is already cleared."""
-        _admit(ctx, _PERSON)
-        workflow = await self._allowed_workflow(ctx, WORKFLOW_EDIT, workflow_id)
-        async with scoped_transaction(self._engine, ctx) as conn:
-            await conn.execute(
-                text(
-                    f"DELETE FROM {SCHEMA}.notes WHERE workflow_id = :w"
-                    + ("" if key is None else " AND key = :k")
-                ),
-                {"w": workflow} if key is None else {"w": workflow, "k": key},
-            )
-
-    async def _allowed_workflow(
-        self, ctx: TenantContext, action: str, workflow_id: str
-    ) -> uuid.UUID:
-        """The workflow's id once the caller may do ``action`` to it, worded as M8 words it:
-        ``workflow.not_found`` to whoever may not read it."""
-        try:
-            workflow = to_uuid(workflow_id, "wf")
-        except ApiError:
-            raise ApiError("workflow.not_found", status=404) from None
-        target = Target(ref=TargetRef(kind="workflow", id=workflow_id))
-        for asked in (WORKFLOW_READ, action):
-            try:
-                await self._authorizer.authorize(ctx, asked, target)
-            except ApiError as exc:
-                if exc.code == "auth.forbidden" and asked == WORKFLOW_READ:
-                    raise ApiError("workflow.not_found", status=404) from None
-                raise
-        return workflow
 
     # --- section 3: the public operations -----------------------------------------------------
 

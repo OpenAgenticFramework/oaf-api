@@ -614,9 +614,10 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     # their own test names the other tenant's workflow.
     "listWorkflowTests": 404,
     "listWorkflowTestResults": 404,
-    # oaf-api#112: readMemory is a run's alone; listWorkflowMemory took the victim's tenant id as
-    # its workflow_id (workflow.not_found), and its own test names the other tenant's workflow.
-    "readMemory": 403,
+    # oaf-api#112: readMemory names no object and is a run's alone (the sweep gives it no key;
+    # tests/m06/test_memory_by_key.py has a person refused). listWorkflowMemory took the victim's
+    # tenant id as its workflow_id (workflow.not_found); its own test names their workflow.
+    "readMemory": 422,
     "listWorkflowMemory": 404,
     # oaf-api#59: took the victim's tenant id as its workflow_id (workflow.not_found); its own
     # test names the other tenant's workflow, which has a planted sample.

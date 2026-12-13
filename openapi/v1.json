@@ -39145,7 +39145,7 @@
         },
         "summary": "Clear Workflow Memory",
         "tags": [
-          "agents"
+          "workflows"
         ]
       },
       "get": {
@@ -39197,7 +39197,7 @@
         },
         "summary": "List Workflow Memory",
         "tags": [
-          "agents"
+          "workflows"
         ]
       }
     },
