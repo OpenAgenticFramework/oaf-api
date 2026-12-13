@@ -49,6 +49,7 @@ from oaf_kernel.contracts.m01_identity import RunScope
 from oaf_kernel.contracts.m02_tenancy import ACTIONS as M02_ACTIONS
 from oaf_kernel.contracts.m05_tools import (
     AssignmentTarget,
+    ConnectionAssignment,
     NewerTool,
     PinnedTool,
     ToolDescriptor,
@@ -211,6 +212,22 @@ class StubWorkflowConnections:
         self.kinds: dict[str, str] = {}
         #: Every ``usable_kinds`` call: the credential kind M8 sent M5, and the connections.
         self.read: list[tuple[CredentialKind, list[str]]] = []
+        #: What ``assign_connection`` was asked and allowed, and whether it allows.
+        self.assigned: list[tuple[str, AssignmentTarget]] = []
+        self.may_assign = True
+
+    async def assign_connection(
+        self, ctx: TenantContext, connection_id: str, target: AssignmentTarget
+    ) -> ConnectionAssignment:
+        if not self.may_assign:
+            raise ApiError("connection.assign_forbidden", status=403)
+        self.assigned.append((connection_id, target))
+        return ConnectionAssignment(
+            target_kind=target.target_kind,
+            target_id=target.target_id,
+            assigned_by=ctx.actor.id,
+            assigned_at=datetime.now(UTC),
+        )
 
     async def usable_kinds(self, ctx: TenantContext, connection_ids: list[str]) -> dict[str, str]:
         self.read.append((ctx.credential, list(connection_ids)))

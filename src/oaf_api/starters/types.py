@@ -20,6 +20,8 @@ from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
 __all__ = [
     "AgentDraft",
     "Built",
+    "KeyConnection",
+    "KeyRequest",
     "Language",
     "LocalText",
     "Starter",
@@ -45,6 +47,33 @@ class LocalText(BaseModel):
     es: str = Field(min_length=1)
 
 
+class KeyRequest(BaseModel):
+    """One exact request a new connection is allowed to make."""
+
+    model_config = ConfigDict(frozen=True)
+
+    method: str = "GET"
+    path: str
+    query_keys: tuple[str, ...] = ()
+
+
+class KeyConnection(BaseModel):
+    """What a person's new connection to one outside service needs besides their own key, so the
+    page asks for the key alone (oaf-api#110)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    #: The service's name, and the new connection's.
+    service: str
+    #: Where a person gets their key.
+    key_url: str
+    kind: str = "http_api_key"
+    base_url: str
+    header_name: str
+    #: The first ``GET`` is also the connection's test, so it takes no query.
+    limits: tuple[KeyRequest, ...]
+
+
 class StarterField(BaseModel):
     """One blank of the form."""
 
@@ -59,6 +88,9 @@ class StarterField(BaseModel):
     max_items: int | None = None
     #: The connection kinds a ``connection`` field accepts.
     connection_kinds: tuple[str, ...] = ()
+    #: For one outside service: how to make the connection from a key. A connection that fits the
+    #: field has the same ``base_url``.
+    key_connection: KeyConnection | None = None
 
 
 class Starter(BaseModel):

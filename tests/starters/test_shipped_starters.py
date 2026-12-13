@@ -34,6 +34,12 @@ VALUES: dict[str, dict[str, Any]] = {
         "offer": "Boxes for {small} shops",
         "good_fit": ["Sells online", "Ships parcels"],
     },
+    "lead-finder": {
+        "name": "Dentists",
+        "business": "dentists {near} us",
+        "cities": ["Austin, Texas", "Valparaíso, Chile"],
+        "connection_id": "conn_1",
+    },
     "seo-check": {"name": "Our site", "pages": PAGES},
     "answers-from-documents": {"name": "Help desk", "about": "returns {and} manuals"},
 }
@@ -43,7 +49,8 @@ SPECS = {spec.starter.slug: spec for spec in STARTERS}
 def built(slug: str, language: Language = "en", **change: Any) -> Built:
     spec = SPECS[slug]
     checked = check_values(spec.starter, {**VALUES[slug], **change})
-    return spec.build(checked, {"connection_id": "gmail"}, MODEL, language, None)
+    kinds = {f.name: f.connection_kinds[0] for f in spec.starter.fields if f.connection_kinds}
+    return spec.build(checked, kinds, MODEL, language, None)
 
 
 def graph_of(made: Built) -> WorkflowGraph:

@@ -17,12 +17,18 @@ from typing import Any, Protocol
 
 from oaf_kernel.context import CredentialKind, TenantContext
 from oaf_kernel.contracts.m04_providers import ModelDefaults
+from oaf_kernel.contracts.m05_tools import (
+    RESTRICTED_CONNECTION_KINDS,
+    AssignmentTarget,
+    ConnectionAssignment,
+)
 from oaf_kernel.errors import ApiError
 
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
 from oaf_api.m08_workflows.types import WorkflowDraftChange
 from oaf_api.new_drafts import Agents, DraftAgent, DraftWorkflow, Made, Workflows, create_drafts
 from oaf_api.starters.documents import DOCUMENTS
+from oaf_api.starters.lead_finder import LEAD_FINDER
 from oaf_api.starters.lead_research import LEAD_RESEARCH
 from oaf_api.starters.newsletter import NEWSLETTER
 from oaf_api.starters.seo_check import SEO_CHECK
@@ -44,6 +50,7 @@ log = logging.getLogger(__name__)
 STARTERS: tuple[StarterSpec, ...] = (
     NEWSLETTER,
     WEBSITE_CSV,
+    LEAD_FINDER,
     LEAD_RESEARCH,
     SEO_CHECK,
     DOCUMENTS,
@@ -71,6 +78,10 @@ class Connections(Protocol):
     async def usable_kinds(
         self, ctx: TenantContext, connection_ids: list[str]
     ) -> dict[str, str]: ...
+
+    async def assign_connection(
+        self, ctx: TenantContext, connection_id: str, target: AssignmentTarget
+    ) -> ConnectionAssignment: ...
 
 
 class Models(Protocol):
@@ -157,6 +168,21 @@ class Starters:
         made: Made = await create_drafts(
             self._agents, self._workflows, ctx, new_agents, new_workflows
         )
-        return UsedStarter(
-            workflow_id=made.workflows.get(_WORKFLOW), agent_ids=list(made.agents.values())
-        )
+        workflow_id = made.workflows.get(_WORKFLOW)
+        if workflow_id is not None:
+            restricted = [n for n, kind in kinds.items() if kind in RESTRICTED_CONNECTION_KINDS]
+            await self._assign(ctx, [checked[name] for name in restricted], workflow_id)
+        return UsedStarter(workflow_id=workflow_id, agent_ids=list(made.agents.values()))
+
+    async def _assign(
+        self, ctx: TenantContext, connection_ids: list[str], workflow_id: str
+    ) -> None:
+        """Let the new workflow use the keys the person picked for it. Only a key's creator or an
+        admin may; for anyone else the drafts stand, and the workflow's page says what is missing
+        when they test it."""
+        target = AssignmentTarget(target_kind="workflow", target_id=workflow_id)
+        for connection_id in connection_ids:
+            try:
+                await self._connections.assign_connection(ctx, connection_id, target)
+            except ApiError as refused_by_tools:
+                log.info("a starter's connection was not assigned: %s", refused_by_tools.code)
