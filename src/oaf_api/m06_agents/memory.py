@@ -33,6 +33,16 @@ credential and hold the owner rule in SQL (``0002_threads``, ``0010_memory``).
 ``version_ref``); for ``createThread``, the agent's current published version. Conversation off:
 ``open_thread`` answers ``None`` and ``createThread`` ``agent.memory_off``. Notes off:
 ``save_note`` is ``agent.notes_off`` and ``list_notes`` for a run is empty.
+
+**Memory under a key** (oaf-api#112) is one text for each key of one owner, kept in ``notes`` too.
+The owner is what the run runs, read from its scope: a workflow, whose quick-agent steps share it,
+or an agent. No argument names an owner, so a run reaches no other's. A workflow's is shown to
+whoever may read the workflow, cleared by whoever may edit it, and deleted with it: M8 decides
+that, and reads and deletes through ``workflow_memory_in`` and ``forget_workflow_in``. An agent's is
+listed and deleted with its notes, and never given to it unasked (``list_notes`` leaves it out).
+
+It does not read the agent's notes setting: giving an agent the memory tools is what turns it on.
+Notes are handed to the model unasked, and this is read only when a run asks.
 """
 
 import json
@@ -60,8 +70,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from oaf_api.m06_agents.service import READ, SCHEMA, _keyset, _target
 from oaf_api.m06_agents.types import (
     MAX_APPEND_MESSAGES,
+    MAX_MEMORY_CHARS,
+    MAX_MEMORY_KEYS,
     MAX_NOTE_CHARS,
+    MEMORY_PREVIEW_CHARS,
     NotePage,
+    RememberedText,
+    SavedMemory,
     ThreadMessage,
     ThreadMessagePage,
     ThreadPage,
@@ -165,6 +180,21 @@ def _run_version(who: MemoryPrincipal, agent_id: str) -> int:
     if len(parts) != 3 or parts[0] != "agent" or parts[1] != agent_id or not parts[2].isdecimal():
         raise _agent_not_found()
     return int(parts[2])
+
+
+def _memory_owner(who: MemoryPrincipal) -> tuple[str, uuid.UUID, str]:
+    """Whose memory a run uses, from its scope's ``version_ref`` alone: the column that names the
+    owner, the owner's id, and the run's."""
+    kind, _, rest = (who.run_version_ref or "").partition(":")
+    owner = rest.partition(":")[0]
+    try:
+        if who.run_id is not None and kind == "workflow":
+            return "workflow_id", to_uuid(owner, "wf"), who.run_id
+        if who.run_id is not None and kind == "agent" and owner == who.run_agent_id:
+            return "agent_id", to_uuid(owner, "agt"), who.run_id
+    except ApiError:
+        pass  # a scope that names no owner has no memory
+    raise ApiError("auth.forbidden", status=403)
 
 
 def _thread(row: Any) -> Thread:
@@ -374,7 +404,7 @@ class PostgresMemory:
                 await conn.execute(
                     text(
                         f"SELECT id, agent_id, thread_id, text, run_id, created_at "
-                        f"FROM {SCHEMA}.notes WHERE agent_id = :a AND thread_id "
+                        f"FROM {SCHEMA}.notes WHERE agent_id = :a AND key IS NULL AND thread_id "
                         + ("IS NULL" if scope[0] is None else "= :t")
                         + " ORDER BY created_at, id"
                     ),
@@ -444,6 +474,69 @@ class PostgresMemory:
                 )
             ).one()
         return _note(row)
+
+    # --- memory under a key (oaf-api#112) -----------------------------------------------------
+
+    async def read_memory(self, ctx: TenantContext, key: str) -> RememberedText:
+        """``readMemory``: what the run's own workflow or agent keeps under ``key``."""
+        _admit(ctx, _RUN)
+        column, owner, _ = _memory_owner(await self._authorizer.thread_principal(ctx))
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        f"SELECT text, created_at FROM {SCHEMA}.notes "
+                        f"WHERE {column} = :o AND key = :k"
+                    ),
+                    {"o": owner, "k": key},
+                )
+            ).first()
+        if row is None:
+            return RememberedText(key=key, found=False, text="", saved_at=None)
+        return RememberedText(key=key, found=True, text=row.text, saved_at=row.created_at)
+
+    async def save_memory(self, ctx: TenantContext, key: str, text_: str) -> SavedMemory:
+        """``saveMemory``: keep ``text_`` under ``key`` for the run's own workflow or agent, in
+        place of what was there. Past ``MAX_MEMORY_KEYS`` keys a new one is refused."""
+        _admit(ctx, _RUN)
+        if "\x00" in key or "\x00" in text_ or len(text_) > MAX_MEMORY_CHARS:
+            raise ApiError("request.validation", status=400, details={"field": "text"})
+        column, owner, run_id = _memory_owner(await self._authorizer.thread_principal(ctx))
+        async with scoped_transaction(self._engine, ctx) as conn:
+            # One save at a time for each owner: two runs saving one key both succeed.
+            await conn.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:o, 112))"), {"o": str(owner)}
+            )
+            await conn.execute(
+                text(f"DELETE FROM {SCHEMA}.notes WHERE {column} = :o AND key = :k"),
+                {"o": owner, "k": key},
+            )
+            held = await conn.scalar(
+                text(
+                    f"SELECT count(*) FROM {SCHEMA}.notes WHERE {column} = :o AND key IS NOT NULL"
+                ),
+                {"o": owner},
+            )
+            if held >= MAX_MEMORY_KEYS:
+                raise ApiError(
+                    "request.validation",
+                    status=400,
+                    details={"field": "key", "reason": "memory_full", "limit": MAX_MEMORY_KEYS},
+                )
+            saved_at = await conn.scalar(
+                text(
+                    f"INSERT INTO {SCHEMA}.notes (tenant_id, {column}, key, text, run_id) "
+                    "VALUES (:tenant, :o, :k, :text, :r) RETURNING created_at"
+                ),
+                {
+                    "tenant": to_uuid(ctx.tenant_id, "ten"),
+                    "o": owner,
+                    "k": key,
+                    "text": text_,
+                    "r": run_id,
+                },
+            )
+        return SavedMemory(key=key, saved_at=saved_at)
 
     # --- section 3: the public operations -----------------------------------------------------
 
@@ -599,6 +692,7 @@ class PostgresMemory:
                 scope = await self._run_note_scope(conn, who, agent, agent_id, thread_id)
                 if scope is None:
                     return NotePage(items=[])
+                clauses.append("key IS NULL")
                 if scope[0] is None:
                     clauses.append("thread_id IS NULL")
                 else:
@@ -633,7 +727,8 @@ class PostgresMemory:
             rows = (
                 await conn.execute(
                     text(
-                        "SELECT id, agent_id, thread_id, text, run_id, created_at "
+                        f"SELECT id, agent_id, thread_id, left(text, {MEMORY_PREVIEW_CHARS}) "
+                        "AS text, run_id, created_at "
                         f"FROM {SCHEMA}.notes WHERE {' AND '.join(clauses)} "
                         "ORDER BY created_at DESC, id DESC LIMIT :limit"
                     ),

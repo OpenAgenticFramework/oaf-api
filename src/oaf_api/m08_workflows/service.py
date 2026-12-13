@@ -154,6 +154,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from oaf_api.change_risk import approval_covers
 from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
 from oaf_api.m06_agents.engines import FileEngines
+from oaf_api.m06_agents.types import WorkflowMemory
 from oaf_api.m08_workflows.export import export_workflows
 from oaf_api.m08_workflows.locks import (
     held_lock,
@@ -308,6 +309,8 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "create_workflow": _ASSISTED,
     "update_workflow_draft": _ASSISTED,
     "delete_workflow": _PUBLIC,
+    "list_workflow_memory": _PUBLIC,
+    "clear_workflow_memory": _PUBLIC,
     "copy_workflow": _PUBLIC,
     "list_versions": frozenset({"session", "api_key", "delegation"}),
     "get_version": frozenset({"session", "api_key", "delegation"}),
@@ -1462,9 +1465,35 @@ class PostgresWorkflows:
                         ctx,
                         AgentReferrer(kind="workflow", id=public_id, version=int(v.version)),
                     )
+                await self._agents.forget_workflow_in(conn, public_id)
             await release_lock_if(conn, row.id, None, self.now())
             await self._emit(conn, ctx, EVENT_DELETED, {"workflow_id": public_id})
         await self._record(ctx, "workflows.workflow.deleted", public_id, before, None)
+
+    async def list_workflow_memory(self, ctx: TenantContext, workflow_id: str) -> WorkflowMemory:
+        """``listWorkflowMemory`` (oaf-api#112): what the workflow keeps between its runs, which M6
+        holds with the agents' notes."""
+        self._admit("list_workflow_memory", ctx)
+        await self._visible(ctx, workflow_id)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = await self._load(conn, workflow_id)
+            if self._agents is None:
+                raise unavailable("M6")
+            items = await self._agents.workflow_memory_in(conn, from_uuid(row.id, "wf"))
+        return WorkflowMemory(items=items)
+
+    async def clear_workflow_memory(
+        self, ctx: TenantContext, workflow_id: str, key: str | None
+    ) -> None:
+        """``clearWorkflowMemory``: forget one key, or everything. A key that is not there is
+        already forgotten."""
+        self._admit("clear_workflow_memory", ctx)
+        await self._authorized(ctx, EDIT, workflow_id)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = await self._load(conn, workflow_id)
+            if self._agents is None:
+                raise unavailable("M6")
+            await self._agents.forget_workflow_in(conn, from_uuid(row.id, "wf"), key)
 
     # --- section 3: versions ----------------------------------------------------------------
 

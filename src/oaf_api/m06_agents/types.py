@@ -635,6 +635,68 @@ class SaveAgentNoteRequest(BaseModel):
     thread_id: str | None = Field(default=None, max_length=80)
 
 
+#: The most characters one remembered text may hold: a long page's text.
+MAX_MEMORY_CHARS = 100_000
+#: The most keys one workflow or agent may hold.
+MAX_MEMORY_KEYS = 200
+#: How much of a remembered text ``listWorkflowMemory`` and ``listAgentNotes`` show.
+MEMORY_PREVIEW_CHARS = 4000
+
+MemoryKey = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=200,
+        pattern=r"^[^\x00]+$",  # the database refuses a NUL
+        description="The name the text is kept under, for example a page's address.",
+    ),
+]
+
+
+class SaveMemoryRequest(BaseModel):
+    """``saveMemory``: what the run's own workflow or agent shall remember under ``key``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: MemoryKey
+    text: str = Field(
+        max_length=MAX_MEMORY_CHARS,
+        description="The text to keep. It replaces whatever was kept under this key.",
+    )
+
+
+class SavedMemory(BaseModel):
+    """``saveMemory``'s answer."""
+
+    key: str
+    saved_at: AwareDatetime
+
+
+class RememberedText(BaseModel):
+    """``readMemory``'s answer. Nothing kept under the key is an answer, not an error."""
+
+    key: str
+    found: bool
+    text: str = Field(description="What was kept under the key, or an empty text.")
+    saved_at: AwareDatetime | None
+
+
+class WorkflowMemoryEntry(BaseModel):
+    """One thing a workflow remembers, as a person sees it."""
+
+    key: str
+    preview: str = Field(description="The start of the text.")
+    characters: int = Field(description="The length of the whole text.")
+    run_id: str = Field(description="The run that saved it.")
+    saved_at: AwareDatetime
+
+
+class WorkflowMemory(BaseModel):
+    """``listWorkflowMemory``'s answer: everything the workflow remembers, newest first."""
+
+    items: list[WorkflowMemoryEntry]
+
+
 class NotePage(BaseModel):
     """``listAgentNotes``' response: an agent's notes, newest first."""
 

@@ -13563,6 +13563,44 @@
         "title": "RegisterMcpServerRequest",
         "type": "object"
       },
+      "RememberedText": {
+        "description": "``readMemory``'s answer. Nothing kept under the key is an answer, not an error.",
+        "properties": {
+          "found": {
+            "title": "Found",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "saved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved At"
+          },
+          "text": {
+            "description": "What was kept under the key, or an empty text.",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "found",
+          "text",
+          "saved_at"
+        ],
+        "title": "RememberedText",
+        "type": "object"
+      },
       "ReplaceConnectionSecretRequest": {
         "additionalProperties": false,
         "description": "``replaceConnectionSecret``'s body: the new secret, **write-only**.",
@@ -14668,6 +14706,52 @@
           "text"
         ],
         "title": "SaveAgentNoteRequest",
+        "type": "object"
+      },
+      "SaveMemoryRequest": {
+        "additionalProperties": false,
+        "description": "``saveMemory``: what the run's own workflow or agent shall remember under ``key``.",
+        "properties": {
+          "key": {
+            "description": "The name the text is kept under, for example a page's address.",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Key",
+            "type": "string"
+          },
+          "text": {
+            "description": "The text to keep. It replaces whatever was kept under this key.",
+            "maxLength": 100000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "text"
+        ],
+        "title": "SaveMemoryRequest",
+        "type": "object"
+      },
+      "SavedMemory": {
+        "description": "``saveMemory``'s answer.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "saved_at": {
+            "format": "date-time",
+            "title": "Saved At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "saved_at"
+        ],
+        "title": "SavedMemory",
         "type": "object"
       },
       "ScheduleSpec": {
@@ -19002,6 +19086,61 @@
           }
         },
         "title": "WorkflowGraph",
+        "type": "object"
+      },
+      "WorkflowMemory": {
+        "description": "``listWorkflowMemory``'s answer: everything the workflow remembers, newest first.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowMemoryEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "WorkflowMemory",
+        "type": "object"
+      },
+      "WorkflowMemoryEntry": {
+        "description": "One thing a workflow remembers, as a person sees it.",
+        "properties": {
+          "characters": {
+            "description": "The length of the whole text.",
+            "title": "Characters",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "preview": {
+            "description": "The start of the text.",
+            "title": "Preview",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "The run that saved it.",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "saved_at": {
+            "format": "date-time",
+            "title": "Saved At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "preview",
+          "characters",
+          "run_id",
+          "saved_at"
+        ],
+        "title": "WorkflowMemoryEntry",
         "type": "object"
       },
       "WorkflowNewerVersions": {
@@ -29873,6 +30012,114 @@
         ]
       }
     },
+    "/v1/memory": {
+      "get": {
+        "description": "What this run's workflow or agent keeps under a key, from this run or an earlier one.\nFor a run only. ``found`` is false when nothing is kept there.",
+        "operationId": "readMemory",
+        "parameters": [
+          {
+            "description": "The name the text is kept under, for example a page's address.",
+            "in": "query",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "description": "The name the text is kept under, for example a page's address.",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[^\\x00]+$",
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RememberedText"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Read Memory",
+        "tags": [
+          "agents"
+        ]
+      },
+      "put": {
+        "description": "Keep a text under a key for the next runs of this run's workflow or agent, in place of\nwhat was there. For a run only.",
+        "operationId": "saveMemory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveMemoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedMemory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Save Memory",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/v1/model-defaults": {
       "get": {
         "operationId": "getModelDefaults",
@@ -38833,6 +39080,125 @@
           }
         },
         "summary": "Take Over Workflow Lock",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/v1/workflows/{workflow_id}/memory": {
+      "delete": {
+        "description": "Make a workflow forget one key, or everything when no key is given.",
+        "operationId": "clearWorkflowMemory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "description": "The name the text is kept under, for example a page's address.",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Clear Workflow Memory",
+        "tags": [
+          "workflows"
+        ]
+      },
+      "get": {
+        "description": "Everything a workflow remembers between its runs, newest first.",
+        "operationId": "listWorkflowMemory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowMemory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "List Workflow Memory",
         "tags": [
           "workflows"
         ]

@@ -74,6 +74,8 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from oaf_api.m06_agents.types import WorkflowMemoryEntry
+
 __all__ = [
     "DEFAULT_WORKFLOW_IMAGE_VERSION",
     "LOCK_LIFECYCLE",
@@ -154,7 +156,8 @@ class AgentPins(Protocol):
     """What M8 asks of M6 (contract M08 *Depends on*). ``add_references_in`` writes M6's own
     reference rows **in the caller's transaction** (M4's ``hold_providers_for_pin`` is the
     precedent), so the version and its agent pins commit together or not at all (P4S-27);
-    ``release_references_in`` drops them in ``deleteWorkflow``'s transaction the same way."""
+    ``release_references_in`` drops them in ``deleteWorkflow``'s transaction the same way, and
+    ``forget_workflow_in`` what the workflow remembered (oaf-api#112)."""
 
     async def current_published(self, ctx: TenantContext, agent_id: str) -> AgentVersionRef: ...
 
@@ -170,6 +173,14 @@ class AgentPins(Protocol):
 
     async def release_references_in(
         self, conn: AsyncConnection, ctx: TenantContext, referrer: AgentReferrer
+    ) -> None: ...
+
+    async def workflow_memory_in(
+        self, conn: AsyncConnection, workflow_id: str
+    ) -> list[WorkflowMemoryEntry]: ...
+
+    async def forget_workflow_in(
+        self, conn: AsyncConnection, workflow_id: str, key: str | None = None
     ) -> None: ...
 
     async def newer_versions(

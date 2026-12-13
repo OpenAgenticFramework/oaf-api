@@ -47,6 +47,7 @@ from oaf_kernel.workflows.recipes import MAX_QUERY_LENGTH as MAX_RECIPE_QUERY
 from oaf_kernel.workflows.recipes import RecipeSearch
 from pydantic import Field
 
+from oaf_api.m06_agents.types import MemoryKey, WorkflowMemory
 from oaf_api.m08_workflows.migrate import WorkflowMigrations
 from oaf_api.m08_workflows.preview import (
     CheckExpressionRequest,
@@ -262,6 +263,27 @@ def workflows_router(
     async def delete_workflow(ctx: Ctx, workflow_id: WorkflowIdPath) -> Response:
         """``workflow.referenced`` (details: referrers) while published work pins a version."""
         await workflows.delete_workflow(ctx, workflow_id)
+        return Response(status_code=204)
+
+    @router.get(
+        "/workflows/{workflow_id}/memory",
+        operation_id="listWorkflowMemory",
+        response_model=WorkflowMemory,
+    )
+    async def list_workflow_memory(ctx: Ctx, workflow_id: WorkflowIdPath) -> WorkflowMemory:
+        """Everything a workflow remembers between its runs, newest first."""
+        return await workflows.list_workflow_memory(ctx, workflow_id)
+
+    @router.delete(
+        "/workflows/{workflow_id}/memory", operation_id="clearWorkflowMemory", status_code=204
+    )
+    async def clear_workflow_memory(
+        ctx: Ctx,
+        workflow_id: WorkflowIdPath,
+        key: Annotated[MemoryKey | None, Query()] = None,
+    ) -> Response:
+        """Make a workflow forget one key, or everything when no key is given."""
+        await workflows.clear_workflow_memory(ctx, workflow_id, key)
         return Response(status_code=204)
 
     @router.post(

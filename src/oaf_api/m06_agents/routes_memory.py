@@ -8,6 +8,9 @@ messages and an agent's notes. The paths, methods and operationIds are that tabl
 ``thread_key`` (M09). ``appendThreadMessages`` and ``saveAgentNote`` are a run's, called from its
 box with its own credential: they reach only that run's own thread and its own agent. Who may read
 what is ``PostgresMemory``'s, from the credential alone.
+
+``readMemory`` and ``saveMemory`` (oaf-api#112) are a run's too and name no owner: they reach the
+memory of the workflow or agent the run runs. What a person does with a workflow's memory is M8's.
 """
 
 from typing import Annotated
@@ -21,8 +24,12 @@ from pydantic import Field
 from oaf_api.m06_agents.memory import PostgresMemory
 from oaf_api.m06_agents.types import (
     AppendThreadMessagesRequest,
+    MemoryKey,
     NotePage,
+    RememberedText,
     SaveAgentNoteRequest,
+    SavedMemory,
+    SaveMemoryRequest,
     ThreadMessagePage,
     ThreadPage,
 )
@@ -37,7 +44,7 @@ NoteIdPath = Annotated[str, Field(max_length=80)]
 
 
 def memory_router(memory: PostgresMemory) -> APIRouter:
-    """The seven memory operations, mounted under ``/v1``."""
+    """The nine memory operations, mounted under ``/v1``."""
     router = APIRouter(tags=["agents"])
 
     @router.post(
@@ -119,5 +126,17 @@ def memory_router(memory: PostgresMemory) -> APIRouter:
     async def delete_agent_note(ctx: Ctx, agent_id: AgentIdPath, note_id: NoteIdPath) -> Response:
         await memory.delete_agent_note(ctx, agent_id, note_id)
         return Response(status_code=204)
+
+    @router.get("/memory", operation_id="readMemory", response_model=RememberedText)
+    async def read_memory(ctx: Ctx, key: Annotated[MemoryKey, Query()]) -> RememberedText:
+        """What this run's workflow or agent keeps under a key, from this run or an earlier one.
+        For a run only. ``found`` is false when nothing is kept there."""
+        return await memory.read_memory(ctx, key)
+
+    @router.put("/memory", operation_id="saveMemory", response_model=SavedMemory)
+    async def save_memory(ctx: Ctx, body: SaveMemoryRequest) -> SavedMemory:
+        """Keep a text under a key for the next runs of this run's workflow or agent, in place of
+        what was there. For a run only."""
+        return await memory.save_memory(ctx, body.key, body.text)
 
     return router

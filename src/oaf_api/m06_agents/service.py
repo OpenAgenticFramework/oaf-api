@@ -192,6 +192,7 @@ from oaf_api.m06_agents.locks import (
 )
 from oaf_api.m06_agents.specialisations import SPECIALISATIONS, seed_for
 from oaf_api.m06_agents.types import (
+    MEMORY_PREVIEW_CHARS,
     Agent,
     AgentDraftChange,
     AgentMemory,
@@ -213,6 +214,7 @@ from oaf_api.m06_agents.types import (
     NewerVersion,
     NewerVersions,
     SpecialisationPage,
+    WorkflowMemoryEntry,
 )
 from oaf_api.trigger_pin import bound_trigger_pin, pins
 
@@ -3101,6 +3103,45 @@ class PostgresAgents:
                 "AND referrer_id = :rid AND referrer_version = :rv"
             ),
             {"k": referrer.kind, "rid": referrer.id, "rv": referrer.version},
+        )
+
+    async def workflow_memory_in(
+        self, conn: AsyncConnection, workflow_id: str
+    ) -> list[WorkflowMemoryEntry]:
+        """What a workflow remembers (``memory.py``), newest first, in the transaction in which M8
+        decided that the caller may read it."""
+        rows = (
+            await conn.execute(
+                text(
+                    f"SELECT key, left(text, {MEMORY_PREVIEW_CHARS}) AS preview, "
+                    "length(text) AS characters, run_id, created_at "
+                    f"FROM {SCHEMA}.notes WHERE workflow_id = :w ORDER BY created_at DESC, key"
+                ),
+                {"w": to_uuid(workflow_id, "wf")},
+            )
+        ).all()
+        return [
+            WorkflowMemoryEntry(
+                key=r.key,
+                preview=r.preview,
+                characters=r.characters,
+                run_id=r.run_id,
+                saved_at=r.created_at,
+            )
+            for r in rows
+        ]
+
+    async def forget_workflow_in(
+        self, conn: AsyncConnection, workflow_id: str, key: str | None = None
+    ) -> None:
+        """Delete one key a workflow remembers, or all of them, in the transaction in which M8
+        decided that the caller may."""
+        await conn.execute(
+            text(
+                f"DELETE FROM {SCHEMA}.notes WHERE workflow_id = :w "
+                "AND (CAST(:k AS text) IS NULL OR key = :k)"
+            ),
+            {"w": to_uuid(workflow_id, "wf"), "k": key},
         )
 
     @staticmethod
