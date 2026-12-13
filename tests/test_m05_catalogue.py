@@ -206,6 +206,8 @@ def test_shipped_kinds_are_phase_3s() -> None:
         "google_calendar",
         "github_oauth",
         "imap_smtp",
+        "serpapi",
+        "yt2txt",
     }
     assert {k for k, d in KINDS.items() if d.can_enter_box} == set()
     assert {k for k, d in KINDS.items() if d.delivery == "injected"} == set()
@@ -219,6 +221,8 @@ def test_shipped_kinds_are_phase_3s() -> None:
         "gmail",
         "google_calendar",
         "github_oauth",
+        "serpapi",
+        "yt2txt",
     }
     assert all(d.secret_hosts or d.hosts_from for d in KINDS.values())
 

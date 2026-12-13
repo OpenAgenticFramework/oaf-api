@@ -1421,16 +1421,19 @@ class PostgresConnections:
                 credential = fields[0]
             if spec.inject_scheme:
                 credential = f"{spec.inject_scheme} {credential}"
-            header = _resolve(spec.inject_header, row.settings)
+            name = _resolve(spec.inject_header, row.settings)
+            place = "injected_query" if spec.inject_encoding == "query" else "injected_headers"
             try:
                 answer = await asyncio.wait_for(
                     self._egress.proxy_fetch(
                         ctx,
-                        OutboundRequest(
-                            method=spec.method,
-                            url=url,
-                            route_kind="key_test",
-                            injected_headers={header: SecretStr(credential)},
+                        OutboundRequest.model_validate(
+                            {
+                                "method": spec.method,
+                                "url": url,
+                                "route_kind": "key_test",
+                                place: {name: SecretStr(credential)},
+                            }
                         ),
                     ),
                     timeout=TEST_HOLD_S,

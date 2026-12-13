@@ -215,9 +215,10 @@ class FakeEgress:
 
     async def proxy_fetch(self, ctx: TenantContext, request: OutboundRequest) -> OutboundResponse:
         self.requests.append(request)
-        if not request.injected_headers and self.on_vet is not None:
+        keyed = bool(request.injected_headers or request.injected_query)
+        if not keyed and self.on_vet is not None:
             self.on_vet()
-        if request.injected_headers and self.on_send is not None:
+        if keyed and self.on_send is not None:
             await self.on_send()
         host = urlsplit(request.url).hostname or ""
         if self.refused(host) or host in self.down:
@@ -227,11 +228,11 @@ class FakeEgress:
             return self._mcp(message, request)
         if request.method == "GET" and request.url in self.documents:
             return self._document(request)
-        if request.injected_headers and host in self.rejecting:
+        if keyed and host in self.rejecting:
             return OutboundResponse(status=401)
-        if request.injected_headers and host in self.statuses:
+        if keyed and host in self.statuses:
             return OutboundResponse(status=self.statuses[host])
-        if not request.injected_headers and host not in self.public:
+        if not keyed and host not in self.public:
             return OutboundResponse(status=401)
         return OutboundResponse(status=200, body=b"{}")
 
@@ -288,7 +289,7 @@ class FakeEgress:
         """The URLs of every request that carried ``secret`` in any injected header form."""
         found = []
         for r in self.requests:
-            for value in r.injected_headers.values():
+            for value in (*r.injected_headers.values(), *r.injected_query.values()):
                 if secret in value.get_secret_value() or secret in _b64_decoded(value):
                     found.append(r.url)
         return found
@@ -783,7 +784,7 @@ class RealConnectionsHarness:
                 method=r.method,
                 mode="tenant",
                 through_proxy=True,
-                tenant_credential=bool(r.injected_headers),
+                tenant_credential=bool(r.injected_headers or r.injected_query),
             )
             for r in self.egress.requests
         ]
