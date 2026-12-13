@@ -338,10 +338,18 @@ _GET_POLICY = text(
     "SELECT require_two_factor FROM m01_identity.tenant_auth_policy "
     "WHERE tenant_id = oaf.current_tenant()"
 )
+# ``require_two_factor_since`` is when the setting was last turned **on** (oaf-api#91): the gate in
+# the resolver holds only a session whose login is at or after it, so turning the setting on does
+# not cut off the people already signed in. ``COALESCE`` on the conflict branch keeps the existing
+# start, so saving an already-on policy again does not restart the grace; turning it off clears the
+# start, so turning it on later starts a fresh one. The database clock, never this process's.
 _SET_POLICY = text(
-    "INSERT INTO m01_identity.tenant_auth_policy (tenant_id, require_two_factor) "
-    "VALUES (oaf.current_tenant(), :v) "
-    "ON CONFLICT (tenant_id) DO UPDATE SET require_two_factor = EXCLUDED.require_two_factor"
+    "INSERT INTO m01_identity.tenant_auth_policy "
+    "(tenant_id, require_two_factor, require_two_factor_since) "
+    "VALUES (oaf.current_tenant(), :v, CASE WHEN CAST(:v AS boolean) THEN now() END) "
+    "ON CONFLICT (tenant_id) DO UPDATE SET require_two_factor = EXCLUDED.require_two_factor, "
+    "require_two_factor_since = CASE WHEN EXCLUDED.require_two_factor "
+    "THEN COALESCE(m01_identity.tenant_auth_policy.require_two_factor_since, now()) END"
 )
 # createPasswordResetLink's one definer (oaf-api#232). Only the hash crosses: the raw token stays
 # in this process, in one local, and is never stored, logged or passed as an argument.

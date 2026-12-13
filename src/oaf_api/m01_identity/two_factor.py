@@ -20,8 +20,8 @@ What a good code changes, in **one** transaction that also spends the step:
   *Operator two-factor*);
 * ``stepUp`` records the factor on the family, after refusing an access token and a cookie of
   different families (M01 *Amendments (2026-10-31)* point 5);
-* ``removeTwoFactor`` deletes the row, refused first for the operator and for an owner of a
-  publisher tenant.
+* ``removeTwoFactor`` deletes the row, refused first for the operator, for an owner of a
+  publisher tenant, and for a member of a workspace that requires two-factor (oaf-api#91).
 
 **The seed is opened before the transaction and checked again inside it.** Opening is a call to M3
 over the internal listener; holding row locks across a network call would make one slow vault
@@ -175,6 +175,10 @@ _COOKIE_LOCKED = text(
 )
 _IS_OPERATOR = text("SELECT EXISTS (SELECT 1 FROM m01_identity.operators WHERE user_id = :user)")
 _OWNS_PUBLISHER = text("SELECT oaf.owns_a_publisher_tenant()")
+# ``removeTwoFactor``'s third refusal (oaf-api#91): the caller's own workspace requires a second
+# factor of its members. Asked of the tenant the caller's credential is scoped to, under that
+# credential, so the definer reads the policy of the workspace the caller is actually in.
+_TENANT_POLICY = text("SELECT require_two_factor FROM oaf.tenant_two_factor_policy(:tenant)")
 
 
 @dataclass(frozen=True)
@@ -454,9 +458,10 @@ class TwoFactorService:
 
     async def remove(self, access_token: SecretStr, code: str) -> None:
         """Delete the factor, after a good code. Refused first, whatever the code, for the
-        operator and for an owner of a publisher tenant (``auth.two_factor_required_for_role``)."""
+        operator, for an owner of a publisher tenant, and for a member of a workspace that requires
+        two-factor (``auth.two_factor_required_for_role``)."""
         caller = await self.caller(access_token)
-        if await self._required_for_role(caller):
+        if await self._required_of_caller(caller):
             raise _err("auth.two_factor_required_for_role")
         opened = await self._check.seed_of(caller.user_id, enrolled=True)
         async with no_tenant_transaction(self._engine) as conn:
@@ -467,13 +472,23 @@ class TwoFactorService:
         if verdict != "admitted":
             raise await self._check.failed(caller.user_id, "removeTwoFactor", verdict)
 
-    async def _required_for_role(self, caller: Caller) -> bool:
-        """Operator, or owner of any publisher tenant in any state, suspended included (M01
-        section 3, ``removeTwoFactor``: "always").
+    async def _required_of_caller(self, caller: Caller) -> bool:
+        """Operator, owner of any publisher tenant in any state -- suspended included (M01
+        section 3, ``removeTwoFactor``: "always") -- or a member of a workspace that requires a
+        second factor of its members (oaf-api#91).
 
-        The publisher half asks ``oaf.owns_a_publisher_tenant()`` under the caller's own session:
-        the definer takes the user from that credential, never from here. Its NULL -- the
-        credential is no longer a live session -- is a refusal, never a pass.
+        The last of the three is what makes ``require_two_factor`` mean anything: without it a
+        member held to enrolment by that setting could enrol, remove the factor again, and be held
+        at the next login, and the workspace's requirement would be satisfied by nobody. M01's
+        "anyone may set up or remove their own two-factor" still holds wherever the workspace does
+        not require it, which is every workspace by default.
+
+        Both halves after the operator ask a definer under the caller's **own** session: each takes
+        the user from that credential, never from here. ``oaf.owns_a_publisher_tenant()`` answering
+        NULL -- the credential is no longer a live session -- is a refusal, never a pass.
+        ``oaf.tenant_two_factor_policy`` answers no row for a tenant that is not active (and not
+        suspended under this owner), and no row is not a requirement: a workspace nobody can work
+        in cannot strand anybody, and its members are held at their next login anyway.
         """
         async with no_tenant_transaction(self._engine) as conn:
             if (await conn.execute(_IS_OPERATOR, {"user": caller.user_id})).scalar():
@@ -482,7 +497,10 @@ class TwoFactorService:
             self._engine, caller.credential_hash, from_uuid(caller.tenant_id, "ten")
         ) as (conn, _kind):
             owns = (await conn.execute(_OWNS_PUBLISHER)).scalar()
-        return owns is not False
+            policy = (await conn.execute(_TENANT_POLICY, {"tenant": caller.tenant_id})).first()
+        if owns is not False:
+            return True
+        return policy is not None and bool(policy.require_two_factor)
 
     # --- step-up --------------------------------------------------------------------------------
 

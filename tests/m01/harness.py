@@ -870,12 +870,19 @@ class RealM01Harness:
             )
         if require_two_factor is not None:
             # updateTenantAuthPolicy's row, planted: the policy is the input under test, not the
-            # route that writes it.
+            # route that writes it. ``require_two_factor_since`` is stamped ``now()`` whenever the
+            # setting is planted on and cleared when it is planted off (oaf-api#91), so a session
+            # signed in after this call is held by the gate and one signed in before it is not --
+            # which is the behaviour, not an artefact of the planting. The route itself keeps an
+            # existing start when an already-on policy is saved again; nothing here needs that
+            # distinction, and stamping each call is the one a test can reason about.
             self.su.execute(
-                "INSERT INTO m01_identity.tenant_auth_policy (tenant_id, require_two_factor) "
-                "VALUES (%s, %s) ON CONFLICT (tenant_id) "
-                "DO UPDATE SET require_two_factor = EXCLUDED.require_two_factor",
-                (to_uuid(tenant, "ten"), require_two_factor),
+                "INSERT INTO m01_identity.tenant_auth_policy "
+                "(tenant_id, require_two_factor, require_two_factor_since) "
+                "VALUES (%s, %s, CASE WHEN %s THEN now() END) ON CONFLICT (tenant_id) "
+                "DO UPDATE SET require_two_factor = EXCLUDED.require_two_factor, "
+                "require_two_factor_since = EXCLUDED.require_two_factor_since",
+                (to_uuid(tenant, "ten"), require_two_factor, require_two_factor),
             )
         if parent is not None:
             self.su.execute(

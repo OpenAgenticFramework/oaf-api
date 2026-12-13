@@ -318,12 +318,39 @@ async def test_only_oaf_auth_may_call_either_definer(harness: RealM01Harness, ro
             conn.rollback()
 
 
+@pytest.mark.parametrize("role", ["oaf_auth", "oaf_worker"])
+async def test_only_oaf_app_may_ask_whether_a_session_must_enrol(
+    harness: RealM01Harness, role: str
+) -> None:
+    """oaf-api#91's definer is the resolver's, and the resolver runs as ``oaf_app``.
+
+    ``oaf-auth`` is given no grant on it on purpose: its own gate answers a **refresh family**, and
+    a cookie-authenticated request carries no credential hash for this body to read, so a grant
+    here would be a privilege nothing can use. Asked outside any scoped transaction -- no hash, no
+    tenant -- the answer is ``false``, which is the whole of what a caller with no live session can
+    learn from it.
+    """
+    with psycopg.connect(harness.install.url(role, harness.database)) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT oaf.current_session_enrolment_required()")
+    with psycopg.connect(harness.install.url("oaf_app", harness.database)) as conn:
+        assert conn.execute("SELECT oaf.current_session_enrolment_required()").fetchone() == (
+            False,
+        )
+
+
 async def test_the_policy_answers_only_for_the_presenting_users_own_live_membership(
     harness: RealM01Harness,
 ) -> None:
     """The presenting user's membership in an active tenant, or in a suspended one that user owns
     (m01_identity/0017, PR #272 ruling); nothing for another user's tenant, a suspended tenant the
-    user does not own, or a deleted one."""
+    user does not own, or a deleted one.
+
+    Ana is enrolled, so a tenant that requires a factor asks her to step up; which of the two
+    refusals an unenrolled user gets is ``test_sessions.py``'s (oaf-api#91). What this test is
+    about is which tenants the policy answers for at all.
+    """
+    await harness.user("ana@example.com", two_factor=True)
     await harness.member("ana@example.com", "A", "viewer")
     await harness.member("ana@example.com", "T", "viewer")
     await harness.member("ana@example.com", "P", "owner")
@@ -738,6 +765,30 @@ async def test_remove_is_refused_for_an_owner_of_a_suspended_publisher(
     # The same owner of the same tenant, no longer a publisher, may remove it: the refusal was the
     # publisher, not the suspension or the ownership.
     await harness.set_tenant("P", is_publisher=False)
+    await harness.remove_two_factor(session, harness.totp("ana@example.com"))
+    assert factor_row(harness, "ana@example.com") is None
+
+
+async def test_remove_is_refused_while_the_callers_workspace_requires_two_factor(
+    harness: RealM01Harness,
+) -> None:
+    """oaf-api#91: "anyone may set up or remove their own two-factor" holds **where the workspace
+    does not require it**. Where it does, removal is refused whatever the code -- otherwise a
+    member held to enrolment by the setting could enrol, remove the factor and be held again at
+    the next login, and the requirement would be satisfied by nobody."""
+    await harness.user("ana@example.com", two_factor=True)
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    session = await harness.login("ana@example.com", tenant="A")
+    away_from_a_step_boundary()
+
+    refused = harness.remove_two_factor(session, harness.totp("ana@example.com"))
+
+    assert await code_of(refused) == "auth.two_factor_required_for_role"
+    assert factor_row(harness, "ana@example.com") is not None
+    # The same member of the same workspace, once the setting is off again: the refusal was the
+    # policy and nothing else.
+    await harness.set_tenant("A", require_two_factor=False)
     await harness.remove_two_factor(session, harness.totp("ana@example.com"))
     assert factor_row(harness, "ana@example.com") is None
 

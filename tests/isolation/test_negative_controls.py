@@ -332,6 +332,16 @@ CROSSINGS: dict[str, str] = {
         "removeTwoFactor's refusal: whether the presenting session's own user owns a publisher "
         "tenant in any state; reads, writes nothing"
     ),
+    # oaf-api#91: the same owner again, and the only crossing of the three granted to oaf_app --
+    # the resolver's gate is asked of a bearer. It reads the tenant_auth_policy row of the tenant
+    # the transaction is **already** scoped to, so the wall it bypasses would have admitted that
+    # row anyway; the bypass is the owner's, inherited from the two definers above, not a reach
+    # this body needs. Writes nothing.
+    "oaf.current_session_enrolment_required()": (
+        "the enrolment gate: whether the presenting session's own workspace requires two-factor "
+        "of a user who has not enrolled, and whether that session predates the setting being "
+        "turned on; reads, writes nothing"
+    ),
     "oaf.buyer_health()": "installation-wide buyer health for the operator's page",
     "oaf.provider_error_rates()": (
         "installation-wide error rate per provider *kind* over the last hour, for the operator's "
