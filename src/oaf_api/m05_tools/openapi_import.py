@@ -1189,10 +1189,10 @@ class OpenApiImports:
         self, row: _Connection, fields: Mapping[str, SecretStr]
     ) -> tuple[str, SecretStr] | None:
         """The header and value the kind's platform-side request carries its secret in, or
-        ``None`` for a kind with no platform-side way to carry it."""
+        ``None`` for a kind that carries it in no header."""
         kind = self._kinds.get(row.kind)
         spec = None if kind is None else kind.test
-        if kind is None or spec is None:
+        if kind is None or spec is None or spec.inject_encoding == "query":
             return None
         values = [fields[f].get_secret_value() for f in kind.secret_fields]
         if spec.inject_encoding == "basic_pair":

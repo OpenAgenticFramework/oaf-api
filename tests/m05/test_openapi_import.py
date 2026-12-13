@@ -37,6 +37,7 @@ from oaf_kernel.fakes.m05_tools import FakeToolRunner
 from oaf_kernel.ids import new_id, to_uuid
 from oaf_kernel.pagination import PageParams
 from oaf_kernel.testing.m05_tools import REFUSED_MCP_URLS
+from pydantic import SecretStr
 
 from oaf_api.m05_tools import openapi_import as module
 from oaf_api.m05_tools.mcp import REDACTED, credential_forms, survives
@@ -51,6 +52,7 @@ from oaf_api.m05_tools.openapi_import import (
     parse_document,
 )
 from oaf_api.m05_tools.routes_openapi import openapi_import_router
+from oaf_api.m05_tools.types import ConnectionSecret, CreateConnectionRequest
 from tests.m05.harness import RealToolsHarness, http_key_request
 
 API = "https://api.example.test"
@@ -1239,3 +1241,20 @@ def test_a_scheme_drops_its_place_only_and_other_schemes_drop_nothing() -> None:
 def test_a_scheme_the_import_cannot_read_refuses_it(schemes: Any) -> None:
     with pytest.raises(_Invalid):
         _declared(_scheme_document(schemes))
+
+
+async def test_a_key_that_goes_in_the_query_is_never_sent_as_a_header(
+    tools: RealToolsHarness,
+) -> None:
+    """oaf-api#116: a document that wants a credential does not get one from such a connection."""
+    ctx = await tools.context("t1", "session", "builder")
+    body = CreateConnectionRequest(
+        name="Search", kind="serpapi", secret=ConnectionSecret(api_key=SecretStr(KEY))
+    )
+    created = await tools.connections.create(ctx, body)
+    url = "https://serpapi.com/openapi.json"
+    tools.egress.documents[url] = raw(document(server="https://serpapi.com"))
+    tools.egress.documents_require[url] = KEY
+    refused = await _code(_create(tools, ctx, ["getPet"], url=url, connection_id=created.id))
+    assert refused == "openapi_import.invalid_document"
+    assert tools.egress.carried(KEY) == []
