@@ -100,11 +100,12 @@ STARTER = Starter(
 
 _CHOOSE = {
     "en": "The task names a kind of business. Reply with the categories from the list below that "
-    "mean that kind, at most 5, separated by commas, and nothing else. Choose the closest and most "
-    "exact ones. If none means it, reply: none\n\n",
+    "mean that kind, at most 5, separated by commas, and nothing else. Choose the most exact ones. "
+    "A category that is only near it is not it: if none means that kind, reply: none\n\n",
     "es": "La tarea nombra un tipo de negocio. Responde con las categorías de la lista de abajo "
     "que significan ese tipo, 5 como máximo, separadas por comas, y nada más. Elige las más "
-    "cercanas y exactas. Si ninguna lo significa, responde: none\n\n",
+    "exactas. Una categoría que solo se le acerca no sirve: si ninguna significa ese tipo, "
+    "responde: none\n\n",
 }
 _DESCRIPTION = {
     "en": "Finds businesses of one kind in some cities and saves them as one CSV file.",
@@ -257,7 +258,7 @@ def row(place):
     kind = max(kinds, key=lambda c: (c.count("."), len(c)), default="")
     return (
         place.get("name"),
-        kind.split(".")[-1].replace("_", " "),
+        kind.partition(".")[2].replace(".", " ").replace("_", " "),
         known("phone"),
         known("email"),
         known("website"),
