@@ -8,6 +8,10 @@ messages and an agent's notes. The paths, methods and operationIds are that tabl
 ``thread_key`` (M09). ``appendThreadMessages`` and ``saveAgentNote`` are a run's, called from its
 box with its own credential: they reach only that run's own thread and its own agent. Who may read
 what is ``PostgresMemory``'s, from the credential alone.
+
+``readMemory`` and ``saveMemory`` (oaf-api#112) are a run's too and name no owner: they reach the
+memory of the workflow or agent the run runs. ``listWorkflowMemory`` and ``clearWorkflowMemory`` are
+a person's.
 """
 
 from typing import Annotated
@@ -21,10 +25,15 @@ from pydantic import Field
 from oaf_api.m06_agents.memory import PostgresMemory
 from oaf_api.m06_agents.types import (
     AppendThreadMessagesRequest,
+    MemoryKey,
     NotePage,
+    RememberedText,
     SaveAgentNoteRequest,
+    SavedMemory,
+    SaveMemoryRequest,
     ThreadMessagePage,
     ThreadPage,
+    WorkflowMemory,
 )
 
 __all__ = ["memory_router"]
@@ -34,10 +43,11 @@ Params = Annotated[PageParams, Depends(page_params)]
 AgentIdPath = Annotated[str, Field(max_length=80)]
 ThreadIdPath = Annotated[str, Field(max_length=80)]
 NoteIdPath = Annotated[str, Field(max_length=80)]
+WorkflowIdPath = Annotated[str, Field(max_length=80)]
 
 
 def memory_router(memory: PostgresMemory) -> APIRouter:
-    """The seven memory operations, mounted under ``/v1``."""
+    """The eleven memory operations, mounted under ``/v1``."""
     router = APIRouter(tags=["agents"])
 
     @router.post(
@@ -118,6 +128,39 @@ def memory_router(memory: PostgresMemory) -> APIRouter:
     )
     async def delete_agent_note(ctx: Ctx, agent_id: AgentIdPath, note_id: NoteIdPath) -> Response:
         await memory.delete_agent_note(ctx, agent_id, note_id)
+        return Response(status_code=204)
+
+    @router.get("/memory", operation_id="readMemory", response_model=RememberedText)
+    async def read_memory(ctx: Ctx, key: Annotated[MemoryKey, Query()]) -> RememberedText:
+        """What this run's workflow or agent keeps under a key, from this run or an earlier one.
+        For a run only. ``found`` is false when nothing is kept there."""
+        return await memory.read_memory(ctx, key)
+
+    @router.put("/memory", operation_id="saveMemory", response_model=SavedMemory)
+    async def save_memory(ctx: Ctx, body: SaveMemoryRequest) -> SavedMemory:
+        """Keep a text under a key for the next runs of this run's workflow or agent, in place of
+        what was there. For a run only."""
+        return await memory.save_memory(ctx, body.key, body.text)
+
+    @router.get(
+        "/workflows/{workflow_id}/memory",
+        operation_id="listWorkflowMemory",
+        response_model=WorkflowMemory,
+    )
+    async def list_workflow_memory(ctx: Ctx, workflow_id: WorkflowIdPath) -> WorkflowMemory:
+        """Everything a workflow remembers between its runs, newest first."""
+        return await memory.list_workflow_memory(ctx, workflow_id)
+
+    @router.delete(
+        "/workflows/{workflow_id}/memory", operation_id="clearWorkflowMemory", status_code=204
+    )
+    async def clear_workflow_memory(
+        ctx: Ctx,
+        workflow_id: WorkflowIdPath,
+        key: Annotated[MemoryKey | None, Query()] = None,
+    ) -> Response:
+        """Make a workflow forget one key, or everything when no key is given."""
+        await memory.clear_workflow_memory(ctx, workflow_id, key)
         return Response(status_code=204)
 
     return router

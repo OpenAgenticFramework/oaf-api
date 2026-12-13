@@ -1462,6 +1462,7 @@ class PostgresWorkflows:
                         ctx,
                         AgentReferrer(kind="workflow", id=public_id, version=int(v.version)),
                     )
+                await self._agents.forget_workflow_in(conn, public_id)
             await release_lock_if(conn, row.id, None, self.now())
             await self._emit(conn, ctx, EVENT_DELETED, {"workflow_id": public_id})
         await self._record(ctx, "workflows.workflow.deleted", public_id, before, None)

@@ -3103,6 +3103,14 @@ class PostgresAgents:
             {"k": referrer.kind, "rid": referrer.id, "rv": referrer.version},
         )
 
+    async def forget_workflow_in(self, conn: AsyncConnection, workflow_id: str) -> None:
+        """Delete what a workflow remembered (``memory.py``), in ``deleteWorkflow``'s own
+        transaction, which has already decided that the caller may delete it."""
+        await conn.execute(
+            text(f"DELETE FROM {SCHEMA}.notes WHERE workflow_id = :w"),
+            {"w": to_uuid(workflow_id, "wf")},
+        )
+
     @staticmethod
     async def _write_references(
         conn: AsyncConnection,
