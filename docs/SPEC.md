@@ -590,7 +590,9 @@ database volume and backup set, or a KMS key.
   `auth.two_factor_enrolment_required` as the first-admin exception — rather than to a code prompt
   they cannot answer; an enrolled member is asked for a code as before. The policy records when the
   setting was last turned on (`require_two_factor_since`) and the gate holds only a session whose
-  login is at or after it, so turning it on does not cut off the people already signed in. While a
+  login is at or after it, so turning it on does not cut off the people already signed in.
+  Confirming an enrolment signs the user out everywhere else: those sign-ins never presented a
+  factor, and enrolling must not be what lets them through. While a
   workspace requires it, its members may not remove their own factor; everywhere else they still
   can.
 - **`oaf-auth` isolation** (R23, T11, T12, T15): no M3 code, no master key, no grant on any M3 function;

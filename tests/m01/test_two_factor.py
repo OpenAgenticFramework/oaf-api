@@ -769,6 +769,38 @@ async def test_remove_is_refused_for_an_owner_of_a_suspended_publisher(
     assert factor_row(harness, "ana@example.com") is None
 
 
+async def test_enrolling_signs_the_user_out_of_every_other_sign_in(
+    harness: RealM01Harness,
+) -> None:
+    """oaf-api#91. A sign-in made with a stolen password is held at the enrolment gate of a
+    workspace that requires two-factor. The gate asks whether the **user** is enrolled, so without
+    this the owner of the account enrolling on their own device would let the other one through
+    with no code ever presented. The other sign-in ends, both halves of it; the one that enrolled
+    carries on, and so does another user's."""
+    await harness.member("ana@example.com", "A", "viewer")
+    await harness.member("bo@example.com", "B", "viewer")
+    await harness.set_tenant("A", require_two_factor=True)
+    other = await harness.login("ana@example.com", tenant="A")
+    mine = await harness.login("ana@example.com", tenant="A")
+    bo = await harness.login("bo@example.com", tenant="B")
+    assert (await harness.http("listMembers", session=other)).status == 403
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(mine)
+
+    # A wrong code enrols nothing and ends nothing.
+    wrong = wrong_code(harness, "ana@example.com")
+    assert await code_of(harness.confirm_two_factor(mine, enrollment, wrong)) == INVALID
+    assert (await harness.http("listMembers", session=other)).status == 403
+
+    await harness.confirm_two_factor(mine, enrollment, harness.totp("ana@example.com"))
+
+    assert (await harness.http("listMembers", session=other)).status == 401
+    assert await code_of(harness.refresh(other)) in ("auth.refresh_invalid", "auth.refresh_reused")
+    assert (await harness.http("listMembers", session=mine)).status == 200
+    assert (await harness.refresh(mine)).session.access_token.get_secret_value()
+    assert (await harness.http("listMembers", session=bo)).status == 200
+
+
 async def test_remove_is_refused_while_the_callers_workspace_requires_two_factor(
     harness: RealM01Harness,
 ) -> None:

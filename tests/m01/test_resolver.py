@@ -605,3 +605,36 @@ async def test_turning_the_setting_off_lifts_the_gate_at_the_next_request(
     await harness.set_tenant("A", require_two_factor=False)
 
     assert (await harness.http("listMembers", session=session)).status == 200
+
+
+async def test_saving_the_setting_again_never_lets_a_held_session_through(
+    harness: RealM01Harness,
+) -> None:
+    """Through the real ``updateTenantAuthPolicy``. Saving an already-on policy keeps its start,
+    whatever it is -- NULL is "since always" and stays so -- because a start moved to now would
+    make every session the gate holds older than the policy and let it in with no factor. A start
+    left behind on a policy that is **off** is the other way round: turning it on begins a new
+    grace, so nobody signed in is cut off."""
+    await harness.member("owner@example.com", "A", "owner")
+    owner = await harness.resolve(await harness.login("owner@example.com", tenant="A"))
+    await harness.member("ana@example.com", "A", "viewer")
+    tenant = to_uuid(harness.tenant("A"), "ten")
+
+    await harness.identity.update_auth_policy(owner, True)
+    session = await harness.login("ana@example.com", tenant="A")
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+    await harness.identity.update_auth_policy(owner, True)
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+
+    plant = (
+        "UPDATE m01_identity.tenant_auth_policy SET require_two_factor = %s, "
+        "require_two_factor_since = CASE WHEN %s THEN now() - interval '1 day' END "
+        "WHERE tenant_id = %s"
+    )
+    harness.su.execute(plant, (True, False, tenant))  # on, start unknown
+    await harness.identity.update_auth_policy(owner, True)
+    assert (await harness.http("listMembers", session=session)).error_code == ENROLMENT_REQUIRED
+
+    harness.su.execute(plant, (False, True, tenant))  # off, an old start left behind
+    await harness.identity.update_auth_policy(owner, True)
+    assert (await harness.http("listMembers", session=session)).status == 200

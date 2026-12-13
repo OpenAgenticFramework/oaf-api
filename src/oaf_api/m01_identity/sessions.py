@@ -935,20 +935,28 @@ class SessionService:
             {"user": user_id},
         )
 
+    async def lock_user(self, conn: AsyncConnection, user_id: uuid.UUID) -> None:
+        """The user's lock, then every one of their families' by ascending key: the order every
+        path that revokes a user's sign-ins takes. A caller that also locks one of the user's rows
+        takes these first, so it cannot hold the row while waiting on a family somebody else holds.
+        """
+        await conn.execute(self._LOCK_USER, {"user": str(user_id)})
+        await self._lock_keys(
+            conn, self._LOCK_KEY_FAMILY, self._FAMILY_KEYS_OF_USERS, {"users": [user_id]}
+        )
+
     async def revoke_user_except(
         self, conn: AsyncConnection, user_id: uuid.UUID, keep_family: uuid.UUID
     ) -> None:
         """Every refresh family of one user but ``keep_family``, each whole, on the caller's
         transaction.
 
-        ``changePassword`` signs the user out everywhere else and keeps the sign-in that changed
-        it. The locks are ``revoke_user``'s, in the same order; the kept family is locked too, so a
-        refresh racing this cannot slip a new family in between.
+        ``changePassword`` and ``confirmTwoFactorEnrollment`` sign the user out everywhere else and
+        keep the sign-in that made the change. The locks are ``revoke_user``'s, in the same order;
+        the kept family is locked too, so a refresh racing this cannot slip a new family in
+        between.
         """
-        await conn.execute(self._LOCK_USER, {"user": str(user_id)})
-        await self._lock_keys(
-            conn, self._LOCK_KEY_FAMILY, self._FAMILY_KEYS_OF_USERS, {"users": [user_id]}
-        )
+        await self.lock_user(conn, user_id)
         others = (
             await conn.execute(
                 text(

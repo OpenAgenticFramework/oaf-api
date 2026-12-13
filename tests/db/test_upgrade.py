@@ -326,6 +326,43 @@ def test_an_upgraded_database_passes_the_guard_and_matches_a_fresh_install(
         assert upgraded[part] == fresh[part], f"{part} differ from a fresh install after {label}"
 
 
+def test_a_two_factor_policy_already_on_starts_its_grace_at_the_upgrade(
+    install: Install, empty_db: str, tmp_path: Path
+) -> None:
+    """oaf-api#91. A workspace already requiring two-factor when ``m01_identity/0053`` runs gets a
+    start time, so the members signed in at the upgrade are held at their next login and not cut
+    off at once. Run as the migrate login over a row that was there before: the table forces the
+    tenant wall on its owner too, so a backfill that leaves the wall up changes no row and
+    succeeds. A policy that is off gets none, and the wall is forced again afterwards."""
+    start = {**_current_heads(), "m01_identity": {"0052_invitation_email_id"}}
+    _migrate_to(install, empty_db, start, tmp_path)
+    on, off = uuid.uuid4(), uuid.uuid4()
+    with admin(empty_db) as c:
+        for tenant, required in ((on, True), (off, False)):
+            c.execute(
+                "INSERT INTO m01_identity.tenant_auth_policy (tenant_id, require_two_factor) "
+                "VALUES (%s, %s)",
+                (tenant, required),
+            )
+
+    result = migrate_cli(install.url("oaf_owner", empty_db))
+
+    assert result.returncode == 0, result.stderr
+    with admin(empty_db) as c:
+        started = dict(
+            c.execute(
+                "SELECT tenant_id, require_two_factor_since IS NOT NULL "
+                "FROM m01_identity.tenant_auth_policy"
+            ).fetchall()
+        )
+        forced = c.execute(
+            "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
+            "WHERE oid = 'm01_identity.tenant_auth_policy'::regclass"
+        ).fetchone()
+    assert started == {on: True, off: False}
+    assert forced == (True,)
+
+
 A110 = "m01_identity.write_membership_events(uuid)"
 
 

@@ -63,6 +63,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from oaf_api.m01_identity import sealed_seeds, totp
 from oaf_api.m01_identity.bearer import bearer_hash
 from oaf_api.m01_identity.common import user_id
+from oaf_api.m01_identity.sessions import SessionService
 
 logger = logging.getLogger(__name__)
 
@@ -340,12 +341,14 @@ class TwoFactorService:
         engine: AsyncEngine,
         seeds: totp.SeedStore,
         audit: AuditLog,
+        sessions: SessionService,
         *,
         issuer: str = DEFAULT_ISSUER,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._engine = engine
         self._seeds = seeds
+        self._sessions = sessions
         self._check = FactorCheck(engine, seeds, audit, clock=clock)
         self._issuer = issuer
 
@@ -433,7 +436,14 @@ class TwoFactorService:
     async def confirm_enrollment(
         self, access_token: SecretStr, enrollment_id: str, code: str
     ) -> None:
-        """A code from the pending seed enrols it and counts as presenting the factor now."""
+        """A code from the pending seed enrols it and counts as presenting the factor now.
+
+        **The user's other sign-ins are revoked** (oaf-api#91). They began before there was a
+        factor, so none of them presented one, and the enrolment gate asks only whether the user is
+        enrolled: a sign-in made with a stolen password and held at the gate would otherwise be let
+        through by the owner of the account enrolling somewhere else. Each signs in again, with a
+        code. This sign-in is kept.
+        """
         caller = await self.caller(access_token)
         opened = await self._check.seed_of(caller.user_id, enrolled=False)
         if (
@@ -446,13 +456,17 @@ class TwoFactorService:
         else:
             current = None  # a stale or unknown enrolment id: the code is wrong, and counted
         async with no_tenant_transaction(self._engine) as conn:
-            if caller.family_id is not None:
-                await conn.execute(_LOCK_FAMILY, {"family": str(caller.family_id)})
+            # Before ``spend`` locks the factor row, which a step-up takes after its family's lock.
+            await self._sessions.lock_user(conn, caller.user_id)
             await self._still(conn, caller)
             verdict = await self._check.spend(conn, caller.user_id, current, code, enrolled=False)
             if verdict == "admitted":
                 await conn.execute(_ENROL, {"user": caller.user_id})
                 await self._record(conn, caller)
+                if caller.family_id is None:
+                    await self._sessions.revoke_user(conn, caller.user_id)
+                else:
+                    await self._sessions.revoke_user_except(conn, caller.user_id, caller.family_id)
         if verdict != "admitted":
             raise await self._check.failed(caller.user_id, "confirmTwoFactorEnrollment", verdict)
 

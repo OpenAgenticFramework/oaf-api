@@ -14,13 +14,18 @@ while it is off. The gate below is applied only to a session whose login is at o
 admin who turns the setting on does not cut off the people already signed in -- they are held at
 their next login (M01 section 2, as amended for this ticket). ``updateTenantAuthPolicy`` writes it
 in the same statement that writes the flag: ``now()`` when the flag goes on, NULL when it goes off,
-and the existing value when an already-on policy is written again, so re-saving the same setting
-does not restart the grace.
+and the existing value, NULL included, when an already-on policy is written again, so
+re-saving the same setting does not restart the grace.
 
 A row migrated from before this revision carries NULL **with the flag on**, which is a policy whose
 start is unknown rather than a policy that is off. The upgrade backfills those rows with ``now()``,
 and the body below treats a NULL start under an on flag as "since always" rather than as "never":
 the one that fails open is the reading that keeps the defect this ticket removes.
+
+The backfill lifts ``FORCE`` for its one statement and puts it back in the same transaction, as
+``m06_agents/frozen_backfill.py`` does: the migrate login owns the table but carries no tenant, so
+under a forced wall the ``UPDATE`` matches no row, raises nothing, and leaves every member already
+signed in to such a workspace cut off at once.
 
 **``oaf.current_session_enrolment_required()``**: whether the session this transaction is scoped to
 is held to enrolment by **its own tenant's** policy -- the policy is on, started at or before this
@@ -66,11 +71,12 @@ depends_on = None
 
 COLUMN = (
     f"ALTER TABLE {SCHEMA}.tenant_auth_policy ADD COLUMN require_two_factor_since timestamptz",
-    # A policy already on when this runs started before every session that exists, which is what
-    # the start time of an upgraded row means; without the backfill those rows would read as
-    # "on, start unknown" for the life of the install.
+    # A policy already on when this runs starts now: the members signed in at the upgrade keep
+    # their session and are held at their next login, as when an admin turns the setting on.
+    f"ALTER TABLE {SCHEMA}.tenant_auth_policy NO FORCE ROW LEVEL SECURITY",
     f"UPDATE {SCHEMA}.tenant_auth_policy SET require_two_factor_since = now() "
     "WHERE require_two_factor AND require_two_factor_since IS NULL",
+    f"ALTER TABLE {SCHEMA}.tenant_auth_policy FORCE ROW LEVEL SECURITY",
 )
 
 DEFINER = """CREATE FUNCTION oaf.current_session_enrolment_required() RETURNS boolean

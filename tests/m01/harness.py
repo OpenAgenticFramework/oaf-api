@@ -523,7 +523,7 @@ class RealM01Harness:
         self.ordered_audit = OrderedAudit(self.audit_log)
         self.vault = SealingVault()
         self.two_factor = TwoFactorService(
-            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit
+            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit, self.sessions
         )
         self.seeds: dict[str, bytes] = {}  # email -> the plaintext seed its app holds
         self._membership_seq = 0
@@ -561,7 +561,7 @@ class RealM01Harness:
         self.ordered_audit = OrderedAudit(self.audit_log)
         # The second factor audits its refusals to the same stream (oaf-api#265).
         self.two_factor = TwoFactorService(
-            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit
+            self.auth_engine, totp_math.SeedStore(self.vault), self.ordered_audit, self.sessions
         )
         self.accounts = self._accounts()
 
