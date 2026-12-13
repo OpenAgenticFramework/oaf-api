@@ -3097,6 +3097,514 @@
         "title": "BuildDraft",
         "type": "object"
       },
+      "BundleAgent": {
+        "additionalProperties": false,
+        "description": "One agent's current draft as the file holds it.\n\nThe draft fields of ``updateAgentDraft``, with every id replaced: ``model`` and each entry of\n``fallback`` name a model blank, ``connections`` names connection blanks, ``child_agents``\nnames other agents of this file, and a connection inside ``engine_settings`` names a\nconnection blank in the place its id was. ``max_spend`` is a decimal **string**, so the file\nand the request that carries it back describe one type.",
+        "properties": {
+          "allowed_hosts": {
+            "items": {
+              "maxLength": 253,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Allowed Hosts",
+            "type": "array"
+          },
+          "background_knowledge": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background Knowledge"
+          },
+          "child_agents": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Child Agents",
+            "type": "array"
+          },
+          "connections": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Connections",
+            "type": "array"
+          },
+          "creativity": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Creativity"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EngineChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "engine_settings": {
+            "$ref": "#/components/schemas/AgentEngineSettings",
+            "default": {}
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/DraftExample"
+            },
+            "maxItems": 20,
+            "title": "Examples",
+            "type": "array"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "const": "use_tenant",
+                "type": "string"
+              }
+            ],
+            "default": "use_tenant",
+            "title": "Fallback"
+          },
+          "guidelines": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guidelines"
+          },
+          "idle_pause": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idle Pause"
+          },
+          "input_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Schema"
+          },
+          "left_out": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Left Out",
+            "type": "array"
+          },
+          "long_lived": {
+            "default": false,
+            "title": "Long Lived",
+            "type": "boolean"
+          },
+          "max_run_time": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Run Time"
+          },
+          "max_spend": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{1,12}(\\.[0-9]{1,6})?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Spend"
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Steps"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "may_hold_secrets": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "May Hold Secrets",
+            "type": "array"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/AgentMemory",
+            "default": {
+              "conversation": false,
+              "notes": false,
+              "notes_scope": "agent"
+            }
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "output_schema": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Schema"
+          },
+          "prompt": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "reasoning_strategy": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Strategy"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "runner_labels": {
+            "items": {
+              "maxLength": 63,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Runner Labels",
+            "type": "array"
+          },
+          "specialisation": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specialisation"
+          },
+          "summary_only": {
+            "default": false,
+            "title": "Summary Only",
+            "type": "boolean"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/BundleTool"
+            },
+            "maxItems": 50,
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BundleAgent",
+        "type": "object"
+      },
+      "BundleConnectionBlank": {
+        "additionalProperties": false,
+        "description": "One connection the file left blank: its kind, and where it was used.\n\n``kind`` is what the import offers a replacement of; it is ``null`` only when the export could\nnot read the kind. ``used_by`` is for the screen, so a person filling three blanks can tell\nwhich is which without opening the file.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "used_by": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Used By",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BundleConnectionBlank",
+        "type": "object"
+      },
+      "BundleModelBlank": {
+        "additionalProperties": false,
+        "description": "One model the file left blank: the model's name and its provider's **kind**, never the\nprovider's id. ``provider_kind`` is ``null`` when the provider was already gone where the file\nwas made.",
+        "properties": {
+          "model_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Model Name",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "provider_kind": {
+            "anyOf": [
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Kind"
+          },
+          "used_by": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Used By",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "model_name"
+        ],
+        "title": "BundleModelBlank",
+        "type": "object"
+      },
+      "BundleTool": {
+        "additionalProperties": false,
+        "description": "One tool an agent of the file asks for, always at an exact schema version: the version the\ndraft named where it was exported, so the import either has it or is refused.",
+        "properties": {
+          "approval_off": {
+            "default": false,
+            "title": "Approval Off",
+            "type": "boolean"
+          },
+          "safe_after_untrusted": {
+            "default": false,
+            "title": "Safe After Untrusted",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "tool_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Tool Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_id",
+          "schema_version"
+        ],
+        "title": "BundleTool",
+        "type": "object"
+      },
+      "BundleWorkflow": {
+        "additionalProperties": false,
+        "description": "One workflow's current draft as the file holds it: the graph and the settings, with every\nid replaced by a local name (see the module docstring).",
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph",
+            "default": {
+              "edges": [],
+              "nodes": []
+            }
+          },
+          "left_out": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Left Out",
+            "type": "array"
+          },
+          "may_hold_secrets": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "May Hold Secrets",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/WorkflowSettings",
+            "default": {
+              "allowed_hosts": [],
+              "runner_labels": [],
+              "summary_only": false,
+              "vars": {}
+            }
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BundleWorkflow",
+        "type": "object"
+      },
       "BuyerApiKeyOnce": {
         "description": "The buyer's first API key as ``createBuyerTenant`` returns it: **the value in clear**.\n\nThis is the one response in the module that carries a credential, and it needs its own model to\ndo it. The contract's ``BuyerApiKey`` holds the value as a ``SecretStr``, which serialises to\n``**********`` -- correct for every other use of that type and fatal here, because ruling R16\nsays the publisher receives a buyer key *only* from this operation and *once*. Measured before\nthis existed: the route returned ``\"value\": \"**********\"``, and the generated document marked\nthe field ``writeOnly: true`` -- the API's own description of the field said it is never\nreturned. There is no second chance to recover from that:\n``test_publisher_cannot_mint_buyer_key_after_creation`` is the proof the definer refuses a\nsecond mint.\n\nRule 6 of this repository is that no secret value is returned. R16 is the one exception the\ncontract states, so this is the one place that unwraps one -- deliberately, named for what it\ndoes, and nowhere else. The value is not logged, not audited and not put in an event: the\nsuite's ``test_create_buyer_returns_its_api_key_once`` checks the key does not appear in the\nevents, the audit or any other read, and it is deselected here only for a clock defect\n(oaf-kernel#68), not for that half.",
         "properties": {
@@ -5138,6 +5646,144 @@
         "title": "DefaultRunCap",
         "type": "object"
       },
+      "DefinitionBundle": {
+        "additionalProperties": false,
+        "description": "The file: what ``exportDefinitions`` writes and what the two import routes take back.",
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/BundleAgent"
+            },
+            "maxItems": 50,
+            "title": "Agents",
+            "type": "array"
+          },
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/BundleConnectionBlank"
+            },
+            "maxItems": 50,
+            "title": "Connections",
+            "type": "array"
+          },
+          "exported_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exported At"
+          },
+          "format_version": {
+            "minimum": 1.0,
+            "title": "Format Version",
+            "type": "integer"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/BundleModelBlank"
+            },
+            "maxItems": 50,
+            "title": "Models",
+            "type": "array"
+          },
+          "removed_ids": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Removed Ids",
+            "type": "array"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/BundleWorkflow"
+            },
+            "maxItems": 50,
+            "title": "Workflows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "format_version"
+        ],
+        "title": "DefinitionBundle",
+        "type": "object"
+      },
+      "DefinitionImportPreview": {
+        "additionalProperties": false,
+        "description": "What the import would make, what has to be filled in, and what this install is missing.\n\n``missing`` is not empty means ``importDefinitions`` will refuse this file: it is reported\nhere so a person sees every one at once rather than the first.",
+        "properties": {
+          "agents": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Agents",
+            "type": "array"
+          },
+          "connections": {
+            "items": {
+              "$ref": "#/components/schemas/BundleConnectionBlank"
+            },
+            "maxItems": 50,
+            "title": "Connections",
+            "type": "array"
+          },
+          "format_version": {
+            "minimum": 1.0,
+            "title": "Format Version",
+            "type": "integer"
+          },
+          "may_hold_secrets": {
+            "items": {
+              "$ref": "#/components/schemas/SecretsNote"
+            },
+            "maxItems": 100,
+            "title": "May Hold Secrets",
+            "type": "array"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/MissingDependency"
+            },
+            "maxItems": 200,
+            "title": "Missing",
+            "type": "array"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/BundleModelBlank"
+            },
+            "maxItems": 50,
+            "title": "Models",
+            "type": "array"
+          },
+          "workflows": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Workflows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "format_version"
+        ],
+        "title": "DefinitionImportPreview",
+        "type": "object"
+      },
       "DefinitionRef": {
         "additionalProperties": false,
         "description": "What a run runs. A published run names ``version``; a test run names an immutable test\nsnapshot of a draft instead (``version=None``, ``test_snapshot_id``, ``test=True``).\n\nPhase 3, additive (plan Gap 10, P3S-17): ``startRun`` may omit ``version`` for ``kind=\"agent\"``;\nM9 resolves it to ``M06.current_published`` at queue time and stores the resolved version, so a\nstored run always names one.",
@@ -5880,6 +6526,34 @@
           "fields"
         ],
         "title": "ExactFields",
+        "type": "object"
+      },
+      "ExportDefinitionsRequest": {
+        "additionalProperties": false,
+        "description": "``exportDefinitions``: the agents and workflows to take. What they depend on is taken too,\nso a short list can answer with a longer file.",
+        "properties": {
+          "agent_ids": {
+            "items": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Agent Ids",
+            "type": "array"
+          },
+          "workflow_ids": {
+            "items": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Workflow Ids",
+            "type": "array"
+          }
+        },
+        "title": "ExportDefinitionsRequest",
         "type": "object"
       },
       "ExpressionCheck": {
@@ -6981,6 +7655,134 @@
           "media_type"
         ],
         "title": "ImagePart",
+        "type": "object"
+      },
+      "ImportDefinitionsRequest": {
+        "additionalProperties": false,
+        "description": "``importDefinitions``: the same file, and the choice for every blank it lists.\n\n``connections`` maps each connection blank's ``name`` to a connection of **this** workspace\nthe caller may use; ``models`` maps each model blank's ``name`` to a provider of this\nworkspace and the model to run on it. Every blank the file lists must appear, and a name no\nblank has is refused: a choice that reached nothing would be a silent half-import.\n\n**A connection's kind must match the blank's; a model's provider kind need not.** A tool\ndeclares the connection kind it needs, so a connection of another kind is a draft that cannot\npublish -- the import refuses it rather than making one. A model is only a name on a provider,\nand nothing says an ``openai`` model cannot be replaced by an ``anthropic`` one; so\n``provider_kind`` on the blank is a hint for whoever fills it, and the import checks only that\nthe provider is this workspace's.",
+        "properties": {
+          "bundle": {
+            "$ref": "#/components/schemas/DefinitionBundle"
+          },
+          "connections": {
+            "additionalProperties": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxProperties": 50,
+            "title": "Connections",
+            "type": "object"
+          },
+          "models": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ImportedModelChoice"
+            },
+            "maxProperties": 50,
+            "title": "Models",
+            "type": "object"
+          }
+        },
+        "required": [
+          "bundle"
+        ],
+        "title": "ImportDefinitionsRequest",
+        "type": "object"
+      },
+      "ImportedAgent": {
+        "additionalProperties": false,
+        "description": "One agent the import created, and the name it had in the file.",
+        "properties": {
+          "agent_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "agent_id"
+        ],
+        "title": "ImportedAgent",
+        "type": "object"
+      },
+      "ImportedDefinitions": {
+        "additionalProperties": false,
+        "description": "``importDefinitions``' answer: the drafts it created. Nothing is published.",
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedAgent"
+            },
+            "maxItems": 50,
+            "title": "Agents",
+            "type": "array"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/ImportedWorkflow"
+            },
+            "maxItems": 50,
+            "title": "Workflows",
+            "type": "array"
+          }
+        },
+        "title": "ImportedDefinitions",
+        "type": "object"
+      },
+      "ImportedModelChoice": {
+        "additionalProperties": false,
+        "description": "The provider and model one model blank is filled with.",
+        "properties": {
+          "model_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Model Name",
+            "type": "string"
+          },
+          "provider_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Provider Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "model_name"
+        ],
+        "title": "ImportedModelChoice",
+        "type": "object"
+      },
+      "ImportedWorkflow": {
+        "additionalProperties": false,
+        "description": "One workflow the import created, and the name it had in the file.",
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "workflow_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "workflow_id"
+        ],
+        "title": "ImportedWorkflow",
         "type": "object"
       },
       "InboundEmailSettings": {
@@ -8875,6 +9677,42 @@
           }
         },
         "title": "MigrateWorkflowGenerationRequest",
+        "type": "object"
+      },
+      "MissingDependency": {
+        "additionalProperties": false,
+        "description": "One thing the file needs that this install does not have: a tool version or a step kind.\n``ref`` is ``<id or slug>@<version>``.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "tool",
+              "node_kind"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "needed_by": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Needed By",
+            "type": "array"
+          },
+          "ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "title": "MissingDependency",
         "type": "object"
       },
       "ModelCannotUseTools": {
@@ -11664,6 +12502,20 @@
         "title": "Position",
         "type": "object"
       },
+      "PreviewDefinitionImportRequest": {
+        "additionalProperties": false,
+        "description": "``previewDefinitionImport``: the file, read and checked, nothing written.",
+        "properties": {
+          "bundle": {
+            "$ref": "#/components/schemas/DefinitionBundle"
+          }
+        },
+        "required": [
+          "bundle"
+        ],
+        "title": "PreviewDefinitionImportRequest",
+        "type": "object"
+      },
       "PreviewExpressionRequest": {
         "additionalProperties": false,
         "description": "``previewExpression``'s body: an expression and **one reference** to the item. No field\naccepts item data; an unknown field is ``request.validation``.",
@@ -14022,6 +14874,33 @@
           "attempt_id"
         ],
         "title": "SecondFactorRequired",
+        "type": "object"
+      },
+      "SecretsNote": {
+        "additionalProperties": false,
+        "description": "One item of the file that carries values a person may have typed a secret into.",
+        "properties": {
+          "item": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Item",
+            "type": "string"
+          },
+          "where": {
+            "items": {
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Where",
+            "type": "array"
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "SecretsNote",
         "type": "object"
       },
       "SendMessageRequest": {
@@ -26110,6 +26989,162 @@
         "summary": "Test Connection",
         "tags": [
           "tools"
+        ]
+      }
+    },
+    "/v1/definitions/export": {
+      "post": {
+        "description": "One JSON file holding the current draft of each agent and workflow named, and of what\nthey depend on: the agents a workflow uses, child agents, sub-workflows and the error\nworkflow.\n\n**The file holds no secret the platform keeps, and no id of a connection, a provider, a\nfile, a person or a workspace.** A connection becomes a named blank with its kind, a model\nbecomes its name and its provider's kind, and inside the file the definitions refer to\neach other by local name. What a **person typed** is a different matter and is copied as\nit is: see the paragraph below. Knowledge files, pictures, notes, conversation memory,\nrun history, tests, pinned samples and published versions are left out, and each item\nlists what was.\n\nEach item also lists where it carries values a person typed free text into -- a workflow's\nvariables, a step's tool settings -- **because those are copied exactly as they are and a\npassword may be in one**, and the file is about to be shared. The list is where to look,\nnot a guarantee about the rest: any text field can hold anything.",
+        "operationId": "exportDefinitions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportDefinitionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionBundle"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Export Definitions",
+        "tags": [
+          "definitions"
+        ]
+      }
+    },
+    "/v1/definitions/import": {
+      "post": {
+        "description": "Create a draft for everything the file holds, or create nothing.\n\nIt never publishes and never changes something that is already there. Every blank the file\nlists must be answered and nothing else may be. When any part fails, this call deletes\nwhat it created; a delete the platform itself refuses is logged, so the one case that\nleaves a draft behind is a database that has stopped answering mid-import.\n\nAn agent type (`specialisation`) this install does not list is dropped rather than\nrefused: it only seeds the prompt, the guidelines and the examples, which the file's own\ndraft then replaces, so the label is all that is lost.",
+        "operationId": "importDefinitions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportDefinitionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportedDefinitions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Import Definitions",
+        "tags": [
+          "definitions"
+        ]
+      }
+    },
+    "/v1/definitions/import/preview": {
+      "post": {
+        "description": "Read a file, check it, and answer what the import would make, the blanks to fill, and\nany tool or step kind this install does not have. Nothing is written.\n\n``missing`` is not empty means ``importDefinitions`` will refuse this file. A file whose\n``format_version`` this release does not read, one whose JSON is over the size limit, one\nnested deeper than the limit, and one carrying an identifier of the install it came from\nare each refused here. **The size limit is on the file, measured as its canonical JSON,\nand is not a cap on the bytes a client may send**, which no route of this process has.",
+        "operationId": "previewDefinitionImport",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewDefinitionImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionImportPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Preview Definition Import",
+        "tags": [
+          "definitions"
         ]
       }
     },

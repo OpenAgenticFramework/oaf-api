@@ -660,6 +660,14 @@ class PostgresWorkflows:
     def library(self) -> ExpressionLibrary | None:
         return self._library
 
+    @property
+    def node_kinds(self) -> NodeKindCatalogue:
+        """The installed catalogue this instance validates against, for a caller that has to
+        decide whether a step kind exists -- the definition import (oaf-api#98). Served as the
+        object rather than as a page, and from **this** instance, so the import and ``validate``
+        cannot disagree about what is installed."""
+        return self._catalogue
+
     @staticmethod
     def _admit(operation: str, ctx: TenantContext) -> None:
         if ctx.credential not in KINDS[operation]:
