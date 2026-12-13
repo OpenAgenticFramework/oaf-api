@@ -175,9 +175,15 @@ def test_a_quiet_day_without_notes_is_not_a_failed_page() -> None:
     assert watch.day(saw(A + "/")) is None
 
 
-def test_no_answer_at_all_fails_the_run() -> None:
+def test_no_answer_at_all_is_told_once_and_then_fails_the_run() -> None:
+    watch = Watch([A, B])
+    watch.day(saw(A, "Plan A: $10"), saw(B, "Hello"))
+    told = watch.day(None, None)
+    assert told is not None and told.startswith("Could not be read") and told.endswith(f"{A}\n{B}")
     with pytest.raises(ValueError, match="no page got an answer"):
-        Watch([A, B]).day(None, None)
+        watch.day(None, None)
+    back = watch.day(saw(A, "Plan A: $10"), saw(B, "Hello"))
+    assert back == f"Can be read again:\n{A}\n{B}"
 
 
 def test_the_only_page_going_down_is_told_once_and_keeps_its_notes() -> None:
