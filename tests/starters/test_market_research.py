@@ -42,7 +42,8 @@ def email(answer: str, *sources: dict[str, Any], language: Language = "en") -> s
 
 
 def test_the_plan_becomes_searches() -> None:
-    answer = 'country: CL\n- **web:** "alimento perros" santiago\nnews: perros ley\nweb: ""\nnews: \nHope it helps!'
+    plan = 'country: CL\n- **web:** "alimento perros" santiago\nnews: perros ley\n'
+    answer = plan + 'web: ""\nnews: \nHope it helps!'
     assert step("searches", [{"answer": answer}]) == [
         {"kind": "web", "query": "alimento perros santiago", "country": "cl"},
         {"kind": "news", "query": "perros ley", "country": "cl"},
