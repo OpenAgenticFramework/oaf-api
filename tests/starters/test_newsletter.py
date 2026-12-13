@@ -16,7 +16,7 @@ from oaf_kernel.workflows.graph import validate
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1
 
 from oaf_api.m06_agents.types import AgentModelChoice
-from oaf_api.starters.newsletter import NEWSLETTER, SEND_TOOLS, collect_source
+from oaf_api.starters.newsletter import FIRST_STORIES, NEWSLETTER, SEND_TOOLS, collect_source
 from oaf_api.starters.parts import site_hosts
 from oaf_api.starters.types import Built, Language
 from oaf_api.starters.values import check_values
@@ -149,10 +149,13 @@ def test_a_missing_value_names_its_field() -> None:
 # --- the collect step's code ----------------------------------------------------------------
 
 
-def collect(*feeds: list[dict[str, str]] | None, expected: int | None = None) -> Any:
+def collect(
+    *feeds: list[dict[str, str]] | None, expected: int | None = None, sent: str | None = None
+) -> Any:
     scope: dict[str, Any] = {}
     exec(collect_source(len(feeds) if expected is None else expected), scope)
-    return scope["run"]([{"data": None if f is None else {"items": f}} for f in feeds])
+    kept = {"key": "sent", "found": sent is not None, "text": sent}
+    return scope["run"]([kept, *({"data": None if f is None else {"items": f}} for f in feeds)])
 
 
 def story(link: str, published: str = "") -> dict[str, str]:
@@ -163,18 +166,50 @@ def links(result: Any) -> list[str]:
     return [s["link"] for s in json.loads(result[0]["text"])["stories"]]
 
 
-def test_only_the_last_day_is_kept_in_either_date_format() -> None:
-    now = datetime.now(UTC)
-    old, new = now - timedelta(days=3), now - timedelta(hours=2)
-    found = collect(
-        [
-            story("rss-new", format_datetime(new)),
-            story("rss-old", format_datetime(old)),
-            story("atom-new", new.isoformat().replace("+00:00", "Z")),
-            story("atom-old", old.isoformat()),
-        ]
-    )
-    assert links(found) == ["rss-new", "atom-new"]
+def ago(**time: float) -> datetime:
+    return datetime.now(UTC) - timedelta(**time)
+
+
+def test_the_first_issue_has_the_latest_stories_however_old() -> None:
+    stories = [story(str(n), format_datetime(ago(days=60 + n))) for n in (3, 1, 7, 2, 6, 5)]
+    newest = story("newest", ago(days=59).isoformat().replace("+00:00", "Z"))
+    first = collect([*stories, newest, story("no date")])
+    assert links(first) == ["newest", "1", "2", "3", "5"] and FIRST_STORIES == 5
+
+
+def test_the_next_issue_has_only_what_is_new_since_the_last_one_sent() -> None:
+    feed = [story(str(n), format_datetime(ago(days=60 + n))) for n in range(8)]
+    sent = collect(feed)[0]["kept"]
+    # The three stories the first issue had no room for are not news either.
+    assert collect(feed, sent=sent) == []
+    later = collect([story("new", format_datetime(ago(hours=1))), *feed], sent=sent)
+    assert links(later) == ["new"]
+    assert collect([story("new"), *feed], sent=later[0]["kept"]) == []
+
+
+def test_an_old_story_from_a_feed_that_could_not_be_read_before_is_not_news() -> None:
+    sent = collect([story("a")], None)[0]["kept"]
+    back = [story("old", ago(days=9).isoformat()), story("day", ago(hours=30).isoformat())]
+    assert links(collect([story("a")], back, sent=sent)) == ["day"]
+
+
+def test_what_was_sent_is_kept_while_its_feed_cannot_be_read() -> None:
+    sent = collect([story("a")], [story("b")])[0]["kept"]
+    sent = collect([story("a"), story("c")], None, sent=sent)[0]["kept"]
+    assert collect([story("a"), story("c")], [story("b")], sent=sent) == []
+
+
+def test_what_it_remembers_fits_in_one_note() -> None:
+    sent = json.dumps({"at": ago(days=1).isoformat(), "stories": ["0" * 12] * 5000})
+    assert len(collect([story("a")], sent=sent)[0]["kept"]) < 100_000
+
+
+def test_it_remembers_only_after_the_email_went_out() -> None:
+    for made in (built(), built(auto_send=True)):
+        graph = graph_of(made)
+        assert [e.from_node for e in graph.edges if e.to_node == "remember"] == ["send"]
+        keys = [settings(made, n)["args"]["fields"]["key"] for n in ("recall", "remember")]
+        assert keys[0] == keys[1]
 
 
 def test_a_story_with_no_date_or_an_odd_one_is_kept() -> None:
@@ -189,9 +224,8 @@ def test_a_story_in_two_feeds_is_shown_once() -> None:
     assert links(collect([story("a"), story("b")], [story("a")])) == ["a", "b"]
 
 
-def test_no_news_gives_no_item_so_no_email() -> None:
-    old = (datetime.now(UTC) - timedelta(days=3)).isoformat()
-    assert collect([story("a", old)], []) == []
+def test_empty_feeds_give_no_item_so_no_email() -> None:
+    assert collect([], []) == []
 
 
 @pytest.mark.parametrize("failed", [(None,), ()])

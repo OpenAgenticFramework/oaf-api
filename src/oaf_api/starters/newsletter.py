@@ -4,10 +4,13 @@
 """The newsletter starter: read RSS feeds once a day, sort the new stories by topic, write an
 issue and email it (oaf-api#92).
 
-schedule -> feeds (one item each) -> reader agent -> collect -> writer -> approval -> email
+schedule -> what was sent -> feeds (one item each) -> reader agent -> collect -> writer ->
+approval -> email -> remember
 
-``collect`` drops what is older than a day and what two feeds share, and returns nothing when there
-is no news, so no email is sent. A feed that fails is left out and the issue says so; when every
+The first issue has the latest stories whatever their age, so a quiet feed still shows that it
+works. After that ``collect`` keeps what is new since the last issue that was sent, and returns
+nothing when there is no news, so no email is sent. An issue that was refused is not remembered: its
+stories come back in the next one. A feed that fails is left out and the issue says so; when every
 feed fails the run fails.
 
 The approval is a step of its own and not the email tool's, because only a step can show the issue
@@ -21,7 +24,7 @@ from typing import Any
 from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, AgentToolChoice
-from oaf_api.starters.parts import cel, edge, node, site_hosts
+from oaf_api.starters.parts import cel, edge, into, node, site_hosts
 from oaf_api.starters.types import (
     AgentDraft,
     Built,
@@ -32,7 +35,12 @@ from oaf_api.starters.types import (
     StarterSpec,
 )
 
-__all__ = ["NEWSLETTER", "collect_source"]
+__all__ = ["FIRST_STORIES", "NEWSLETTER", "collect_source"]
+
+#: How many stories the first issue has.
+FIRST_STORIES = 5
+#: The one thing the workflow remembers.
+_MEMORY = "sent"
 
 #: The tool that sends, by the kind of the connection picked.
 SEND_TOOLS = {"gmail": "gmail.send", "imap_smtp": "email.send"}
@@ -172,11 +180,15 @@ _DESCRIPTION = {
 }
 
 _COLLECT = '''\
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 
 FEEDS = __FEEDS__
+FIRST = __FIRST__
+MOST_KEPT = 2000
+OLDEST = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def when(text):
@@ -190,29 +202,46 @@ def when(text):
     return None
 
 
+def mark(story):
+    name = story.get("link") or story.get("title") or ""
+    return hashlib.sha256(name.encode()).hexdigest()[:12]
+
+
 def run(items):
-    read = [i["data"]["items"] for i in items if "items" in (i.get("data") or {})]
+    sent = json.loads(items[0].get("text") or "null")
+    read = [i["data"]["items"] for i in items[1:] if "items" in (i.get("data") or {})]
     if not read:
         raise ValueError("none of the feeds could be read")
-    since = datetime.now(timezone.utc) - timedelta(hours=24)
-    stories, seen = [], set()
+    found = {}
     for story in (s for feed in read for s in feed):
-        key = story.get("link") or story.get("title")
-        published = when(story.get("published"))
-        if key in seen or (published is not None and published < since):
-            continue
-        seen.add(key)
-        stories.append(story)
+        found.setdefault(mark(story), story)
+    before = sent["stories"] if sent else []
+    if sent:
+        # An old story can turn up late, as when its feed could not be read before. The two days
+        # are for feeds that give a date and no time.
+        since = datetime.fromisoformat(sent["at"]) - timedelta(days=2)
+        stories = [
+            story
+            for key, story in found.items()
+            if key not in before and (when(story.get("published")) or since) >= since
+        ]
+    else:
+        latest = sorted(
+            found.values(), key=lambda s: when(s.get("published")) or OLDEST, reverse=True
+        )
+        stories = latest[:FIRST]
     if not stories:
         return []
+    marks = [*found, *(key for key in before if key not in found)][:MOST_KEPT]
+    kept = json.dumps({"at": datetime.now(timezone.utc).isoformat(), "stories": marks})
     task = {"stories": stories, "feeds_not_read": max(FEEDS - len(read), 0)}
-    return [{"text": json.dumps(task, ensure_ascii=False)}]
+    return [{"text": json.dumps(task, ensure_ascii=False), "kept": kept}]
 '''
 
 
 def collect_source(feeds: int) -> str:
     """The ``collect`` step's code, for this many feeds."""
-    return _COLLECT.replace("__FEEDS__", str(feeds))
+    return _COLLECT.replace("__FEEDS__", str(feeds)).replace("__FIRST__", str(FIRST_STORIES))
 
 
 def build(
@@ -237,7 +266,7 @@ def build(
             **({} if user_id is None else {"recipients": [user_id]}),
         },
         "per_item",
-        1100,
+        1540,
     )
 
     def graph(agents: dict[str, str]) -> WorkflowGraph:
@@ -251,29 +280,44 @@ def build(
                     0,
                 ),
                 node(
+                    "recall",
+                    "tool.call",
+                    {
+                        "tool": {"tool_id": "memory.read", "schema_version": 1},
+                        "args": {"fields": {"key": cel(_MEMORY)}},
+                    },
+                    "per_item",
+                    220,
+                ),
+                node(
                     "feeds",
                     "data.code",
                     {"source": f"def run(items):\n    return {rows}\n"},
                     "all_items",
-                    220,
+                    440,
                 ),
                 node(
                     "read",
                     "agent.published",
                     {"agent_id": agents["reader"]},
                     "per_item",
-                    440,
+                    660,
                     on_error="continue",
                 ),
+                node("together", "logic.merge", {"inputs": 2}, "all_items", 880),
                 node(
-                    "collect", "data.code", {"source": collect_source(len(feeds))}, "all_items", 660
+                    "collect",
+                    "data.code",
+                    {"source": collect_source(len(feeds))},
+                    "all_items",
+                    1100,
                 ),
                 node(
                     "write",
                     "agent.quick",
                     {"quick_agent": {"prompt": _WRITER[language], "model": model.model_dump()}},
                     "per_item",
-                    880,
+                    1320,
                 ),
                 *([] if unattended else [ask]),
                 node(
@@ -297,19 +341,33 @@ def build(
                         "safe_after_untrusted": True,
                     },
                     "per_item",
-                    1100 if unattended else 1320,
+                    1760,
+                ),
+                node(
+                    "remember",
+                    "tool.call",
+                    {
+                        "tool": {"tool_id": "memory.save", "schema_version": 1},
+                        "args": {"fields": {"key": cel(_MEMORY), "text": "node.collect[0].kept"}},
+                    },
+                    "per_item",
+                    1980,
                 ),
             ],
             edges=[
-                edge("daily", "feeds"),
+                edge("daily", "recall"),
+                edge("recall", "feeds"),
                 edge("feeds", "read", "item.url"),
-                edge("read", "collect"),
+                into("recall", "together", 1),
+                into("read", "together", 2),
+                edge("together", "collect"),
                 edge("collect", "write", "item.text"),
                 *(
                     [edge("write", "send")]
                     if unattended
                     else [edge("write", "approve"), edge("approve", "send", port="approved")]
                 ),
+                edge("send", "remember"),
             ],
         )
 

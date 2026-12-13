@@ -16,6 +16,7 @@ from oaf_kernel.errors import ApiError, install_error_handler
 from oaf_kernel.pagination import PageParams
 
 from oaf_api.m05_tools.catalogue import BUILTIN_TOOLS, StaticToolCatalogue
+from oaf_api.m06_agents.types import AgentDraftChange
 from oaf_api.starters.routes import starters_router
 from oaf_api.starters.service import Starters
 from tests.dbsupport import Install
@@ -101,6 +102,69 @@ async def test_each_starter_is_made_and_its_agent_publishes(
     if used.workflow_id is not None:
         workflow = await harness.service.get_workflow(ctx, used.workflow_id)
         assert workflow.problems == []
+
+
+async def test_the_same_agent_is_used_again_and_says_whether_it_is_published(
+    harness: RealWorkflowsHarness,
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    service, given = starters(harness), values(harness, ctx)
+    first = await service.use_starter(ctx, "newsletter", given, "en")
+    assert [(a.state, a.reused) for a in first.agents] == [("draft", False)]
+    again = await service.use_starter(ctx, "newsletter", {**given, "name": "Second"}, "en")
+    assert [(a.id, a.state, a.reused) for a in again.agents] == [
+        (first.agent_ids[0], "draft", True)
+    ]
+    assert again.workflow_id is not None and again.workflow_id != first.workflow_id
+    read = next(
+        n
+        for n in (await harness.service.get_workflow(ctx, again.workflow_id)).graph.nodes
+        if n.id == "read"
+    )
+    assert read.settings["agent_id"] == first.agent_ids[0]
+    agent = await harness.agents.get_agent(ctx, first.agent_ids[0])
+    await harness.agents.publish_agent(ctx, agent.id, agent.revision)
+    third = await service.use_starter(ctx, "newsletter", given, "en")
+    assert [(a.id, a.state) for a in third.agents] == [(agent.id, "published")]
+    assert await left(harness, ctx) == (1, 3)
+
+
+async def test_an_agent_that_differs_or_is_somebody_elses_is_not_used(
+    harness: RealWorkflowsHarness,
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    other = await harness.context("t1", "session", "builder")
+    service, given = starters(harness), values(harness, ctx)
+    first = await service.use_starter(ctx, "newsletter", given, "en")
+    for change in ({"feeds": ["https://example.net/rss"]}, {"topics": ["Sports"]}):
+        used = await service.use_starter(ctx, "newsletter", {**given, **change}, "en")
+        assert not used.agents[0].reused
+    used = await service.use_starter(other, "newsletter", values(harness, other), "en")
+    assert not used.agents[0].reused
+    # Published, then changed: what runs is no longer what the starter would make.
+    agent = await harness.agents.get_agent(ctx, first.agent_ids[0])
+    await harness.agents.publish_agent(ctx, agent.id, agent.revision)
+    agent = await harness.agents.get_agent(ctx, agent.id)
+    edit = AgentDraftChange(guidelines="Be brief.")
+    await harness.agents.update_agent_draft(ctx, agent.id, agent.revision, edit)
+    used = await service.use_starter(ctx, "newsletter", given, "en")
+    assert not used.agents[0].reused
+
+
+async def test_an_agent_used_again_is_kept_when_the_workflow_fails(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = await harness.context("t1", "session", "builder")
+    given = values(harness, ctx)
+    await starters(harness).use_starter(ctx, "newsletter", given, "en")
+
+    async def fail(*_: object, **__: object) -> None:
+        raise ApiError("platform.unavailable", status=503)
+
+    monkeypatch.setattr(harness.service, "create_workflow", fail)
+    with pytest.raises(ApiError, match="platform.unavailable"):
+        await starters(harness).use_starter(ctx, "newsletter", given, "en")
+    assert await left(harness, ctx) == (1, 1)
 
 
 async def test_nothing_is_left_when_the_workflow_fails(

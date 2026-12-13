@@ -331,14 +331,19 @@ def test_every_blank_must_be_answered_and_nothing_else_may_be() -> None:
 def test_a_tool_and_a_step_kind_this_install_does_not_have_are_reported() -> None:
     bundle = packed()
     wanted = unpack.tools_wanted(bundle)
-    assert set(wanted) == {("rss.read", 1), ("gmail.send", 1)}
+    assert set(wanted) == {
+        ("rss.read", 1),
+        ("gmail.send", 1),
+        ("memory.read", 1),
+        ("memory.save", 1),
+    }
     assert wanted["rss.read", 1] == ["agent:feed reader"]
     assert wanted["gmail.send", 1] == ["workflow:daily news.nodes.send"]
     empty = NodeKindCatalogue([])
     found = unpack.missing(bundle, tools={("rss.read", 1): True}, catalogue=empty)
-    tools = [one for one in found if one.kind == "tool"]
-    assert [one.ref for one in tools] == ["gmail.send@1"]
-    assert tools[0].needed_by == ["workflow:daily news.nodes.send"]
+    tools = {one.ref: one.needed_by for one in found if one.kind == "tool"}
+    assert set(tools) == {"gmail.send@1", "memory.read@1", "memory.save@1"}
+    assert tools["gmail.send@1"] == ["workflow:daily news.nodes.send"]
     kinds = {one.ref for one in found if one.kind == "node_kind"}
     assert "agent.published@1" in kinds and "tool.call@1" in kinds
 

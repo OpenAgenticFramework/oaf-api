@@ -31,7 +31,7 @@ error that names the wrong cause.
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -135,6 +135,7 @@ async def create_drafts(
     ctx: TenantContext,
     new_agents: Sequence[DraftAgent] = (),
     new_workflows: Sequence[DraftWorkflow] = (),
+    existing: Mapping[str, str] | None = None,
 ) -> Made:
     """Create every draft and fill each one in, or delete what was created and raise what refused.
 
@@ -142,8 +143,11 @@ async def create_drafts(
     draft write of something this call made, under the caller's credential and under the edit lock
     each create hands its creator. On failure the deletes are best effort; the module docstring
     says exactly what that does and does not promise.
+
+    ``existing`` is agents that are there already, by the key a workflow of the batch names them
+    by. They are only referred to: never written, and never deleted on failure.
     """
-    made = Made()
+    made = Made(agents=dict(existing or {}))
     created_agents: list[str] = []
     created_workflows: list[str] = []
     try:

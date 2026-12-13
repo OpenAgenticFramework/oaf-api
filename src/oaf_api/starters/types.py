@@ -15,7 +15,7 @@ from typing import Any, Literal
 from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from pydantic import BaseModel, ConfigDict, Field
 
-from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice
+from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, AgentState
 
 __all__ = [
     "AgentDraft",
@@ -29,6 +29,7 @@ __all__ = [
     "StarterPage",
     "StarterSpec",
     "UseStarterRequest",
+    "UsedAgent",
     "UsedStarter",
 ]
 
@@ -120,12 +121,23 @@ class UseStarterRequest(BaseModel):
     values: dict[str, Any] = Field(max_length=50)
 
 
+class UsedAgent(BaseModel):
+    """An agent the starter's workflow uses, or the one it made. ``reused`` is whether the caller
+    had it already, the same as the one the starter would have made."""
+
+    id: str
+    name: str
+    state: AgentState
+    reused: bool
+
+
 class UsedStarter(BaseModel):
-    """The drafts that were created. An agent in ``agent_ids`` is published before the workflow
-    that uses it can be tested."""
+    """What was created. An agent whose ``state`` is ``draft`` is published before the workflow
+    that uses it can be tested. ``agent_ids`` is the ids of ``agents``."""
 
     workflow_id: str | None
     agent_ids: list[str]
+    agents: list[UsedAgent]
 
 
 @dataclass(frozen=True)
