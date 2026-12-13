@@ -260,6 +260,8 @@ def run(items):
     before = {i["key"]: i["text"] for i in kept if i["text"]}
     unread_before = json.loads(before.get(UNREAD_KEY, "[]"))
     answers = [i["data"] for i in seen if i.get("data")]
+    if not answers:
+        raise ValueError("no page got an answer")
     answers = {str(a.get("page")).rstrip("/"): a for a in answers if a.get("read")}
     parts, new, unread, keep = [], [], [], []
     for page, key in zip(PAGES, KEYS):
@@ -282,8 +284,6 @@ def run(items):
         else:
             continue
         keep.append({"key": key, "text": notes})
-    if len(unread) == len(PAGES):
-        raise ValueError("none of the pages could be read")
     again = [p for p in unread_before if p in PAGES and p not in unread and p not in new]
     not_read = [p for p in unread if p not in unread_before]
     for name, pages in (("watched", new), ("unread", not_read), ("again", again)):
