@@ -178,11 +178,13 @@ class Starters:
         self, ctx: TenantContext, connection_ids: list[str], workflow_id: str
     ) -> None:
         """Let the new workflow use the keys the person picked for it. Only a key's creator or an
-        admin may; for anyone else the drafts stand, and the workflow's page says what is missing
-        when they test it."""
+        admin may. Whatever stops it, the drafts stand: the test of the workflow says what is
+        missing, and the person can allow it on the connection's page."""
         target = AssignmentTarget(target_kind="workflow", target_id=workflow_id)
         for connection_id in connection_ids:
             try:
                 await self._connections.assign_connection(ctx, connection_id, target)
             except ApiError as refused_by_tools:
                 log.info("a starter's connection was not assigned: %s", refused_by_tools.code)
+            except Exception as failed:
+                log.warning("a starter's connection was not assigned (%s)", type(failed).__name__)

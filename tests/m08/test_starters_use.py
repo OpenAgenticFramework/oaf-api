@@ -138,18 +138,19 @@ async def test_the_connection_must_be_the_callers_and_an_email_account(
     assert await left(harness, ctx) == (0, 0)
 
 
-@pytest.mark.parametrize("creator", [True, False])
+@pytest.mark.parametrize(("creator", "breaks"), [(True, False), (False, False), (True, True)])
 async def test_the_new_workflow_may_use_the_key_when_the_person_may_allow_it(
-    harness: RealWorkflowsHarness, creator: bool
+    harness: RealWorkflowsHarness, creator: bool, breaks: bool
 ) -> None:
     ctx = await harness.context("t1", "session", "builder")
     key = harness.connections.add(ctx.actor.id, kind="http_api_key")
     harness.connections.may_assign = creator
+    harness.connections.assign_breaks = breaks
     given = {**ALL_VALUES["lead-finder"], "connection_id": key}
     used = await starters(harness).use_starter(ctx, "lead-finder", given, "en")
     assert used.workflow_id is not None
     target = AssignmentTarget(target_kind="workflow", target_id=used.workflow_id)
-    assert harness.connections.assigned == ([(key, target)] if creator else [])
+    assert harness.connections.assigned == ([(key, target)] if creator and not breaks else [])
     assert await left(harness, ctx) == (0, 1)
 
 

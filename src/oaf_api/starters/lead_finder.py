@@ -271,17 +271,14 @@ def row(place):
 
 def run(items):
     places = [f.get("properties") or {} for i in items for f in answer(i).get("features") or []]
-    rows = {}
-    for place in places:
-        if place.get("name"):
-            rows.setdefault(place.get("place_id"), tuple(cell(v) for v in row(place)))
+    rows = dict.fromkeys(tuple(map(cell, row(place))) for place in places if place.get("name"))
     if not rows:
         raise ValueError(SAID["empty"])
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(COLUMNS)
     # The ones a person can reach come first.
-    writer.writerows(sorted(dict.fromkeys(rows.values()), key=lambda r: -sum(map(bool, r[2:5]))))
+    writer.writerows(sorted(rows, key=lambda r: -sum(map(bool, r[2:5]))))
     # Excel reads accents right only with this mark at the start.
     return [{"text": "\\ufeff" + out.getvalue()}]
 """

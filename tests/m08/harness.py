@@ -215,10 +215,13 @@ class StubWorkflowConnections:
         #: What ``assign_connection`` was asked and allowed, and whether it allows.
         self.assigned: list[tuple[str, AssignmentTarget]] = []
         self.may_assign = True
+        self.assign_breaks = False
 
     async def assign_connection(
         self, ctx: TenantContext, connection_id: str, target: AssignmentTarget
     ) -> ConnectionAssignment:
+        if self.assign_breaks:
+            raise RuntimeError("the database went away")
         if not self.may_assign:
             raise ApiError("connection.assign_forbidden", status=403)
         self.assigned.append((connection_id, target))
