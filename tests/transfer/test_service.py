@@ -45,7 +45,9 @@ MY_GITHUB = "conn_" + "f" * 32
 MY_PROVIDER = "prv_" + "0" * 32
 
 BOTH = {AGENT_EDIT, WORKFLOW_EDIT}
-SHIPPED = {("rss.read", 1), ("gmail.send", 1)}
+#: What every workflow of the sample uses to remember between runs.
+MEMORY = {("memory.read", 1), ("memory.save", 1)}
+SHIPPED = {("rss.read", 1), ("gmail.send", 1), *MEMORY}
 KINDS = {SEND_CONNECTION: "gmail", GIT_CONNECTION: "github_token"}
 MINE = {MY_GMAIL: "gmail", MY_GITHUB: "github_token"}
 
@@ -191,7 +193,7 @@ async def test_the_preview_says_what_would_be_made_and_writes_nothing() -> None:
 
 async def test_the_preview_lists_every_tool_and_step_kind_this_install_lacks() -> None:
     bundle = await exported()
-    here = target(tools={("rss.read", 1)}, catalogue=NodeKindCatalogue([]))
+    here = target(tools={("rss.read", 1), *MEMORY}, catalogue=NodeKindCatalogue([]))
     preview = await here.transfers.preview_import(context(), bundle)
     assert ("tool", "gmail.send@1") in [(one.kind, one.ref) for one in preview.missing]
     assert "agent.published@1" in {one.ref for one in preview.missing if one.kind == "node_kind"}
@@ -199,7 +201,7 @@ async def test_the_preview_lists_every_tool_and_step_kind_this_install_lacks() -
 
 async def test_a_tool_at_another_version_is_missing_at_that_version() -> None:
     bundle = await exported()
-    here = target(tools={("rss.read", 2), ("gmail.send", 1)})
+    here = target(tools={("rss.read", 2), ("gmail.send", 1), *MEMORY})
     preview = await here.transfers.preview_import(context(), bundle)
     assert [(one.kind, one.ref) for one in preview.missing] == [("tool", "rss.read@1")]
 
@@ -295,7 +297,7 @@ async def test_a_file_of_agents_alone_asks_nothing_of_workflow_edit() -> None:
 
 async def test_a_missing_tool_refuses_the_import_with_m05s_own_code() -> None:
     bundle = await exported()
-    here = target(tools={("rss.read", 1)})
+    here = target(tools={("rss.read", 1), *MEMORY})
     connections, models = answers(bundle)
     with pytest.raises(ApiError) as caught:
         await here.transfers.import_definitions(context(), bundle, connections, models)
