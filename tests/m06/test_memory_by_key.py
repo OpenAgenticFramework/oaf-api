@@ -77,10 +77,7 @@ async def test_a_run_reaches_only_its_own_workflows_or_agents_memory(mh: MemoryH
     # No owner, no memory: the assistant's run, a malformed scope, and a person.
     for ref in ("assistant:1", f"agent:{agent}:1", "workflow"):
         odd = await _run_of(mh, ref)
-        assert await _code(mh.memory.save_memory(odd, PAGE, "x")) in {
-            "auth.forbidden",
-            "id.invalid",
-        }
+        assert await _code(mh.memory.save_memory(odd, PAGE, "x")) == "auth.forbidden"
     assert await _code(mh.memory.read_memory(owner, PAGE)) == "auth.credential_kind_not_accepted"
 
 

@@ -2617,6 +2617,22 @@ def _one_workflow_test_case(kind: str) -> Prepare:
 _TRIGGERS = StubTriggers()
 
 
+def _wf_remember(world: World, owner: Tenant, workflow_id: str) -> None:
+    world.su.execute(
+        "INSERT INTO m06_agents.notes (tenant_id, workflow_id, key, text, run_id) "
+        "VALUES (%s, %s, 'planted', 'kept', 'run_planted') ON CONFLICT DO NOTHING",
+        (owner.uuid, _uuid_of(workflow_id)),
+    )
+
+
+def _wf_remembers(world: World, workflow_id: str) -> int:
+    return _count(
+        world,
+        "SELECT count(*) FROM m06_agents.notes WHERE workflow_id = %s",
+        _uuid_of(workflow_id),
+    )
+
+
 def _workflow_lifecycle_case(kind: str) -> Prepare:
     """M8's id-taking writes (oaf-api#57), as M6's (oaf-api#47): the four lock operations, copy
     and delete.
@@ -2774,15 +2790,32 @@ def _workflow_lifecycle_case(kind: str) -> Prepare:
             def effect(p: dict[str, str]) -> bool:
                 return _workflow_state(world, p["workflow_id"]) == ("published", 1)
 
+        elif kind == "memory":
+            # oaf-api#112: the victim's workflow remembers something, which a clear that crossed
+            # the wall would delete; the control clears the caller's own.
+            status = 204
+            _wf_remember(world, them, theirs)
+
+            def own() -> dict[str, str]:
+                _wf_remember(world, me, mine)
+                return {"workflow_id": mine}
+
+            def effect(p: dict[str, str]) -> bool:
+                return (_wf_remembers(world, mine), _wf_remembers(world, theirs)) == (0, 1)
+
         else:
             assert kind == "delete", kind
             status = 204
 
             def own() -> dict[str, str]:
-                return {"workflow_id": _fresh_workflow(world, me)}
+                fresh = _fresh_workflow(world, me)
+                _wf_remember(world, me, fresh)
+                return {"workflow_id": fresh}
 
             def effect(p: dict[str, str]) -> bool:
-                return _workflow_state(world, p["workflow_id"])[0] == "deleted"
+                # What it remembered goes with it (oaf-api#112).
+                gone = _wf_remembers(world, p["workflow_id"]) == 0
+                return gone and _workflow_state(world, p["workflow_id"])[0] == "deleted"
 
         return Setup(
             mine={},
@@ -3805,6 +3838,9 @@ CASES: dict[Key, Case] = {
     ),
     ("POST", WORKFLOW + "/copy"): Case("copyWorkflow", _workflow_lifecycle_case("copy")),
     ("DELETE", WORKFLOW): Case("deleteWorkflow", _workflow_lifecycle_case("delete")),
+    ("DELETE", WORKFLOW + "/memory"): Case(
+        "clearWorkflowMemory", _workflow_lifecycle_case("memory")
+    ),
     # oaf-api#58: publish requires If-Match as a draft write does, so its control reaches the
     # precondition (``_workflow_case``); stop's succeeds on a published workflow of the caller's.
     ("POST", WORKFLOW + "/publish"): Case("publishWorkflow", _workflow_case({})),

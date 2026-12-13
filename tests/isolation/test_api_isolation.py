@@ -614,6 +614,10 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     # their own test names the other tenant's workflow.
     "listWorkflowTests": 404,
     "listWorkflowTestResults": 404,
+    # oaf-api#112: readMemory is a run's alone; listWorkflowMemory took the victim's tenant id as
+    # its workflow_id (workflow.not_found), and its own test names the other tenant's workflow.
+    "readMemory": 403,
+    "listWorkflowMemory": 404,
     # oaf-api#59: took the victim's tenant id as its workflow_id (workflow.not_found); its own
     # test names the other tenant's workflow, which has a planted sample.
     "listSampleData": 404,
@@ -694,6 +698,7 @@ TENANT_SCOPED_ID_GETS: dict[str, str] = {
     "getWorkflowNewerVersions": "test_the_other_tenants_workflow_has_no_newer_versions_to_offer",
     # oaf-api#60.
     "listWorkflowTests": "test_the_other_tenants_workflow_has_no_tests_or_results_to_list",
+    "listWorkflowMemory": "test_the_other_tenants_workflow_has_no_tests_or_results_to_list",
     "listWorkflowTestResults": "test_the_other_tenants_workflow_has_no_tests_or_results_to_list",
     # oaf-api#59.
     "listSampleData": "test_the_other_tenants_workflow_has_no_samples_to_list",
@@ -952,8 +957,11 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # M6 and M8, which answer another workspace's as missing (body ids are not walked here, as
     # this module's docstring says); the two import routes carry a file and name no id at all.
     # The cross-tenant cases are in tests/m08/test_transfer.py.
-    assert len(every) == 331, sorted(every)
-    assert len(operations("get")) == 125, [o.operation_id for o in operations("get")]
+    # Plus the four of memory under a key (oaf-api#112): readMemory and listWorkflowMemory, GETs
+    # with rows above; saveMemory, a PUT with no id, a run's alone; and clearWorkflowMemory, a
+    # DELETE taking a workflow id, with a case in the write suite.
+    assert len(every) == 335, sorted(every)
+    assert len(operations("get")) == 127, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
     # still declares. An exemption for something that no longer exists is an exemption nobody will
@@ -2058,13 +2066,18 @@ async def test_the_other_tenants_workflow_has_no_newer_versions_to_offer(
 @pytest.mark.parametrize("caller", ["a", "b"])
 @pytest.mark.parametrize(
     ("operation", "suffix"),
-    [("listWorkflowTests", "tests"), ("listWorkflowTestResults", "tests/results")],
+    [
+        ("listWorkflowTests", "tests"),
+        ("listWorkflowTestResults", "tests/results"),
+        ("listWorkflowMemory", "memory"),
+    ],
 )
 async def test_the_other_tenants_workflow_has_no_tests_or_results_to_list(
     world: World, caller: str, operation: str, suffix: str
 ) -> None:
     """Both test lists naming the other tenant's real workflow answer as a workflow that does not
-    exist (oaf-api#60), and carry none of its planted test or result."""
+    exist (oaf-api#60), and carry none of its planted test or result. So does the list of what it
+    remembers (oaf-api#112)."""
     me: Tenant = getattr(world, caller)
     them = world.other(me)
     theirs, their_name = _workflow_of(world, them)
