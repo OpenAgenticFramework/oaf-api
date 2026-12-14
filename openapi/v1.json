@@ -20574,6 +20574,26 @@
             }
           },
           {
+            "description": "Keep only the agents this actor made: `me` for the caller's own, or an actor id as rows carry it in `created_by`.",
+            "in": "query",
+            "name": "created_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Keep only the agents this actor made: `me` for the caller's own, or an actor id as rows carry it in `created_by`.",
+              "title": "Created By"
+            }
+          },
+          {
             "description": "Page size, 1-200.",
             "in": "query",
             "name": "limit",

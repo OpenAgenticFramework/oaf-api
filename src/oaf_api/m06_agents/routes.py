@@ -148,8 +148,19 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         params: Params,
         state: Annotated[str | None, Query(pattern="^(draft|published)$")] = None,
         q: Annotated[str | None, Query(max_length=120)] = None,
+        created_by: Annotated[
+            str | None,
+            Query(
+                min_length=1,
+                max_length=80,
+                description=(
+                    "Keep only the agents this actor made: `me` for the caller's own, or an "
+                    "actor id as rows carry it in `created_by`."
+                ),
+            ),
+        ] = None,
     ) -> AgentPage:
-        return await agents.list_agents(ctx, state, q, params)
+        return await agents.list_agents(ctx, state, q, params, created_by=created_by)
 
     @router.get(
         "/agent-specialisations",

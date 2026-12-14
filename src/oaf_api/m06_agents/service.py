@@ -909,6 +909,10 @@ _LIVE_DEFINITION = (
     f"AND {SCHEMA}.agents.state = 'published') AS live_definition"
 )
 
+#: ``listAgents``'s ``created_by`` value for the caller's own agents (oaf-api#125).
+CREATED_BY_ME = "me"
+
+
 #: ``AgentDraftChange`` field -> the ``Agent`` field that shows it, where the two names differ.
 _PUBLIC_FIELD: dict[str, str] = {}
 
@@ -1326,8 +1330,18 @@ class PostgresAgents:
     # --- section 3: the slice's routes ------------------------------------------------------
 
     async def list_agents(
-        self, ctx: TenantContext, state: str | None, q: str | None, params: PageParams
+        self,
+        ctx: TenantContext,
+        state: str | None,
+        q: str | None,
+        params: PageParams,
+        *,
+        created_by: str | None = None,
     ) -> AgentPage:
+        """``created_by`` keeps the agents one actor made (oaf-api#125); ``me`` names the caller,
+        ``ctx.actor.id``, which is what ``createAgent`` records. It narrows the rows the per-agent
+        decision below is applied to and never widens them, so it shows no agent the unfiltered
+        list would not."""
         self._admit("list_agents", ctx)
         await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
@@ -1337,6 +1351,11 @@ class PostgresAgents:
         if state is not None:
             clauses.append("state = :state")
             values["state"] = state
+        if created_by is not None:
+            # In the statement, not on the page: a filter applied after ``LIMIT`` would answer
+            # short or empty pages while the caller's agents sat further down.
+            clauses.append("created_by = :created_by")
+            values["created_by"] = ctx.actor.id if created_by == CREATED_BY_ME else created_by
         if q:
             clauses.append("name ILIKE :q")
             values["q"] = f"%{q}%"

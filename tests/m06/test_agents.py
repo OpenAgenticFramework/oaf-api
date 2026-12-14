@@ -9,6 +9,7 @@ The tests the ticket names (oaf-api#291), plus the controls each one needs to me
 import uuid
 
 import pytest
+from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m04_providers import ModelDefaults, ModelRef
 from oaf_kernel.contracts.m06_agents import AgentEngineSettings, AgentVersionRef
 from oaf_kernel.errors import ApiError
@@ -240,6 +241,86 @@ async def test_a_listed_row_carries_its_author_and_unpublished_changes(
     listed = await rows()
     assert listed[published_id] == (ctx.actor.id, True) == await opened(published_id)
     assert listed[draft.id] == (ctx.actor.id, False)
+
+
+async def test_the_created_by_filter_keeps_one_actors_agents_and_pages(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: ``created_by`` is applied in the statement, so a page of one is a page of the
+    caller's agents even when other people's lie between them, and the cursor ends with them.
+
+    ``me`` is the caller; an actor id is that actor. The agents are interleaved by creation so a
+    filter applied after ``LIMIT`` would answer an empty first page.
+    """
+    owner = await harness.context("t1", "session", "owner")
+    builder = await harness.context("t1", "session", "builder")
+    made = [
+        await harness.service.create_agent(who, name, None)
+        for who, name in ((builder, "B1"), (owner, "O1"), (builder, "B2"), (owner, "O2"))
+    ]
+    owners = [a.id for a in made if a.name.startswith("O")]
+    builders = [a.id for a in made if a.name.startswith("B")]
+
+    seen: list[str] = []
+    cursor = None
+    for _ in range(len(made) + 1):
+        page = await harness.service.list_agents(
+            owner, None, None, PageParams(limit=1, cursor=cursor), created_by="me"
+        )
+        assert len(page.items) == 1
+        seen += [a.id for a in page.items]
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert seen == owners
+
+    # An actor id, read by an owner who may read every agent of the tenant.
+    theirs = await harness.service.list_agents(
+        owner, None, None, PageParams(limit=50), created_by=builder.actor.id
+    )
+    assert [a.id for a in theirs.items] == builders
+    assert {a.created_by for a in theirs.items} == {builder.actor.id}
+
+    # With the other filters, and the control: no filter lists all four.
+    drafts = await harness.service.list_agents(
+        builder, "draft", "2", PageParams(limit=50), created_by="me"
+    )
+    assert [a.id for a in drafts.items] == builders[1:]
+    everything = await harness.service.list_agents(owner, None, None, PageParams(limit=50))
+    assert [a.id for a in everything.items] == [a.id for a in made]
+
+
+async def test_the_created_by_filter_shows_no_agent_the_list_would_not(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: the filter narrows, it never widens. A viewer naming the owner sees only the
+    agent shared with it, a builder naming the owner sees none, and ``me`` for someone who made
+    nothing is empty -- each the unfiltered list's answer cut down, never more."""
+    owner = await harness.context("t1", "session", "owner")
+    shared = await harness.service.create_agent(owner, "Shared", None)
+    await harness.service.create_agent(owner, "Private", None)
+    viewer = await harness.context("t1", "session", "viewer")
+    harness.share_agent(viewer, shared.id)
+    builder = await harness.context("t1", "session", "builder")
+
+    async def listed(ctx: TenantContext, created_by: str | None) -> list[str]:
+        page = await harness.service.list_agents(
+            ctx, None, None, PageParams(limit=50), created_by=created_by
+        )
+        return [a.id for a in page.items]
+
+    assert await listed(viewer, None) == [shared.id]
+    assert await listed(viewer, owner.actor.id) == [shared.id]
+    assert await listed(viewer, "me") == []
+    assert await listed(builder, None) == []
+    assert await listed(builder, owner.actor.id) == []
+
+    # What the viewer's row shows is what the viewer may already open.
+    page = await harness.service.list_agents(viewer, None, None, PageParams(limit=50))
+    opened = await harness.service.get_agent(viewer, shared.id)
+    assert [(a.created_by, a.unpublished_changes) for a in page.items] == [
+        (opened.created_by, opened.unpublished_changes)
+    ]
 
 
 async def test_published_agent_is_changed_in_its_next_version(harness: RealAgentsHarness) -> None:
