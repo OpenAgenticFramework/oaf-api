@@ -1270,8 +1270,12 @@
         "type": "object"
       },
       "AgentSummary": {
-        "description": "One row of ``listAgents``.",
+        "description": "One row of ``listAgents``.\n\n``created_by`` and ``unpublished_changes`` are ``getAgent``'s own values for the same agent\n(oaf-api#125), so a list need not open each agent to show who made it or that its draft has\nmoved on from what runs.",
         "properties": {
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
           "current_version": {
             "anyOf": [
               {
@@ -1302,6 +1306,11 @@
             "title": "State",
             "type": "string"
           },
+          "unpublished_changes": {
+            "default": false,
+            "title": "Unpublished Changes",
+            "type": "boolean"
+          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
@@ -1312,6 +1321,7 @@
           "id",
           "name",
           "state",
+          "created_by",
           "updated_at"
         ],
         "title": "AgentSummary",

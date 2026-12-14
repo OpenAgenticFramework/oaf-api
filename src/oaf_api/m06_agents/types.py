@@ -335,12 +335,22 @@ class RollbackAgentRequest(BaseModel):
 
 
 class AgentSummary(BaseModel):
-    """One row of ``listAgents``."""
+    """One row of ``listAgents``.
+
+    ``created_by`` and ``unpublished_changes`` are ``getAgent``'s own values for the same agent
+    (oaf-api#125), so a list need not open each agent to show who made it or that its draft has
+    moved on from what runs.
+    """
 
     id: str = AgentId
     name: str
     state: AgentState
     current_version: int | None = Field(default=None, ge=1)
+    #: Who made the agent: the actor ``createAgent`` recorded (a ``usr_…`` or ``key_…`` id).
+    created_by: str
+    #: A published agent whose draft differs from its live version, by ``getAgent``'s rule;
+    #: ``False`` for a draft.
+    unpublished_changes: bool = False
     updated_at: AwareDatetime
 
 

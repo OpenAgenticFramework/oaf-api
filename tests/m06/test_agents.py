@@ -207,6 +207,41 @@ async def test_the_list_shows_only_the_agents_a_caller_may_read(
     assert {a.id for a in everything.items} == {theirs.id, mine.id}
 
 
+async def test_a_listed_row_carries_its_author_and_unpublished_changes(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: a ``listAgents`` row answers ``created_by`` and ``unpublished_changes`` as
+    ``getAgent`` does for the same agent, so a list need not open each one.
+
+    Three states, each compared with ``getAgent``: a draft (no live version, so no changes), a
+    freshly published agent (the draft is what runs) and one edited after publishing.
+    """
+    ctx, published_id = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, published_id)
+    await harness.service.publish_agent(ctx, published_id, agent.revision)
+    draft = await harness.service.create_agent(ctx, "Draft only", None)
+
+    async def rows() -> dict[str, tuple[str, bool]]:
+        page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+        return {a.id: (a.created_by, a.unpublished_changes) for a in page.items}
+
+    async def opened(agent_id: str) -> tuple[str, bool]:
+        found = await harness.service.get_agent(ctx, agent_id)
+        return found.created_by, found.unpublished_changes
+
+    listed = await rows()
+    assert listed == {published_id: (ctx.actor.id, False), draft.id: (ctx.actor.id, False)}
+    assert listed == {i: await opened(i) for i in (published_id, draft.id)}
+
+    live = await harness.service.get_agent(ctx, published_id)
+    await harness.service.update_agent_draft(
+        ctx, published_id, live.revision, AgentDraftChange(prompt="Changed")
+    )
+    listed = await rows()
+    assert listed[published_id] == (ctx.actor.id, True) == await opened(published_id)
+    assert listed[draft.id] == (ctx.actor.id, False)
+
+
 async def test_published_agent_is_changed_in_its_next_version(harness: RealAgentsHarness) -> None:
     """A published agent's draft is the draft of its next version (OpenAgenticFramework#597): a
     draft write leaves the live version as it was, and publishing again makes version 2. Its
