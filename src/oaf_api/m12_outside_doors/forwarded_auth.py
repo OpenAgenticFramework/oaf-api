@@ -90,8 +90,8 @@ class EmailVerificationResponse(BaseModel):
 
 
 class InvitationCodeRequest(BaseModel):
-    """The one-time code `createInvitation` returns on an install with no email delivery, typed at
-    the invited person's first sign-in with the email and password they signed up with. It
+    """The one-time code `createInvitation` returned beside the invitation link, typed at the
+    invited person's first sign-in with the email and password they signed up with. It
     verifies the email and accepts the invitation as the verification link would. Accepted
     case-insensitively, with or without the dash."""
 

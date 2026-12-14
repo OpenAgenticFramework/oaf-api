@@ -405,30 +405,62 @@ async def test_another_invitation_s_code_does_not_work(harness: RealM01Harness) 
         assert (await redeem(c, bo.email, bo.code)).status_code == 200
 
 
-# --- email configured: unchanged ----------------------------------------------------------------
+# --- email configured ---------------------------------------------------------------------------
 
 
-async def test_with_email_configured_no_code_is_made_and_the_endpoint_refuses(
+async def test_with_email_configured_an_admin_who_is_not_the_operator_gets_no_link_and_no_code(
     harness: RealM01Harness,
 ) -> None:
-    # A code made while delivery was off, for the endpoint half below.
-    bo = await invite(harness, "bo@example.com")
-
+    await harness.member(OWNER, "A", "owner")
     await harness.set_email_configured(True)
     by = await harness.member_context(OWNER, "A")
     view = await harness.identity.create_invitation(by, "cy@example.com", "viewer")
-    assert (view.link, view.code) == (None, None)
+    assert (view.link, view.code, view.sent) == (None, None, True)
     row = harness.su.execute(
         "SELECT code_hash FROM m01_identity.invitations WHERE email = 'cy@example.com'"
     ).fetchone()
     assert row == (None,)
 
+    # The invited person signs up, and no code at all works for an invitation made without one.
+    [mail] = [m for m in harness.observability.outbox if m.template == "invitation"]
+    token = SecretStr(mail.params["link"].partition("#token=")[2])
+    assert await harness.sign_up("cy@example.com", invitation_token=token) == "sent"
     async with client(harness) as c:
-        assert refused(await redeem(c, bo.email, bo.code))
-        assert guesses(harness, bo.email) == 0
-        assert not verified(harness, bo.email)
-        # The control: the same code works once delivery is off again.
-        await harness.set_email_configured(False)
+        assert refused(await redeem(c, "cy@example.com", "0000-0000"))
+    assert guesses(harness, "cy@example.com") == 0
+    assert not verified(harness, "cy@example.com")
+
+
+async def test_with_email_configured_the_operator_gets_the_mailed_link_and_a_code_that_works(
+    harness: RealM01Harness,
+) -> None:
+    await harness.user("op@example.com", operator=True, two_factor=True)
+    await harness.member("op@example.com", "A", "owner")
+    await harness.set_email_configured(True)
+    by = await harness.member_context("op@example.com", "A")
+    view = await harness.identity.create_invitation(by, "cy@example.com", "viewer")
+    assert view.sent is True
+    assert view.code is not None and CODE_SHAPE.fullmatch(view.code)
+    # The same link that was mailed: passing it on does not make a second invitation.
+    [mail] = [m for m in harness.observability.outbox if m.template == "invitation"]
+    assert view.link == mail.params["link"]
+    assert view.code not in str(mail.params)
+
+    token = SecretStr(view.link.partition("#token=")[2])
+    assert await harness.sign_up("cy@example.com", invitation_token=token) == "sent"
+    async with client(harness) as c:
+        assert refused(await redeem(c, "cy@example.com", "0000-0000"))
+        assert not verified(harness, "cy@example.com")
+        assert (await redeem(c, "cy@example.com", view.code)).status_code == 200
+    assert verified(harness, "cy@example.com")
+
+
+async def test_a_code_made_without_email_still_works_once_email_is_configured(
+    harness: RealM01Harness,
+) -> None:
+    bo = await invite(harness, "bo@example.com")
+    await harness.set_email_configured(True)
+    async with client(harness) as c:
         assert (await redeem(c, bo.email, bo.code)).status_code == 200
 
 
