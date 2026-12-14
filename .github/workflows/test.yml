@@ -123,6 +123,16 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy src
       - run: uv run oaf-lint src
+      # An operator installs `oaf-admin` on the host with `uv tool install`, which ignores uv.lock and
+      # picks the newest versions allowed. The image uses the lock, so only this sees a new release of
+      # a library that our ranges allow and our code cannot use (oaf-kernel#34).
+      - name: oaf-admin starts when installed as the guide says
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/oaf-admin/tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/oaf-admin/bin
+        run: |
+          uv tool install --python 3.12 .
+          "$UV_TOOL_BIN_DIR/oaf-admin" --help > /dev/null
       # The database tests run in db-tests, against their own Postgres.
       - run: uv run pytest -q -rA --ignore=tests/db --ignore=tests/contract --ignore=tests/m03 --ignore=tests/m01 --ignore=tests/m13 --ignore=tests/m02 --ignore=tests/m04 --ignore=tests/m05 --ignore=tests/m06 --ignore=tests/m08 --ignore=tests/m15 --ignore=tests/m17 --ignore=tests/isolation --ignore=tests/events --ignore=tests/m18 --ignore=tests/m12/test_rate_limit_db.py
 

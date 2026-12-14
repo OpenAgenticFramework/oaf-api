@@ -71,7 +71,7 @@ from oaf_kernel.telemetry import build_telemetry
 from oaf_kernel.testing.harness import Role
 from oaf_kernel.testing.m01_identity import DbRefused as M01DbRefused
 from oaf_kernel.testing.m13_observability import DbRefused
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+from opentelemetry.sdk.logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
