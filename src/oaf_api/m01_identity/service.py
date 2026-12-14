@@ -143,10 +143,12 @@ class InvitationView(BaseModel):
     state: Literal["pending", "accepted", "revoked", "expired"]
     expires_at: datetime
     link: str | None = None
-    # The one-time code for an install with no email delivery (oaf-ui#28), shown ``XXXX-XXXX``:
-    # returned by ``createInvitation`` alone, and only beside ``link`` when email delivery is not
-    # configured. Only its argon2 hash is stored, so ``listInvitations`` can never carry it.
+    # The one-time code (oaf-ui#28), shown ``XXXX-XXXX``: returned by ``createInvitation`` alone,
+    # beside ``link``, when email delivery is not configured or the caller is the installation
+    # operator. Only its argon2 hash is stored, so ``listInvitations`` can never carry it.
     code: str | None = None
+    # Whether ``createInvitation`` also emailed the link. Null in ``listInvitations``.
+    sent: bool | None = None
     # Set on a pending invitation whose mail M13 gave up on: the reason word
     # (``smtp_connect_failed``, ``smtp_auth_refused``...). The invited person never got the link,
     # so the admin knows to invite again or share it another way.
@@ -248,6 +250,8 @@ _TEAMS_EXIST = text(
     "SELECT count(*) FROM m01_identity.teams "
     "WHERE tenant_id = oaf.current_tenant() AND id = ANY (CAST(:ids AS uuid[]))"
 )
+# A46: true only for a live session of the installation operator.
+_IS_OPERATOR = text("SELECT oaf.current_credential_is_operator()")
 _INSERT_INVITATION = text(
     "INSERT INTO m01_identity.invitations "
     "(tenant_id, email, role, team_ids, token_hash, invited_by, code_hash) "
@@ -874,9 +878,15 @@ class Identity:
         token = SecretStr(secrets.token_urlsafe(32))
         # With no email delivery the invited person can sign up but never receive the verification
         # link, so the invitation carries a one-time code they type at their first sign-in
-        # (``confirmInvitationCode``). With delivery configured there is no code at all.
+        # (``confirmInvitationCode``). The installation operator gets the link and a code with
+        # delivery on too, to pass on when the mail does not arrive. Nobody else does: the code
+        # verifies an address without its mailbox.
         configured = await self._email.email_delivery_configured()
-        code = None if configured else invitation_code.new_code()
+        async with scoped_transaction(self._engine, ctx) as conn:
+            await self._admin(ctx, conn)
+            operator = (await conn.execute(_IS_OPERATOR)).scalar_one_or_none() is True
+        code = invitation_code.new_code() if operator or not configured else None
+        # Hashed between the two transactions: argon2 is slow, and no connection waits on it.
         code_hash = None if code is None else await invitation_code.hash_code(code)
         async with scoped_transaction(self._engine, ctx) as conn:
             caller = await self._admin(ctx, conn)
@@ -928,8 +938,9 @@ class Identity:
             team_ids=[from_uuid(t, "team") for t in teams],
             state="pending",
             expires_at=row.expires_at,
-            link=None if sent else link,
+            link=link if operator or not sent else None,
             code=code,
+            sent=sent,
         )
 
     async def list_invitations(

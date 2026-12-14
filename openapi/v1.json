@@ -7905,7 +7905,7 @@
         "type": "object"
       },
       "InvitationCodeRequest": {
-        "description": "The one-time code `createInvitation` returns on an install with no email delivery, typed at\nthe invited person's first sign-in with the email and password they signed up with. It\nverifies the email and accepts the invitation as the verification link would. Accepted\ncase-insensitively, with or without the dash.",
+        "description": "The one-time code `createInvitation` returned beside the invitation link, typed at the\ninvited person's first sign-in with the email and password they signed up with. It\nverifies the email and accepts the invitation as the verification link would. Accepted\ncase-insensitively, with or without the dash.",
         "properties": {
           "code": {
             "title": "Code",
@@ -8014,6 +8014,17 @@
             ],
             "title": "Role",
             "type": "string"
+          },
+          "sent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent"
           },
           "state": {
             "enum": [
