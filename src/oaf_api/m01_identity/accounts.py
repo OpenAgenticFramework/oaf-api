@@ -108,7 +108,7 @@ _STATUS = {
     "auth.unauthenticated": 401,
     "auth.current_password_invalid": 400,
     # One refusal for every reason an invitation code does not verify: unknown email, wrong
-    # password, wrong or used-up code, no usable invitation, or an install with email delivery.
+    # password, wrong or used-up code, no usable invitation, or an invitation without a code.
     "auth.invitation_code_invalid": 400,
     "request.validation": 400,
     "platform.unavailable": 503,
@@ -725,27 +725,28 @@ class AccountService:
             )
         )
 
-    # --- the invitation code (no email delivery) ------------------------------------------------
+    # --- the invitation code ---------------------------------------------------------------------
 
     async def confirm_invitation_code(
         self, email: str, password: SecretStr, code: str
     ) -> Verification:
         """``confirmInvitationCode``: the invitation code does what the verification link does.
 
-        Only on an install with no email delivery, where ``createInvitation`` returned the code
-        and no verification link can ever arrive (oaf-ui#28). The password is checked against the
-        pending hash of the user's live ``verify_email`` tokens that carry an invitation, the newest
-        ``CODE_TOKEN_SCAN`` of them. The code is checked against the invitation of every token
-        whose password matches, and the token whose invitation's code matches is the one burned
-        and applied exactly as a click on its link would (``_apply_verification``). So the answer is
-        ``confirmEmailVerification``'s: ``workspace`` null, with ``invitation_error`` when A138
-        refused. Another sign-up for the same address after the invited one, with another password
-        and no invitation, neither hides the invitee's token nor lends its own password to the
-        code.
+        For an invitation made with a code: every one on an install with no email delivery, where
+        no verification link can ever arrive (oaf-ui#28), and the installation operator's on any
+        install. An invitation without a code is refused like a wrong one. The password is checked
+        against the pending hash of the user's live ``verify_email`` tokens that carry an
+        invitation, the newest ``CODE_TOKEN_SCAN`` of them. The code is checked against the
+        invitation of every token whose password matches, and the token whose invitation's code
+        matches is the one burned and applied exactly as a click on its link would
+        (``_apply_verification``). So the answer is ``confirmEmailVerification``'s: ``workspace``
+        null, with ``invitation_error`` when A138 refused. Another sign-up for the same address
+        after the invited one, with another password and no invitation, neither hides the invitee's
+        token nor lends its own password to the code.
 
         **One refusal**, ``auth.invitation_code_invalid``, for an unknown or verified address, a
         wrong password, a wrong or exhausted code, an expired, revoked or accepted invitation and
-        an install with email delivery, so the answer says neither which part was wrong nor
+        an invitation made without a code, so the answer says neither which part was wrong nor
         whether the account exists. **The same number of argon2 verifications on every path** but
         the last: ``CODE_TOKEN_SCAN`` for the password, one per scanned token and the dummy for
         each empty slot, then ``CODE_TOKEN_SCAN`` for the code, against each candidate
@@ -763,8 +764,6 @@ class AccountService:
         raw = password.get_secret_value()
         if len(raw) > PASSWORD_MAX:
             raise _err("request.validation")
-        if await self._email.email_delivery_configured():
-            raise _err("auth.invitation_code_invalid")
         address = email.strip()
         canonical = invitation_code.normalise(code)
         candidates: list[Any] = []

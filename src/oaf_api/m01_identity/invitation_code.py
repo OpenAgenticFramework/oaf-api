@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""The one-time code an invitation carries on an install with no email delivery (oaf-ui#28).
+"""The one-time code an invitation carries without email, or for the operator (oaf-ui#28).
 
 Without email, an invited person can sign up but no verification link ever reaches them, so the
 account stays unverified and login answers ``auth.email_not_verified``. ``createInvitation`` then
 returns this code beside the invitation link; the admin passes both on, and the invited person types
 the code the first time they sign in (``confirmInvitationCode``), which verifies the email and
-accepts the invitation exactly as the verification link would.
+accepts the invitation exactly as the verification link would. The installation operator gets a code
+with delivery on too, for a person the mail does not reach.
 
 * **Format.** Eight characters of Crockford base32 (``0-9`` and ``A-Z`` without ``I L O U``), shown
   as ``XXXX-XXXX``: 40 bits from ``secrets``. Input is accepted case-insensitively, with or without
