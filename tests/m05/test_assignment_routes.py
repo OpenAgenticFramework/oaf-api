@@ -268,13 +268,14 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
         with harness.su.transaction():
             for named in (agent, theirs):
                 harness.su.execute(
-                    "UPDATE m06_agents.agents SET bound_connection_ids = jsonb_build_array(%s) "
-                    "WHERE id = %s",
+                    "UPDATE m06_agents.agents "
+                    "SET bound_connection_ids = jsonb_build_array(%s::text) WHERE id = %s",
                     (conn, to_uuid(named, "agt")),
                 )
             harness.su.execute(
                 "UPDATE m08_workflows.workflows SET graph = jsonb_set(graph, "
-                "'{nodes,0,settings}', jsonb_build_object('connection_id', %s)) WHERE id = %s",
+                "'{nodes,0,settings}', jsonb_build_object('connection_id', %s::text)) "
+                "WHERE id = %s",
                 (conn, to_uuid(flow, "wf")),
             )
 
