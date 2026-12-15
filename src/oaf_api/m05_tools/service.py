@@ -398,8 +398,9 @@ class _Row:
         )
 
 
-#: The public view's fields that no audit entry records (OpenAgenticFramework#671 item 8).
-_VIEW_ONLY: set[str] = {"assignment_required", "may_assign"}
+#: The public view's fields that no audit entry records (OpenAgenticFramework#671 item 8), and
+#: ``getConnection``'s ``used_by`` (oaf-ui#138), which is a read of other modules, not the record.
+_VIEW_ONLY: set[str] = {"assignment_required", "may_assign", "used_by"}
 
 
 def _target(connection_id: str) -> Target:
@@ -722,8 +723,9 @@ class PostgresConnections:
             if value is None:
                 return None
             if isinstance(value, Connection):
-                # The two view fields of OpenAgenticFramework#671 are not part of the record:
-                # ``may_assign`` is the caller's, and every audit entry stays as it was before.
+                # The view-only fields (``_VIEW_ONLY``) are not part of the record: ``may_assign``
+                # is the caller's, ``used_by`` other modules', and every audit entry stays as it
+                # was before.
                 return value.model_dump(mode="json", exclude=_VIEW_ONLY)
             if isinstance(value, BaseModel):
                 return value.model_dump(mode="json")
