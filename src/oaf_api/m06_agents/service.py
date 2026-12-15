@@ -210,6 +210,8 @@ from oaf_api.m06_agents.types import (
     EnginePage,
     GitSetting,
     Lock,
+    MigrationCandidate,
+    MigrationCandidateStatus,
     NewerToolVersion,
     NewerVersion,
     NewerVersions,
@@ -957,6 +959,65 @@ def _snapshot(model: Any | None) -> dict[str, Any] | None:
     if model is None or isinstance(model, dict):
         return model
     return dict(model.model_dump(mode="json"))
+
+
+async def _migration_candidates(
+    conn: AsyncConnection, agent_id: uuid.UUID, versions: Sequence[int]
+) -> dict[int, MigrationCandidate]:
+    """The newest migration candidate of each of ``versions``, with its tests' standing
+    (oaf-ui#138): one statement for the page, whatever its size. Only the agent's current tests
+    count; one of them with no outcome on the candidate makes it ``outdated``, as
+    ``migrateAgentGeneration`` would then freeze again."""
+    if not versions:
+        return {}
+    rows = (
+        await conn.execute(
+            text(
+                "WITH current_tests AS ("
+                f"  SELECT id FROM {SCHEMA}.agent_tests WHERE agent_id = :a"
+                "), newest AS ("
+                "  SELECT DISTINCT ON (migration_source_version) id, migration_source_version, "
+                "  release_generation, created_at "
+                f"  FROM {SCHEMA}.agent_test_snapshots "
+                "  WHERE agent_id = :a AND migration_source_version = ANY(:vs) "
+                "  ORDER BY migration_source_version, created_at DESC, id DESC"
+                ") "
+                "SELECT n.id, n.migration_source_version, n.release_generation, n.created_at, "
+                "  (SELECT count(*) FROM current_tests) AS tests, "
+                "  count(DISTINCT r.test_id) AS ran, "
+                "  count(*) FILTER (WHERE r.passed) AS passed, "
+                "  count(*) FILTER (WHERE NOT r.passed) AS failed, "
+                "  count(*) FILTER (WHERE r.id IS NOT NULL AND r.passed IS NULL) AS pending "
+                "FROM newest n "
+                f"LEFT JOIN {SCHEMA}.agent_test_results r "
+                "  ON r.agent_id = :a AND r.snapshot_id = :prefix || replace(n.id::text, '-', '') "
+                "  AND r.test_id IN (SELECT id FROM current_tests) "
+                "GROUP BY n.id, n.migration_source_version, n.release_generation, n.created_at"
+            ),
+            {"a": agent_id, "vs": list(versions), "prefix": f"{SNAPSHOT_PREFIX}_"},
+        )
+    ).all()
+    found: dict[int, MigrationCandidate] = {}
+    for r in rows:
+        status: MigrationCandidateStatus = (
+            "outdated"
+            if r.ran < r.tests
+            else "pending"
+            if r.pending
+            else "failed"
+            if r.failed
+            else "passed"
+        )
+        found[r.migration_source_version] = MigrationCandidate(
+            snapshot_id=from_uuid(r.id, SNAPSHOT_PREFIX),
+            target_generation=r.release_generation,
+            status=status,
+            tests_passed=r.passed,
+            tests_failed=r.failed,
+            tests_pending=r.pending,
+            created_at=r.created_at,
+        )
+    return found
 
 
 class PostgresAgents:
@@ -3016,14 +3077,16 @@ class PostgresAgents:
             rows = (
                 await conn.execute(
                     text(
-                        f"SELECT version, created_by, created_at FROM {SCHEMA}.agent_versions "
+                        f"SELECT version, created_by, created_at, release_generation "
+                        f"FROM {SCHEMA}.agent_versions "
                         "WHERE agent_id = :a AND (CAST(:before AS integer) IS NULL "
                         "OR version < :before) ORDER BY version DESC LIMIT :limit"
                     ),
                     {"a": row.id, "before": before, "limit": params.limit + 1},
                 )
             ).all()
-        page = rows[: params.limit]
+            page = rows[: params.limit]
+            candidates = await _migration_candidates(conn, row.id, [r.version for r in page])
         cursor = (
             encode_cursor({"v": page[-1].version}, ctx)
             if len(rows) > params.limit and page
@@ -3032,7 +3095,11 @@ class PostgresAgents:
         return AgentVersionPage(
             items=[
                 AgentVersionSummary(
-                    version=r.version, created_by=r.created_by, created_at=r.created_at
+                    version=r.version,
+                    created_by=r.created_by,
+                    created_at=r.created_at,
+                    release_generation=r.release_generation,
+                    migration_candidate=candidates.get(r.version),
                 )
                 for r in page
             ],

@@ -23,6 +23,7 @@ from oaf_kernel.contracts.m06_agents import AgentVersionRef
 from oaf_kernel.contracts.m07_engines import EngineDescriptor
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
+from oaf_kernel.pagination import PageParams
 from oaf_kernel.testformat import Contains
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -497,3 +498,81 @@ async def test_a_run_credential_cannot_migrate(world: World) -> None:
     code, _ = await _code(world.migrations.migrate(run, agent, 1, revision))
     assert code == "auth.credential_kind_not_accepted"
     assert to_uuid(agent, "agt") == harness.row_id(agent)
+
+
+# --- the candidate, read (oaf-ui#138) -------------------------------------------------------------
+
+
+async def _candidate_of(world: World, ctx: TenantContext, agent: str, version: int) -> Any:
+    page = await world.harness.service.list_versions(ctx, agent, PageParams())
+    [row] = [r for r in page.items if r.version == version]
+    return row
+
+
+async def test_a_version_row_carries_its_generation_and_its_candidates_tests_standing(
+    world: World,
+) -> None:
+    """oaf-ui#138: ``listAgentVersions`` names each version's generation and its newest
+    migration candidate with where its tests stand, and each outcome on the candidate carries the
+    candidate's ``snapshot_id`` (and is found by it). Reading starts nothing."""
+    harness = world.harness
+    ctx = await harness.context("t1", "session", "builder")
+    agent, revision = await _published(world, ctx)
+    first = await harness.tests.create_test(
+        ctx,
+        agent,
+        CreateAgentTestRequest(input={"m": 1}, assertions=[Contains(path="a", text="y")]),
+    )
+    second = await harness.tests.create_test(
+        ctx,
+        agent,
+        CreateAgentTestRequest(input={"m": 2}, assertions=[Contains(path="a", text="y")]),
+    )
+    row = await _candidate_of(world, ctx, agent, 1)
+    assert (row.release_generation, row.migration_candidate) == (world.g1, None)
+
+    revision = (await harness.service.get_agent(ctx, agent)).revision
+    code, details = await _code(world.migrations.migrate(ctx, agent, 1, revision))
+    assert (code, details.get("tests_started")) == ("agent.tests_failed", True)
+    snapshot = details["snapshot_id"]
+    candidate = (await _candidate_of(world, ctx, agent, 1)).migration_candidate
+    assert candidate is not None
+    assert (candidate.snapshot_id, candidate.target_generation, candidate.status) == (
+        snapshot,
+        world.g2,
+        "pending",
+    )
+    assert (candidate.tests_passed, candidate.tests_failed, candidate.tests_pending) == (0, 0, 2)
+    assert len(harness.m9.started) == 2
+
+    results = (await harness.tests.list_results(ctx, agent, PageParams())).items
+    assert {r.snapshot_id for r in results} == {snapshot}
+    kept = await harness.tests.list_results(ctx, agent, PageParams(), snapshot_id=snapshot)
+    assert {r.test_id for r in kept.items} == {first.id, second.id}
+    other = await harness.tests.list_results(ctx, agent, PageParams(), snapshot_id="snap_x")
+    assert other.items == []
+
+    runs = iter(list(harness.m9.runs))
+    await harness.end_test_run("t1", next(runs), output={"a": "yes"})
+    await harness.end_test_run("t1", next(runs), output={"a": "no"})
+    candidate = (await _candidate_of(world, ctx, agent, 1)).migration_candidate
+    assert candidate is not None and candidate.status == "failed"
+    assert (candidate.tests_passed, candidate.tests_failed, candidate.tests_pending) == (1, 1, 0)
+
+    harness.su.execute(
+        "UPDATE m06_agents.agent_test_results SET passed = true WHERE snapshot_id = %s",
+        (snapshot,),
+    )
+    candidate = (await _candidate_of(world, ctx, agent, 1)).migration_candidate
+    assert candidate is not None and candidate.status == "passed"
+
+    # A test written after the candidate was frozen never ran on it.
+    await harness.tests.create_test(
+        ctx,
+        agent,
+        CreateAgentTestRequest(input={"m": 3}, assertions=[Contains(path="a", text="y")]),
+    )
+    candidate = (await _candidate_of(world, ctx, agent, 1)).migration_candidate
+    assert candidate is not None and candidate.status == "outdated"
+    assert len(harness.m9.started) == 2
+    assert _count(world, "agent_versions", agent) == 1

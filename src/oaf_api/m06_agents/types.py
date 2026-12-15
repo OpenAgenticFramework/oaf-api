@@ -369,12 +369,43 @@ class AgentVersion(BaseModel):
     created_at: AwareDatetime
 
 
+MigrationCandidateStatus = Literal["pending", "passed", "failed", "outdated"]
+
+
+class MigrationCandidate(BaseModel):
+    """The newest candidate ``migrateAgentGeneration`` froze from a version, and where its tests
+    stand (oaf-ui#138, for oaf-ui#126's Versions tab). Read only: reading it starts nothing.
+
+    ``status`` is ``outdated`` when one of the agent's current tests has no outcome on the
+    candidate (written after it was frozen: the next ``migrateAgentGeneration`` freezes again and
+    runs them all), else ``pending`` while any test still runs, else ``failed`` when any failed,
+    else ``passed``. The counts are of the agent's current tests; the per-test outcomes are
+    ``listAgentTestResults``'s rows with this ``snapshot_id``. A candidate the catalogue has moved
+    on from (the next call would freeze a different definition) is not detected here.
+    """
+
+    snapshot_id: str
+    #: The release generation the candidate was frozen against.
+    target_generation: str
+    status: MigrationCandidateStatus
+    tests_passed: int = Field(ge=0)
+    tests_failed: int = Field(ge=0)
+    tests_pending: int = Field(ge=0)
+    created_at: AwareDatetime
+
+
 class AgentVersionSummary(BaseModel):
-    """One row of ``listAgentVersions``: which version, by whom, when."""
+    """One row of ``listAgentVersions``: which version, by whom, when; its release generation and
+    its newest migration candidate (oaf-ui#138)."""
 
     version: int = Field(ge=1)
     created_by: str
     created_at: AwareDatetime
+    #: The release generation the version is frozen against; null only for a version from before
+    #: generations were recorded and not yet backfilled.
+    release_generation: str | None = None
+    #: The newest candidate ``migrateAgentGeneration`` froze from this version, or null.
+    migration_candidate: MigrationCandidate | None = None
 
 
 class AgentVersionPage(BaseModel):
@@ -883,6 +914,9 @@ class AgentTestResult(BaseModel):
     run_id: str | None
     draft_revision: int | None
     version: int | None
+    #: The test snapshot the run executed (``runAgentTests``' ``snapshot_id``, or a migration
+    #: candidate's); null for an outcome recorded before snapshots were kept (oaf-ui#138).
+    snapshot_id: str | None = None
     status: AgentTestResultStatus
     details: list[AssertionResult]
     created_at: AwareDatetime
