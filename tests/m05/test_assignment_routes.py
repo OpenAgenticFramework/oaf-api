@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx2 as httpx
 import pytest
+from oaf_kernel.ids import to_uuid
 from oaf_kernel.testing.m08_workflows import graph
 from pydantic import SecretStr
 
@@ -238,3 +239,67 @@ async def test_an_api_key_may_create_a_key_but_never_assign_one_over_http(
         assert (await admin_call("PUT", path)).status_code == 200
         assert (await owner_call("DELETE", path)).status_code == 204
     assert not leaked(KEY, texts)
+
+
+async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_http(
+    harness: RealConnectionsHarness,
+) -> None:
+    """oaf-ui#138: ``getConnection``'s ``used_by`` lists the agents and workflows whose draft or
+    live version names the connection, read by M6 and M8 themselves, less what the caller may not
+    read; a real ``setResourceAccess`` share brings one in. ``listConnections`` rows carry none.
+    The names are planted by the superuser: what a draft may name is M6's and M8's subject."""
+    texts: list[str] = []
+    ana_bearer = await harness.session_bearer("t1", "builder")
+    ana = (await harness.m01.resolve_bearer(ana_bearer)).actor.id
+    bo_bearer = await harness.session_bearer("t1", "builder")
+    async with _app(harness, texts) as as_:
+        ana_call, bo_call = as_(ana_bearer), as_(bo_bearer)
+        agent = await _agent(ana_call, "Forecaster")
+        idle = await _agent(ana_call, "Idle")
+        flow = await _workflow(ana_call, "Morning report")
+        theirs = await _agent(bo_call, "Bo's agent")
+        made = await ana_call("POST", "/v1/connections", _key_body())
+        assert made.status_code == 201, made.text
+        conn = made.json()["id"]
+        path = f"/v1/connections/{conn}"
+
+        assert (await ana_call("GET", path)).json()["used_by"] == {"agents": [], "workflows": []}
+
+        with harness.su.transaction():
+            for named in (agent, theirs):
+                harness.su.execute(
+                    "UPDATE m06_agents.agents SET bound_connection_ids = jsonb_build_array(%s) "
+                    "WHERE id = %s",
+                    (conn, to_uuid(named, "agt")),
+                )
+            harness.su.execute(
+                "UPDATE m08_workflows.workflows SET graph = jsonb_set(graph, "
+                "'{nodes,0,settings}', jsonb_build_object('connection_id', %s)) WHERE id = %s",
+                (conn, to_uuid(flow, "wf")),
+            )
+
+        read = await ana_call("GET", path)
+        assert read.status_code == 200, read.text
+        assert read.json()["used_by"] == {
+            "agents": [{"id": agent, "name": "Forecaster"}],
+            "workflows": [{"id": flow, "name": "Morning report"}],
+        }
+        assert idle not in read.text
+
+        # Bo's agent names it too; shared to read, Ana sees it.
+        shared = await bo_call(
+            "PUT",
+            f"/v1/access/agent/{theirs}",
+            {"shares": [{"user_id": ana, "actions": ["agent.read"]}]},
+        )
+        assert shared.status_code == 200, shared.text
+        agents = (await ana_call("GET", path)).json()["used_by"]["agents"]
+        assert [a["id"] for a in agents] == [agent, theirs]
+
+        # A deleted agent uses nothing.
+        assert (await ana_call("DELETE", f"/v1/agents/{agent}")).status_code == 204
+        agents = (await ana_call("GET", path)).json()["used_by"]["agents"]
+        assert [a["id"] for a in agents] == [theirs]
+
+        listed = (await ana_call("GET", "/v1/connections")).json()["items"]
+        assert [c["used_by"] for c in listed if c["id"] == conn] == [None]

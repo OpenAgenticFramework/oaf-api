@@ -215,6 +215,22 @@ class ConnectionLimit(BaseModel):
     query_keys: list[str]
 
 
+class ConnectionUser(BaseModel):
+    """One agent or workflow that uses a connection (oaf-ui#138)."""
+
+    id: str
+    name: str
+
+
+class ConnectionUsage(BaseModel):
+    """What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version
+    names it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller
+    may read are listed."""
+
+    agents: list[ConnectionUser]
+    workflows: list[ConnectionUser]
+
+
 class Connection(BaseModel):
     """One connection as ``createConnection``, ``getConnection`` and ``listConnections`` answer it.
 
@@ -243,6 +259,9 @@ class Connection(BaseModel):
     #: person, and they are its creator or a workspace admin (item 7). Release 1 registers no
     #: operation that assigns, and no connection is restricted, so it is false.
     may_assign: bool = False
+    #: ``getConnection`` only (oaf-ui#138): the agents and workflows that use it. Null on every
+    #: other answer, and when this process cannot read M6 and M8.
+    used_by: ConnectionUsage | None = None
 
 
 class ConnectionPage(Page[Connection]):

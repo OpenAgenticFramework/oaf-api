@@ -4494,6 +4494,16 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConnectionUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4933,6 +4943,50 @@
           "reason_code"
         ],
         "title": "ConnectionTest",
+        "type": "object"
+      },
+      "ConnectionUsage": {
+        "description": "What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version\nnames it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller\nmay read are listed.",
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUser"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUser"
+            },
+            "title": "Workflows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents",
+          "workflows"
+        ],
+        "title": "ConnectionUsage",
+        "type": "object"
+      },
+      "ConnectionUser": {
+        "description": "One agent or workflow that uses a connection (oaf-ui#138).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ConnectionUser",
         "type": "object"
       },
       "ConnectorWatcher": {
@@ -26883,6 +26937,7 @@
         ]
       },
       "get": {
+        "description": "The connection, and what uses it (``used_by``: oaf-ui#138).",
         "operationId": "getConnection",
         "parameters": [
           {

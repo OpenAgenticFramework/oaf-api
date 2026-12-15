@@ -334,6 +334,8 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     # Section 2, phase 3: M4's ``deleteProvider`` asks it, under the caller's own credential, and
     # that operation admits these two.
     "count_versions_using_provider": _PUBLIC,
+    # M5's ``getConnection`` asks it under the caller's own credential (oaf-ui#138).
+    "agents_naming_connection": frozenset({"session", "api_key", "delegation"}),
     # The lock operations (section 3 *Edit lock*): a person at a screen, and the meta assistant's
     # ``run (on-behalf-of)``, which holds the lock as its user (oaf-api#53). Take-over stays a
     # person's.
@@ -3766,6 +3768,44 @@ class PostgresAgents:
         if row.state != "published" or row.current_version is None:
             raise ApiError("agent.not_published", status=409)
         return AgentVersionRef(agent_id=from_uuid(row.id, "agt"), version=row.current_version)
+
+    async def agents_naming_connection(
+        self, ctx: TenantContext, connection_id: str
+    ) -> list[tuple[str, str]]:
+        """The agents, as ``(id, name)`` oldest first, whose draft or live version names
+        ``connection_id`` (oaf-ui#138): the draft's connections or its ``git`` setting's, or what
+        the live version binds; ``listTargetConnections``' reading, the other way round. One
+        statement, then one ``filter_authorized``: an agent the caller may not read is left out.
+        A deleted agent is never listed."""
+        self._admit("agents_naming_connection", ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        f"SELECT a.id, a.name FROM {SCHEMA}.agents a "
+                        f"LEFT JOIN {SCHEMA}.agent_versions v ON v.agent_id = a.id "
+                        "  AND v.version = a.current_version AND a.state = 'published' "
+                        "WHERE a.state <> 'deleted' AND ("
+                        "  coalesce(a.bound_connection_ids, '[]'::jsonb) "
+                        "    @> jsonb_build_array(CAST(:c AS text)) "
+                        f"  OR a.engine_settings -> '{GIT_SETTING}' ->> 'connection_id' = :c "
+                        "  OR coalesce(v.definition -> 'bound_connection_ids', '[]'::jsonb) "
+                        "    @> jsonb_build_array(CAST(:c AS text))"
+                        ") ORDER BY a.created_at, a.id"
+                    ),
+                    {"c": connection_id},
+                )
+            ).all()
+        if not rows:
+            return []
+        named = [(from_uuid(r.id, "agt"), r.name) for r in rows]
+        allowed = {
+            t.ref.id
+            for t in await self._authorizer.filter_authorized(
+                ctx, READ, [_target(agent_id) for agent_id, _ in named]
+            )
+        }
+        return [(agent_id, name) for agent_id, name in named if agent_id in allowed]
 
     async def count_versions_using_provider(self, ctx: TenantContext, provider_id: str) -> int:
         """How many published versions of ctx's tenant use ``provider_id`` (section 2, phase 3):

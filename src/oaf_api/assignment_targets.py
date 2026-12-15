@@ -16,6 +16,9 @@ Every refusal of the target read -- unknown, another tenant's, one the caller ma
 the one answer ``connection.assign_target_not_found``. Any other failure passes through: a read
 that could not be made is never "names nothing".
 
+``connection_users`` (oaf-ui#138) reads the other way round: which agents and workflows name a
+connection, for ``getConnection``'s ``used_by``.
+
 Release 2 (slice 1c) adds ``check_assignable`` for ``assignConnection`` and ``assign_to``: the same
 read, then whether the caller may **edit** the target, which is M1's ``agent.edit`` or
 ``workflow.edit`` on it, the action M6 and M8 check before any draft change
@@ -30,6 +33,7 @@ from oaf_kernel.contracts.m05_tools import AssignmentTarget
 from oaf_kernel.errors import ApiError
 from pydantic import ValidationError
 
+from oaf_api.m05_tools.types import ConnectionUsage, ConnectionUser
 from oaf_api.m06_agents.types import GitSetting
 from oaf_api.m08_workflows.publish import connection_ids
 
@@ -53,11 +57,19 @@ class AgentReads(Protocol):
 
     async def get_version(self, ctx: TenantContext, agent_id: str, version: int) -> Any: ...
 
+    async def agents_naming_connection(
+        self, ctx: TenantContext, connection_id: str
+    ) -> list[tuple[str, str]]: ...
+
 
 class WorkflowReads(Protocol):
     async def get_workflow(self, ctx: TenantContext, workflow_id: str) -> Any: ...
 
     async def get_version(self, ctx: TenantContext, workflow_id: str, version: int) -> Any: ...
+
+    async def workflows_naming_connection(
+        self, ctx: TenantContext, connection_id: str
+    ) -> list[tuple[str, str]]: ...
 
 
 #: M6's engine setting that names a repository connection (``m06_agents.service.GIT_SETTING``).
@@ -117,6 +129,20 @@ class AgentWorkflowTargets:
             if exc.code == "auth.forbidden":
                 raise ApiError("connection.assign_forbidden", status=403) from None
             raise
+
+    async def connection_users(self, ctx: TenantContext, connection_id: str) -> ConnectionUsage:
+        """``getConnection``'s ``used_by`` (oaf-ui#138): M6's and M8's own reads of the agents and
+        workflows naming the connection, each one statement and one batched read decision under
+        the caller's credential. Either module unbound is ``platform.unavailable``: a read that
+        could not be made is never "used by nothing"."""
+        if self._agents is None or self._workflows is None:
+            raise ApiError("platform.unavailable", status=503)
+        agents = await self._agents.agents_naming_connection(ctx, connection_id)
+        workflows = await self._workflows.workflows_naming_connection(ctx, connection_id)
+        return ConnectionUsage(
+            agents=[ConnectionUser(id=i, name=n) for i, n in agents],
+            workflows=[ConnectionUser(id=i, name=n) for i, n in workflows],
+        )
 
     async def named_connections(
         self, ctx: TenantContext, target: AssignmentTarget

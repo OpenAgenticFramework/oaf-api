@@ -113,6 +113,7 @@ from oaf_api.m05_tools.types import (
     ConnectionSecret,
     ConnectionSettings,
     ConnectionTest,
+    ConnectionUsage,
     CreateConnectionRequest,
     NewConnectionSettings,
     ReplaceConnectionSecretRequest,
@@ -337,6 +338,11 @@ class TargetConnections(Protocol):
     async def check_assignable(self, ctx: TenantContext, target: AssignmentTarget) -> None:
         """Release 2 (item 7): the target as the caller may read it
         (``connection.assign_target_not_found``) and edit it (``connection.assign_forbidden``)."""
+        ...
+
+    async def connection_users(self, ctx: TenantContext, connection_id: str) -> ConnectionUsage:
+        """oaf-ui#138: the agents and workflows whose draft or live version names the
+        connection, less the ones the caller may not read."""
         ...
 
 
@@ -984,6 +990,16 @@ class PostgresConnections:
         row = await self._read(ctx, connection_id)
         await self._authorizer.authorize(ctx, READ, row.target())
         return await self._view(ctx, row)
+
+    async def get_with_usage(self, ctx: TenantContext, connection_id: str) -> Connection:
+        """``getConnection``'s answer: ``get``, then what uses the connection (``used_by``,
+        oaf-ui#138), read only once the caller may read the connection. Unbound from M6 and M8,
+        ``used_by`` stays null: unknown, never "nothing"."""
+        found = await self.get(ctx, connection_id)
+        if self._targets is None:
+            return found
+        usage = await self._targets.connection_users(ctx, found.id)
+        return found.model_copy(update={"used_by": usage})
 
     async def list_connections(
         self,
