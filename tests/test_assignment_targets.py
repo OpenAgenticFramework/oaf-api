@@ -50,8 +50,8 @@ class Agents:
 
     async def agents_naming_connection(
         self, ctx: TenantContext, connection_id: str
-    ) -> list[tuple[str, str]]:
-        return [("agt_1", "Support")] if connection_id == "conn_draft" else []
+    ) -> tuple[list[tuple[str, str]], int]:
+        return ([("agt_1", "Support")], 2) if connection_id == "conn_draft" else ([], 0)
 
 
 class Workflows:
@@ -75,10 +75,12 @@ class Workflows:
 
     async def workflows_naming_connection(
         self, ctx: TenantContext, connection_id: str
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[list[tuple[str, str]], int]:
         if self.refusal is not None:
             raise ApiError(self.refusal, status=503)
-        return [("wf_1", "Nightly"), ("wf_2", "Weekly")] if connection_id == "conn_draft" else []
+        if connection_id != "conn_draft":
+            return [], 0
+        return [("wf_1", "Nightly"), ("wf_2", "Weekly")], 1
 
 
 AGENT = AssignmentTarget(target_kind="agent", target_id="agt_1")
@@ -208,14 +210,16 @@ async def test_any_other_failure_of_the_edit_passes_through() -> None:
 
 
 async def test_connection_users_are_m6s_and_m8s_answers_by_id_and_name() -> None:
-    """oaf-ui#138: ``getConnection``'s ``used_by`` is the two modules' own reads, mapped."""
+    """oaf-ui#138: ``getConnection``'s ``used_by`` is the two modules' own reads, mapped; what
+    the caller may not read is one total, ``hidden``."""
     usage = await AgentWorkflowTargets(Agents(), Workflows()).connection_users(CTX, "conn_draft")
     assert usage.model_dump() == {
         "agents": [{"id": "agt_1", "name": "Support"}],
         "workflows": [{"id": "wf_1", "name": "Nightly"}, {"id": "wf_2", "name": "Weekly"}],
+        "hidden": 3,
     }
     none = await AgentWorkflowTargets(Agents(), Workflows()).connection_users(CTX, "conn_other")
-    assert none.model_dump() == {"agents": [], "workflows": []}
+    assert none.model_dump() == {"agents": [], "workflows": [], "hidden": 0}
 
 
 async def test_connection_users_never_answer_nothing_for_a_read_not_made() -> None:

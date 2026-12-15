@@ -946,12 +946,13 @@ class PostgresWorkflows:
 
     async def workflows_naming_connection(
         self, ctx: TenantContext, connection_id: str
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[list[tuple[str, str]], int]:
         """The workflows, as ``(id, name)`` oldest first, whose draft or live version names
         ``connection_id`` (oaf-ui#138): a draft node's ``connection_id`` (``connection_ids``) or
         what the live version binds; ``listTargetConnections``' reading, the other way round. One
         statement, then one ``filter_authorized``: a workflow the caller may not read is left
-        out. A deleted workflow is never listed."""
+        out and only counted (the second value; the tenant wall keeps the count to the caller's
+        own workspace). A deleted workflow is never listed or counted."""
         self._admit("workflows_naming_connection", ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             rows = (
@@ -972,7 +973,7 @@ class PostgresWorkflows:
                 )
             ).all()
         if not rows:
-            return []
+            return [], 0
         named = [(from_uuid(r.id, "wf"), r.name) for r in rows]
         allowed = {
             t.ref.id
@@ -980,7 +981,8 @@ class PostgresWorkflows:
                 ctx, READ, [_target(workflow_id) for workflow_id, _ in named]
             )
         }
-        return [(workflow_id, name) for workflow_id, name in named if workflow_id in allowed]
+        shown = [(workflow_id, name) for workflow_id, name in named if workflow_id in allowed]
+        return shown, len(named) - len(shown)
 
     async def list_workflows(
         self, ctx: TenantContext, state: str | None, q: str | None, params: PageParams

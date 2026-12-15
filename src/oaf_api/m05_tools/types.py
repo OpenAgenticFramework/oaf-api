@@ -225,10 +225,13 @@ class ConnectionUser(BaseModel):
 class ConnectionUsage(BaseModel):
     """What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version
     names it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller
-    may read are listed."""
+    may read are listed; the others in the caller's workspace are only counted in ``hidden``, with
+    no id and no name, so removing it can say "and N more you cannot see"."""
 
     agents: list[ConnectionUser]
     workflows: list[ConnectionUser]
+    #: Agents and workflows in the caller's workspace that use it and the caller may not read.
+    hidden: int = Field(ge=0)
 
 
 class Connection(BaseModel):

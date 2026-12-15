@@ -3771,12 +3771,13 @@ class PostgresAgents:
 
     async def agents_naming_connection(
         self, ctx: TenantContext, connection_id: str
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[list[tuple[str, str]], int]:
         """The agents, as ``(id, name)`` oldest first, whose draft or live version names
         ``connection_id`` (oaf-ui#138): the draft's connections or its ``git`` setting's, or what
         the live version binds; ``listTargetConnections``' reading, the other way round. One
-        statement, then one ``filter_authorized``: an agent the caller may not read is left out.
-        A deleted agent is never listed."""
+        statement, then one ``filter_authorized``: an agent the caller may not read is left out
+        and only counted (the second value; the tenant wall keeps the count to the caller's own
+        workspace). A deleted agent is never listed or counted."""
         self._admit("agents_naming_connection", ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             rows = (
@@ -3797,7 +3798,7 @@ class PostgresAgents:
                 )
             ).all()
         if not rows:
-            return []
+            return [], 0
         named = [(from_uuid(r.id, "agt"), r.name) for r in rows]
         allowed = {
             t.ref.id
@@ -3805,7 +3806,8 @@ class PostgresAgents:
                 ctx, READ, [_target(agent_id) for agent_id, _ in named]
             )
         }
-        return [(agent_id, name) for agent_id, name in named if agent_id in allowed]
+        shown = [(agent_id, name) for agent_id, name in named if agent_id in allowed]
+        return shown, len(named) - len(shown)
 
     async def count_versions_using_provider(self, ctx: TenantContext, provider_id: str) -> int:
         """How many published versions of ctx's tenant use ``provider_id`` (section 2, phase 3):

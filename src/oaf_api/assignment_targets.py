@@ -59,7 +59,7 @@ class AgentReads(Protocol):
 
     async def agents_naming_connection(
         self, ctx: TenantContext, connection_id: str
-    ) -> list[tuple[str, str]]: ...
+    ) -> tuple[list[tuple[str, str]], int]: ...
 
 
 class WorkflowReads(Protocol):
@@ -69,7 +69,7 @@ class WorkflowReads(Protocol):
 
     async def workflows_naming_connection(
         self, ctx: TenantContext, connection_id: str
-    ) -> list[tuple[str, str]]: ...
+    ) -> tuple[list[tuple[str, str]], int]: ...
 
 
 #: M6's engine setting that names a repository connection (``m06_agents.service.GIT_SETTING``).
@@ -133,15 +133,19 @@ class AgentWorkflowTargets:
     async def connection_users(self, ctx: TenantContext, connection_id: str) -> ConnectionUsage:
         """``getConnection``'s ``used_by`` (oaf-ui#138): M6's and M8's own reads of the agents and
         workflows naming the connection, each one statement and one batched read decision under
-        the caller's credential. Either module unbound is ``platform.unavailable``: a read that
-        could not be made is never "used by nothing"."""
+        the caller's credential; the ones the caller may not read are only counted (``hidden``).
+        Either module unbound is ``platform.unavailable``: a read that could not be made is never
+        "used by nothing"."""
         if self._agents is None or self._workflows is None:
             raise ApiError("platform.unavailable", status=503)
-        agents = await self._agents.agents_naming_connection(ctx, connection_id)
-        workflows = await self._workflows.workflows_naming_connection(ctx, connection_id)
+        agents, hidden_agents = await self._agents.agents_naming_connection(ctx, connection_id)
+        workflows, hidden_workflows = await self._workflows.workflows_naming_connection(
+            ctx, connection_id
+        )
         return ConnectionUsage(
             agents=[ConnectionUser(id=i, name=n) for i, n in agents],
             workflows=[ConnectionUser(id=i, name=n) for i, n in workflows],
+            hidden=hidden_agents + hidden_workflows,
         )
 
     async def named_connections(

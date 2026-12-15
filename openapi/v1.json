@@ -4946,7 +4946,7 @@
         "type": "object"
       },
       "ConnectionUsage": {
-        "description": "What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version\nnames it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller\nmay read are listed.",
+        "description": "What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version\nnames it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller\nmay read are listed; the others in the caller's workspace are only counted in ``hidden``, with\nno id and no name, so removing it can say \"and N more you cannot see\".",
         "properties": {
           "agents": {
             "items": {
@@ -4954,6 +4954,11 @@
             },
             "title": "Agents",
             "type": "array"
+          },
+          "hidden": {
+            "minimum": 0.0,
+            "title": "Hidden",
+            "type": "integer"
           },
           "workflows": {
             "items": {
@@ -4965,7 +4970,8 @@
         },
         "required": [
           "agents",
-          "workflows"
+          "workflows",
+          "hidden"
         ],
         "title": "ConnectionUsage",
         "type": "object"

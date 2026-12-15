@@ -246,7 +246,9 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
 ) -> None:
     """oaf-ui#138: ``getConnection``'s ``used_by`` lists the agents and workflows whose draft or
     live version names the connection, read by M6 and M8 themselves, less what the caller may not
-    read; a real ``setResourceAccess`` share brings one in. ``listConnections`` rows carry none.
+    read, which it only counts (``hidden``, no id or name); a real ``setResourceAccess`` share
+    brings one in. Another workspace's agent naming the same id is neither listed nor counted.
+    ``listConnections`` rows carry none.
     The names are planted by the superuser: what a draft may name is M6's and M8's subject."""
     texts: list[str] = []
     ana_bearer = await harness.session_bearer("t1", "builder")
@@ -258,15 +260,18 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
         idle = await _agent(ana_call, "Idle")
         flow = await _workflow(ana_call, "Morning report")
         theirs = await _agent(bo_call, "Bo's agent")
+        # Another workspace's agent: never listed, never counted.
+        elsewhere = await _agent(as_(await harness.session_bearer("t2", "builder")), "Elsewhere")
         made = await ana_call("POST", "/v1/connections", _key_body())
         assert made.status_code == 201, made.text
         conn = made.json()["id"]
         path = f"/v1/connections/{conn}"
 
-        assert (await ana_call("GET", path)).json()["used_by"] == {"agents": [], "workflows": []}
+        empty = {"agents": [], "workflows": [], "hidden": 0}
+        assert (await ana_call("GET", path)).json()["used_by"] == empty
 
         with harness.su.transaction():
-            for named in (agent, theirs):
+            for named in (agent, theirs, elsewhere):
                 harness.su.execute(
                     "UPDATE m06_agents.agents "
                     "SET bound_connection_ids = jsonb_build_array(%s::text) WHERE id = %s",
@@ -284,8 +289,10 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
         assert read.json()["used_by"] == {
             "agents": [{"id": agent, "name": "Forecaster"}],
             "workflows": [{"id": flow, "name": "Morning report"}],
+            "hidden": 1,
         }
-        assert idle not in read.text
+        # Bo's agent is only counted: no id, no name.
+        assert idle not in read.text and theirs not in read.text and "Bo's agent" not in read.text
 
         # Bo's agent names it too; shared to read, Ana sees it.
         shared = await bo_call(
@@ -294,13 +301,14 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
             {"shares": [{"user_id": ana, "actions": ["agent.read"]}]},
         )
         assert shared.status_code == 200, shared.text
-        agents = (await ana_call("GET", path)).json()["used_by"]["agents"]
-        assert [a["id"] for a in agents] == [agent, theirs]
+        used_by = (await ana_call("GET", path)).json()["used_by"]
+        assert [a["id"] for a in used_by["agents"]] == [agent, theirs]
+        assert used_by["hidden"] == 0
 
         # A deleted agent uses nothing.
         assert (await ana_call("DELETE", f"/v1/agents/{agent}")).status_code == 204
-        agents = (await ana_call("GET", path)).json()["used_by"]["agents"]
-        assert [a["id"] for a in agents] == [theirs]
+        used_by = (await ana_call("GET", path)).json()["used_by"]
+        assert ([a["id"] for a in used_by["agents"]], used_by["hidden"]) == ([theirs], 0)
 
         listed = (await ana_call("GET", "/v1/connections")).json()["items"]
         assert [c["used_by"] for c in listed if c["id"] == conn] == [None]
