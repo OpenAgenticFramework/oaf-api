@@ -312,3 +312,86 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
 
         listed = (await ana_call("GET", "/v1/connections")).json()["items"]
         assert [c["used_by"] for c in listed if c["id"] == conn] == [None]
+
+
+async def test_used_by_reads_the_git_setting_the_live_versions_and_hidden_workflows_over_http(
+    harness: RealConnectionsHarness,
+) -> None:
+    """oaf-ui#138, the branches the test above leaves out: an agent draft's ``git`` engine
+    setting, an agent's and a workflow's live version (the draft naming nothing), a workflow the
+    caller may not read (only counted), and a deleted workflow (never listed or counted).
+    The versions are planted by the superuser: what a version binds is M6's and M8's subject."""
+    texts: list[str] = []
+    ana_bearer = await harness.session_bearer("t1", "builder")
+    bo_bearer = await harness.session_bearer("t1", "builder")
+    async with _app(harness, texts) as as_:
+        ana_call, bo_call = as_(ana_bearer), as_(bo_bearer)
+        made = await ana_call("POST", "/v1/connections", _key_body())
+        assert made.status_code == 201, made.text
+        conn = made.json()["id"]
+        path = f"/v1/connections/{conn}"
+        git_agent = await _agent(ana_call, "Git agent")
+        live_agent = await _agent(ana_call, "Live agent")
+        draft_flow = await _workflow(ana_call, "Draft flow")
+        live_flow = await _workflow(ana_call, "Live flow")
+        their_flow = await _workflow(bo_call, "Bo's flow")
+
+        with harness.su.transaction():
+            harness.su.execute(
+                "UPDATE m06_agents.agents SET engine_settings = jsonb_build_object('git', "
+                "jsonb_build_object('connection_id', %s::text, 'base_ref', 'main')) WHERE id = %s",
+                (conn, to_uuid(git_agent, "agt")),
+            )
+            harness.su.execute(
+                "INSERT INTO m06_agents.agent_versions (tenant_id, agent_id, version, "
+                "definition, created_by) SELECT tenant_id, id, 1, "
+                "jsonb_build_object('bound_connection_ids', jsonb_build_array(%s::text)), "
+                "created_by FROM m06_agents.agents WHERE id = %s",
+                (conn, to_uuid(live_agent, "agt")),
+            )
+            harness.su.execute(
+                "UPDATE m06_agents.agents SET state = 'published', current_version = 1 "
+                "WHERE id = %s",
+                (to_uuid(live_agent, "agt"),),
+            )
+            harness.su.execute(
+                "INSERT INTO m08_workflows.workflow_versions (tenant_id, workflow_id, version, "
+                "frozen, published_by) SELECT tenant_id, id, 1, "
+                "jsonb_build_object('bound_connections', jsonb_build_array(%s::text)), "
+                "created_by FROM m08_workflows.workflows WHERE id = %s",
+                (conn, to_uuid(live_flow, "wf")),
+            )
+            harness.su.execute(
+                "UPDATE m08_workflows.workflows SET state = 'published', current_version = 1 "
+                "WHERE id = %s",
+                (to_uuid(live_flow, "wf"),),
+            )
+            for named in (draft_flow, their_flow):
+                harness.su.execute(
+                    "UPDATE m08_workflows.workflows SET graph = jsonb_set(graph, "
+                    "'{nodes,0,settings}', jsonb_build_object('connection_id', %s::text)) "
+                    "WHERE id = %s",
+                    (conn, to_uuid(named, "wf")),
+                )
+
+        read = await ana_call("GET", path)
+        assert read.status_code == 200, read.text
+        assert read.json()["used_by"] == {
+            "agents": [
+                {"id": git_agent, "name": "Git agent"},
+                {"id": live_agent, "name": "Live agent"},
+            ],
+            "workflows": [
+                {"id": draft_flow, "name": "Draft flow"},
+                {"id": live_flow, "name": "Live flow"},
+            ],
+            "hidden": 1,
+        }
+        # Bo's workflow is only counted: no id, no name.
+        assert their_flow not in read.text and "Bo's flow" not in read.text
+
+        # A deleted workflow uses nothing, even when the caller may not read it.
+        assert (await bo_call("DELETE", f"/v1/workflows/{their_flow}")).status_code == 204
+        assert (await ana_call("DELETE", f"/v1/workflows/{draft_flow}")).status_code == 204
+        used_by = (await ana_call("GET", path)).json()["used_by"]
+        assert ([w["id"] for w in used_by["workflows"]], used_by["hidden"]) == ([live_flow], 0)
