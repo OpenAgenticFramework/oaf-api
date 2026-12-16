@@ -79,7 +79,12 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Final
 
-from oaf_kernel.contracts.m04_providers import HeaderInjection, NoInjection, SigV4Injection
+from oaf_kernel.contracts.m04_providers import (
+    Capability,
+    HeaderInjection,
+    NoInjection,
+    SigV4Injection,
+)
 from oaf_kernel.contracts.m10_runner import FetchMethod
 from oaf_kernel.providers.types import (
     PROTOCOL_BY_KIND,
@@ -89,6 +94,7 @@ from oaf_kernel.providers.types import (
 )
 
 __all__ = [
+    "ASSISTANT_CAPABILITY",
     "MODEL_TABLE",
     "Listed",
     "ModelTable",
@@ -107,9 +113,25 @@ __all__ = [
     "parse_ollama_show",
     "parse_ollama_show_reasoning",
     "route_base_url",
+    "runs_assistant",
 ]
 
 TABLE_FILE: Final = "model_table.json"
+
+#: What a model needs to run the assistant, or to be the default a new agent is given: it calls
+#: tools (contract M04 section 3, model defaults). This is the one rule. The picker lists
+#: ``listModels?capability=<this>``, ``setModelDefaults`` refuses a model without it, and M15's
+#: status is ``model_cannot_use_tools`` for one, so what is offered, what is accepted and what is
+#: reported ready cannot disagree. Which models have it is the catalogue's data
+#: (``model_table.json`` and what a listing states), never a list of names in code.
+ASSISTANT_CAPABILITY: Final[Capability] = "tools"
+
+
+def runs_assistant(capabilities: ModelCapabilities) -> bool:
+    """Whether a catalogue entry can run the assistant; see :data:`ASSISTANT_CAPABILITY`."""
+    return capabilities.has(ASSISTANT_CAPABILITY)
+
+
 ANTHROPIC_VERSION: Final = "2023-06-01"
 
 # The kinds that cannot be addressed without the operator saying where they are (M04 section 1).

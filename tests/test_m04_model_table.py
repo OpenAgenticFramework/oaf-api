@@ -19,6 +19,7 @@ import pytest
 from oaf_kernel.providers.types import PROTOCOL_BY_KIND
 
 from oaf_api.m04_providers.catalogue import (
+    ASSISTANT_CAPABILITY,
     MODEL_TABLE,
     Listed,
     ModelTableError,
@@ -26,6 +27,7 @@ from oaf_api.m04_providers.catalogue import (
     listing_request,
     load_model_table,
     parse_listing,
+    runs_assistant,
 )
 
 PROVIDER = "prv_0190c0de0000700080000000000000ff"
@@ -152,6 +154,65 @@ def test_a_model_the_table_does_not_know_gets_no_price_and_the_kinds_fallback() 
     ) == (None, None, None)
     assert info.capabilities == MODEL_TABLE.fallback["openai"]
     assert info.embedding_dimensions is None
+
+
+#: Names from real ``/models`` answers whose models answer images, audio or moderation and never a
+#: chat call with tools. The kind's fallback says ``tools``, so each needs a table line saying it
+#: cannot, or the assistant is offered and set to it and then fails at the provider (oaf-api#27).
+NOT_CHAT_MODELS = {
+    "openai": (
+        "dall-e-3",
+        "dall-e-2",
+        "gpt-image-1",
+        "gpt-image-1-mini",
+        "whisper-1",
+        "gpt-4o-transcribe",
+        "gpt-4o-mini-transcribe",
+        "tts-1",
+        "tts-1-hd",
+        "gpt-4o-mini-tts",
+        "gpt-4o-realtime-preview-2025-06-03",
+        "gpt-4o-mini-realtime-preview",
+        "gpt-realtime",
+        "omni-moderation-latest",
+        "text-moderation-latest",
+        "babbage-002",
+        "davinci-002",
+        "sora-2",
+    ),
+    "gemini": (
+        "imagen-4.0-generate-001",
+        "veo-3.0-generate-001",
+        "gemini-2.5-flash-image",
+        "gemini-2.5-flash-image-preview",
+        "gemini-2.0-flash-preview-image-generation",
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts",
+        "gemini-2.5-flash-native-audio-preview-09-2025",
+        "aqa",
+    ),
+}
+CHAT_MODELS = {
+    "openai": ("gpt-4o", "gpt-4o-mini-2024-07-18", "gpt-4.1", "gpt-5", "o3", "o4-mini"),
+    "gemini": ("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"), [(k, n) for k, names in NOT_CHAT_MODELS.items() for n in names]
+)
+def test_a_model_that_cannot_chat_cannot_run_the_assistant(kind: str, name: str) -> None:
+    [info] = enrich(kind, PROVIDER, [Listed(name)])
+    assert not runs_assistant(info.capabilities), name
+    assert not info.capabilities.has(ASSISTANT_CAPABILITY), name
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"), [(k, n) for k, names in CHAT_MODELS.items() for n in names]
+)
+def test_a_chat_model_can_run_the_assistant(kind: str, name: str) -> None:
+    [info] = enrich(kind, PROVIDER, [Listed(name)])
+    assert runs_assistant(info.capabilities), name
 
 
 def test_enrich_keeps_the_providers_own_listing_order() -> None:

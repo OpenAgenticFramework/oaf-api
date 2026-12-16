@@ -35,9 +35,12 @@ from oaf_kernel.contracts.m06_agents import ACTIONS as M06_ACTIONS
 from oaf_kernel.editlock import LOCK_LEASE
 from oaf_kernel.errors import ApiError, install_error_handler
 from oaf_kernel.ids import to_uuid
+from oaf_kernel.pagination import PageParams
+from oaf_kernel.providers.types import ModelCapabilities, ModelInfo
 from pydantic import SecretStr
 
 from oaf_api.app import ProviderModels
+from oaf_api.m04_providers.catalogue import ASSISTANT_CAPABILITY, runs_assistant
 from oaf_api.m04_providers.egress import KeyTests
 from oaf_api.m04_providers.routes import providers_router
 from oaf_api.m04_providers.service import PostgresProviders
@@ -186,6 +189,83 @@ async def test_the_database_refuses_half_an_embedding_default(
                 "(tenant_id, embedding_provider_id, embedding_model) VALUES (%s, %s, %s)",
                 (tenant, provider, model),
             )
+
+
+# --- the assistant and new-agent defaults (oaf-api#27) -------------------------------------------
+
+
+async def _with_image_model(
+    harness: RealProvidersHarness, ctx: TenantContext
+) -> tuple[ModelRef, ModelRef]:
+    """A provider whose catalogue holds one chat model and one image model, as an OpenAI listing
+    does: the image model cannot call tools, so it cannot run the assistant."""
+    created = await _openai(harness, ctx)
+    await harness.set_catalogue(
+        ctx,
+        created.id,
+        [
+            ModelInfo(model_name="chat", capabilities=ModelCapabilities(tools=True)),
+            ModelInfo(model_name="image", capabilities=ModelCapabilities(images=True)),
+        ],
+    )
+    return (
+        ModelRef(provider_id=created.id, model_name="chat"),
+        ModelRef(provider_id=created.id, model_name="image"),
+    )
+
+
+@pytest.mark.parametrize("field", ["assistant_model", "new_agent_model"])
+async def test_a_default_that_cannot_run_the_assistant_is_refused_and_writes_nothing(
+    harness: RealProvidersHarness, field: str
+) -> None:
+    ctx = await harness.context("a", "session", "admin")
+    chat, image = await _with_image_model(harness, ctx)
+    events_before = len(await harness.events(ctx))
+    with pytest.raises(ApiError) as refused:
+        await harness.service.set_model_defaults(
+            ctx, ModelDefaultsUpdate(fallback_order=[chat], **{field: image})
+        )
+    assert (refused.value.code, refused.value.status) == ("model.capability_missing", 400)
+    assert refused.value.details == {"field": field, "capability": ASSISTANT_CAPABILITY}
+    kept = await harness.service.get_model_defaults(ctx)
+    assert (kept.assistant_model, kept.new_agent_model, kept.fallback_order) == (None, None, [])
+    assert len(await harness.events(ctx)) == events_before
+
+
+async def test_a_default_that_can_run_the_assistant_is_accepted(
+    harness: RealProvidersHarness,
+) -> None:
+    ctx = await harness.context("a", "session", "admin")
+    chat, _ = await _with_image_model(harness, ctx)
+    saved = await harness.service.set_model_defaults(
+        ctx, ModelDefaultsUpdate(assistant_model=chat, new_agent_model=chat, fallback_order=[])
+    )
+    assert (saved.assistant_model, saved.new_agent_model) == (chat, chat)
+
+
+async def test_the_picker_offers_exactly_the_models_the_write_accepts(
+    harness: RealProvidersHarness,
+) -> None:
+    """The picker lists ``listModels?capability=<ASSISTANT_CAPABILITY>``; every model on that
+    list is accepted as the assistant's default and every model left off it is refused."""
+    ctx = await harness.context("a", "session", "admin")
+    await _with_image_model(harness, ctx)
+    offered = {
+        m.model_name
+        for m in (await harness.service.list_models(ctx, ASSISTANT_CAPABILITY, PageParams())).items
+    }
+    everything = (await harness.service.list_models(ctx, None, PageParams())).items
+    assert offered == {"chat"}
+    for model in everything:
+        ref = ModelRef(provider_id=model.provider_id, model_name=model.model_name)
+        outcome = await _code(
+            harness.service.set_model_defaults(
+                ctx, ModelDefaultsUpdate(assistant_model=ref, fallback_order=[])
+            )
+        )
+        expected = None if model.model_name in offered else ("model.capability_missing", 400)
+        assert outcome == expected, model.model_name
+        assert runs_assistant(model.capabilities) == (model.model_name in offered)
 
 
 # --- through the route --------------------------------------------------------------------------
