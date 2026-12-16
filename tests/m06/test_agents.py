@@ -328,8 +328,9 @@ async def test_a_listed_row_that_cannot_be_compared_does_not_refuse_the_page(
     harness: RealAgentsHarness,
 ) -> None:
     """oaf-api#125: a published agent whose live version validates but cannot be compared (its
-    ``git`` setting stored as ``true``, not an object) lists with ``unpublished_changes`` false,
-    and the rest of the page still answers. The control: the same page lists the healthy agent."""
+    ``git`` setting stored as ``true``, not an object) lists with ``unpublished_changes`` true
+    (the contract's badge errs "once too often, never once too few", M06-agents.md item 5), and
+    the rest of the page still answers. The control: the same page lists the healthy agent."""
     ctx, broken = await _publishable(harness)
     agent = await harness.service.get_agent(ctx, broken)
     await harness.service.publish_agent(ctx, broken, agent.revision)
@@ -344,7 +345,30 @@ async def test_a_listed_row_that_cannot_be_compared_does_not_refuse_the_page(
     harness.su.execute("SET session_replication_role = DEFAULT")
 
     page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
-    assert {a.id: a.unpublished_changes for a in page.items} == {broken: False, healthy.id: False}
+    assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
+
+
+async def test_a_live_version_that_does_not_validate_shows_unpublished_changes(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: a published agent whose live version no longer validates cannot be compared,
+    so ``getAgent`` and ``listAgents`` both answer ``unpublished_changes`` true ("once too often,
+    never once too few", M06-agents.md item 5) rather than refusing the read. The control: a
+    healthy published agent on the same page answers false."""
+    ctx, broken = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, broken)
+    await harness.service.publish_agent(ctx, broken, agent.revision)
+    healthy = await harness.service.create_agent(ctx, "Healthy", None)
+    harness.su.execute("SET session_replication_role = replica")
+    harness.su.execute(
+        "UPDATE m06_agents.agent_versions SET definition = '{}'::jsonb WHERE agent_id = %s",
+        (to_uuid(broken, "agt"),),
+    )
+    harness.su.execute("SET session_replication_role = DEFAULT")
+
+    assert (await harness.service.get_agent(ctx, broken)).unpublished_changes is True
+    page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+    assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
 
 
 @pytest.mark.parametrize(
