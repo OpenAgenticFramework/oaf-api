@@ -943,10 +943,11 @@ def _summary(row: Any) -> AgentSummary:
 
 def _listed_unpublished(row: Any) -> bool:
     """``getAgent``'s ``unpublished_changes`` for a listed row, by the same rule
-    (``_unpublished``). A row whose stored draft or live version cannot be compared says nothing:
-    the badge is a hint, and one bad stored row must not refuse the whole page. Broad on purpose:
-    stored data that validates can still fail the comparison (a live version whose ``git``
-    setting is not an object is an ``AttributeError`` in ``_published_view``)."""
+    (``_unpublished``). A row whose stored draft or live version cannot be compared answers
+    ``True``: the contract's badge errs "once too often, never once too few" (M06-agents.md,
+    item 5), and one bad stored row must not refuse the whole page. Broad on purpose: stored data
+    that validates can still fail the comparison (a live version whose ``git`` setting is not an
+    object is an ``AttributeError`` in ``_published_view``)."""
     if row.state != "published" or row.live_definition is None:
         return False
     try:
@@ -957,7 +958,7 @@ def _listed_unpublished(row: Any) -> bool:
             from_uuid(row.id, "agt"),
             exc_info=True,
         )
-        return False
+        return True
 
 
 def _snapshot(model: Any | None) -> dict[str, Any] | None:
@@ -4308,13 +4309,14 @@ def _unpublished(row: Any, agent: Agent, definition: Any) -> bool:
         frozen = FrozenAgent.model_validate(definition)
     except ValidationError:
         # A stored version this kernel cannot read back whole: the badge is a hint, never a
-        # reason to refuse the read or the write that asked for it, so it says nothing.
+        # reason to refuse the read or the write that asked for it, and it errs "once too often,
+        # never once too few" (M06-agents.md, item 5), so it says there may be changes.
         logger.warning(
             "unpublished_changes not computed: agent %s version %s does not validate",
             from_uuid(row.id, "agt"),
             row.current_version,
         )
-        return False
+        return True
     draft = _draft_view(agent)
     published = _published_view(frozen, draft)
     draft_set = None if row.knowledge_set_id is None else from_uuid(row.knowledge_set_id, "kset")

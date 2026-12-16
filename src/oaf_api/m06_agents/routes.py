@@ -155,8 +155,9 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
                 max_length=80,
                 description=(
                     "Keep only the agents this actor made: `me` for the caller's own, or an "
-                    "actor id as rows carry it in `created_by`. A malformed id is 400 "
-                    "`request.bad_id`."
+                    "actor id as rows carry it in `created_by`. `me` is the calling actor: with "
+                    "an API key it selects the agents made through that key, not those of the "
+                    "user who owns the key. A malformed id is 400 `request.bad_id`."
                 ),
             ),
         ] = None,
