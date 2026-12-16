@@ -232,6 +232,42 @@ async def test_a_default_that_cannot_run_the_assistant_is_refused_and_writes_not
     assert len(await harness.events(ctx)) == events_before
 
 
+@pytest.mark.parametrize("field", ["assistant_model", "new_agent_model"])
+async def test_a_stored_default_that_cannot_run_the_assistant_is_kept_when_sent_back_unchanged(
+    harness: RealProvidersHarness, field: str
+) -> None:
+    """A default stored before the rule, or whose catalogue row lost ``tools`` on a refresh, does
+    not block every later write that sends it back as it was (the picker sends all three). Only
+    a change to it is judged, so moving it to another such model is still refused."""
+    ctx = await harness.context("a", "session", "admin")
+    chat, image = await _with_image_model(harness, ctx)
+    await harness.service.set_model_defaults(ctx, ModelDefaultsUpdate(fallback_order=[]))
+    column = field.removesuffix("_model")
+    harness.su.execute(
+        f"UPDATE m04_providers.model_defaults SET {column}_provider_id = %s, {field} = %s "
+        "WHERE tenant_id = %s",
+        (to_uuid(image.provider_id, "prv"), image.model_name, to_uuid(ctx.tenant_id, "ten")),
+    )
+    kept = await harness.service.set_model_defaults(
+        ctx, ModelDefaultsUpdate(fallback_order=[chat], **{field: image})
+    )
+    assert (getattr(kept, field), kept.fallback_order) == (image, [chat])
+
+    created = await _openai(harness, ctx, "second")
+    await harness.set_catalogue(
+        ctx,
+        created.id,
+        [ModelInfo(model_name="speech", capabilities=ModelCapabilities())],
+    )
+    other = ModelRef(provider_id=created.id, model_name="speech")
+    with pytest.raises(ApiError) as refused:
+        await harness.service.set_model_defaults(
+            ctx, ModelDefaultsUpdate(fallback_order=[], **{field: other})
+        )
+    assert refused.value.details == {"field": field, "capability": ASSISTANT_CAPABILITY}
+    assert getattr(await harness.service.get_model_defaults(ctx), field) == image
+
+
 async def test_a_default_that_can_run_the_assistant_is_accepted(
     harness: RealProvidersHarness,
 ) -> None:
