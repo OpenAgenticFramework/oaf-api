@@ -170,7 +170,7 @@ from oaf_kernel.editlock import (
     is_expired,
 )
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import from_uuid, to_uuid
+from oaf_kernel.ids import from_uuid, parse_id, to_uuid
 from oaf_kernel.internal import current_connection
 from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
 from oaf_kernel.providers.structured import check_schema as _runtime_check_schema
@@ -917,6 +917,16 @@ _LIVE_DEFINITION = (
 CREATED_BY_ME = "me"
 
 
+def _created_by(value: str, ctx: TenantContext) -> str:
+    """The actor id a ``listAgents`` ``created_by`` names: the caller for ``me``, else the value,
+    checked as any id received from outside is (rules section 7, ``parse_id``). Any actor prefix
+    is accepted, since an agent's author can be a user, an API key or a run; a malformed value is
+    400 ``request.bad_id`` rather than a page that is empty because of a typo."""
+    if value == CREATED_BY_ME:
+        return ctx.actor.id
+    return parse_id(value, value.partition("_")[0])
+
+
 #: ``AgentDraftChange`` field -> the ``Agent`` field that shows it, where the two names differ.
 _PUBLIC_FIELD: dict[str, str] = {}
 
@@ -937,19 +947,21 @@ def _summary(row: Any) -> AgentSummary:
 
 def _listed_unpublished(row: Any) -> bool:
     """``getAgent``'s ``unpublished_changes`` for a listed row, by the same rule
-    (``_unpublished``). A row whose stored draft does not read back as an ``Agent`` says nothing:
-    the badge is a hint, and one bad row must not refuse the whole page."""
+    (``_unpublished``). A row whose stored draft or live version cannot be compared says nothing:
+    the badge is a hint, and one bad stored row must not refuse the whole page. Broad on purpose:
+    stored data that validates can still fail the comparison (a live version whose ``git``
+    setting is not an object is an ``AttributeError`` in ``_published_view``)."""
     if row.state != "published" or row.live_definition is None:
         return False
     try:
-        agent = _agent(row, None)
-    except (ApiError, ValidationError, TypeError):
+        return _unpublished(row, _agent(row, None), row.live_definition)
+    except Exception:
         logger.warning(
-            "unpublished_changes not computed: agent %s draft does not validate",
+            "unpublished_changes not computed: agent %s cannot be compared with its live version",
             from_uuid(row.id, "agt"),
+            exc_info=True,
         )
         return False
-    return _unpublished(row, agent, row.live_definition)
 
 
 def _snapshot(model: Any | None) -> dict[str, Any] | None:
@@ -1418,7 +1430,7 @@ class PostgresAgents:
             # In the statement, not on the page: a filter applied after ``LIMIT`` would answer
             # short or empty pages while the caller's agents sat further down.
             clauses.append("created_by = :created_by")
-            values["created_by"] = ctx.actor.id if created_by == CREATED_BY_ME else created_by
+            values["created_by"] = _created_by(created_by, ctx)
         if q:
             clauses.append("name ILIKE :q")
             values["q"] = f"%{q}%"
