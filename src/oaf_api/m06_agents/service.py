@@ -1566,9 +1566,9 @@ class PostgresAgents:
         # OpenAgenticFramework#573: the tenant's new-agent default, else the model its assistant
         # runs on. Without the fallback a tenant that never set ``new_agent_model`` got agents with
         # no model, and the assistant had to type a provider id itself -- measured live as two
-        # characters dropped, a wrong field name, then an agent that could not answer. Both
-        # M04 requires both defaults to be tool-capable, which ``setModelDefaults`` does not check
-        # today; the person can change the model like any draft field.
+        # characters dropped, a wrong field name, then an agent that could not answer.
+        # ``setModelDefaults`` refuses either default unless it can call tools (oaf-api#27); one
+        # stored before that may not, and the person can change the model like any draft field.
         model = defaults.new_agent_model or defaults.assistant_model
         descriptors = tuple(self._engines.descriptors())
         only = _default_engine(descriptors)
