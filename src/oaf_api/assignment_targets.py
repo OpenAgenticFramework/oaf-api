@@ -132,10 +132,10 @@ class AgentWorkflowTargets:
 
     async def connection_users(self, ctx: TenantContext, connection_id: str) -> ConnectionUsage:
         """``getConnection``'s ``used_by`` (oaf-ui#138): M6's and M8's own reads of the agents and
-        workflows naming the connection, each one statement and one batched read decision under
-        the caller's credential; the ones the caller may not read are only counted (``hidden``).
-        Either module unbound is ``platform.unavailable``: a read that could not be made is never
-        "used by nothing"."""
+        workflows naming the connection, each one statement and one ``filter_authorized`` call
+        (a read decision per item) under the caller's credential; the ones the caller may not
+        read are only counted (``hidden``). Either module unbound is ``platform.unavailable``: a
+        read that could not be made is never "used by nothing"."""
         if self._agents is None or self._workflows is None:
             raise ApiError("platform.unavailable", status=503)
         agents, hidden_agents = await self._agents.agents_naming_connection(ctx, connection_id)
