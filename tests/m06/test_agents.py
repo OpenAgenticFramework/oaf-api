@@ -323,6 +323,27 @@ async def test_the_created_by_filter_shows_no_agent_the_list_would_not(
     ]
 
 
+@pytest.mark.parametrize(
+    "value", ["ME", "usr_garbage", "garbage", "usr_" + "A" * 32, "_" + "0" * 32]
+)
+async def test_a_malformed_created_by_is_a_bad_id(harness: RealAgentsHarness, value: str) -> None:
+    """oaf-api#125: ``created_by`` is an id from outside, so it is checked as one (rules section 7,
+    ``parse_id``): a typo is 400 ``request.bad_id``, not an empty page. The control: a
+    well-formed id of any actor prefix is accepted and lists what that actor made."""
+    owner = await harness.context("t1", "session", "owner")
+    made = await harness.service.create_agent(owner, "Mine", None)
+
+    with pytest.raises(ApiError) as refused:
+        await harness.service.list_agents(owner, None, None, PageParams(limit=50), created_by=value)
+    assert (refused.value.code, refused.value.status) == ("request.bad_id", 400)
+
+    for named in (owner.actor.id, "key_" + uuid.uuid4().hex):
+        page = await harness.service.list_agents(
+            owner, None, None, PageParams(limit=50), created_by=named
+        )
+        assert [a.id for a in page.items] == ([made.id] if named == owner.actor.id else [])
+
+
 async def test_published_agent_is_changed_in_its_next_version(harness: RealAgentsHarness) -> None:
     """A published agent's draft is the draft of its next version (OpenAgenticFramework#597): a
     draft write leaves the live version as it was, and publishing again makes version 2. Its

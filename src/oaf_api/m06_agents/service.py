@@ -170,7 +170,7 @@ from oaf_kernel.editlock import (
     is_expired,
 )
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import from_uuid, to_uuid
+from oaf_kernel.ids import from_uuid, parse_id, to_uuid
 from oaf_kernel.internal import current_connection
 from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
 from oaf_kernel.providers.structured import check_schema as _runtime_check_schema
@@ -913,6 +913,16 @@ _LIVE_DEFINITION = (
 CREATED_BY_ME = "me"
 
 
+def _created_by(value: str, ctx: TenantContext) -> str:
+    """The actor id a ``listAgents`` ``created_by`` names: the caller for ``me``, else the value,
+    checked as any id received from outside is (rules section 7, ``parse_id``). Any actor prefix
+    is accepted, since an agent's author can be a user, an API key or a run; a malformed value is
+    400 ``request.bad_id`` rather than a page that is empty because of a typo."""
+    if value == CREATED_BY_ME:
+        return ctx.actor.id
+    return parse_id(value, value.partition("_")[0])
+
+
 #: ``AgentDraftChange`` field -> the ``Agent`` field that shows it, where the two names differ.
 _PUBLIC_FIELD: dict[str, str] = {}
 
@@ -1355,7 +1365,7 @@ class PostgresAgents:
             # In the statement, not on the page: a filter applied after ``LIMIT`` would answer
             # short or empty pages while the caller's agents sat further down.
             clauses.append("created_by = :created_by")
-            values["created_by"] = ctx.actor.id if created_by == CREATED_BY_ME else created_by
+            values["created_by"] = _created_by(created_by, ctx)
         if q:
             clauses.append("name ILIKE :q")
             values["q"] = f"%{q}%"
