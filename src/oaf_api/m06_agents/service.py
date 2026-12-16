@@ -170,7 +170,7 @@ from oaf_kernel.editlock import (
     is_expired,
 )
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import from_uuid, to_uuid
+from oaf_kernel.ids import from_uuid, parse_id, to_uuid
 from oaf_kernel.internal import current_connection
 from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
 from oaf_kernel.providers.structured import check_schema as _runtime_check_schema
@@ -900,18 +900,65 @@ def _changed_fields(
     )
 
 
+#: A listed agent's live definition, read in the list's own statement (one primary-key lookup
+#: per row) so ``unpublished_changes`` costs no further round trip; ``NULL`` for a draft.
+_LIVE_DEFINITION = (
+    f"(SELECT v.definition FROM {SCHEMA}.agent_versions v "
+    f"WHERE v.tenant_id = {SCHEMA}.agents.tenant_id AND v.agent_id = {SCHEMA}.agents.id "
+    f"AND v.version = {SCHEMA}.agents.current_version "
+    f"AND {SCHEMA}.agents.state = 'published') AS live_definition"
+)
+
+#: ``listAgents``'s ``created_by`` value for the caller's own agents (oaf-api#125).
+CREATED_BY_ME = "me"
+
+
+def _created_by(value: str, ctx: TenantContext) -> str:
+    """The actor id a ``listAgents`` ``created_by`` names: the caller for ``me``, else the value,
+    checked as any id received from outside is (rules section 7, ``parse_id``). Any actor prefix
+    is accepted, since an agent's author can be a user, an API key or a run; a malformed value is
+    400 ``request.bad_id`` rather than a page that is empty because of a typo."""
+    if value == CREATED_BY_ME:
+        return ctx.actor.id
+    return parse_id(value, value.partition("_")[0])
+
+
 #: ``AgentDraftChange`` field -> the ``Agent`` field that shows it, where the two names differ.
 _PUBLIC_FIELD: dict[str, str] = {}
 
 
 def _summary(row: Any) -> AgentSummary:
+    """One ``listAgents`` row, from the agent's row and its live definition (``live_definition``,
+    read with it), so a page costs one statement rather than a ``getAgent`` per agent."""
     return AgentSummary(
         id=from_uuid(row.id, "agt"),
         name=row.name,
         state=row.state,
         current_version=row.current_version,
+        created_by=row.created_by,
+        unpublished_changes=_listed_unpublished(row),
         updated_at=row.updated_at,
     )
+
+
+def _listed_unpublished(row: Any) -> bool:
+    """``getAgent``'s ``unpublished_changes`` for a listed row, by the same rule
+    (``_unpublished``). A row whose stored draft or live version cannot be compared answers
+    ``True``: the contract's badge errs "once too often, never once too few" (M06-agents.md,
+    item 5), and one bad stored row must not refuse the whole page. Broad on purpose: stored data
+    that validates can still fail the comparison (a live version whose ``git`` setting is not an
+    object is an ``AttributeError`` in ``_published_view``)."""
+    if row.state != "published" or row.live_definition is None:
+        return False
+    try:
+        return _unpublished(row, _agent(row, None), row.live_definition)
+    except Exception:
+        logger.warning(
+            "unpublished_changes not computed: agent %s cannot be compared with its live version",
+            from_uuid(row.id, "agt"),
+            exc_info=True,
+        )
+        return True
 
 
 def _snapshot(model: Any | None) -> dict[str, Any] | None:
@@ -1296,8 +1343,18 @@ class PostgresAgents:
     # --- section 3: the slice's routes ------------------------------------------------------
 
     async def list_agents(
-        self, ctx: TenantContext, state: str | None, q: str | None, params: PageParams
+        self,
+        ctx: TenantContext,
+        state: str | None,
+        q: str | None,
+        params: PageParams,
+        *,
+        created_by: str | None = None,
     ) -> AgentPage:
+        """``created_by`` keeps the agents one actor made (oaf-api#125); ``me`` names the caller,
+        ``ctx.actor.id``, which is what ``createAgent`` records. It narrows the rows the per-agent
+        decision below is applied to and never widens them, so it shows no agent the unfiltered
+        list would not."""
         self._admit("list_agents", ctx)
         await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
@@ -1307,6 +1364,11 @@ class PostgresAgents:
         if state is not None:
             clauses.append("state = :state")
             values["state"] = state
+        if created_by is not None:
+            # In the statement, not on the page: a filter applied after ``LIMIT`` would answer
+            # short or empty pages while the caller's agents sat further down.
+            clauses.append("created_by = :created_by")
+            values["created_by"] = _created_by(created_by, ctx)
         if q:
             clauses.append("name ILIKE :q")
             values["q"] = f"%{q}%"
@@ -1318,7 +1380,7 @@ class PostgresAgents:
             rows = (
                 await conn.execute(
                     text(
-                        f"SELECT {_AGENT_COLUMNS} FROM {SCHEMA}.agents{where} "
+                        f"SELECT {_AGENT_COLUMNS}, {_LIVE_DEFINITION} FROM {SCHEMA}.agents{where} "
                         "ORDER BY created_at, id LIMIT :limit"
                     ),
                     values,
@@ -4219,9 +4281,8 @@ _NOT_DRAFT = frozenset(
 
 
 async def _with_unpublished(conn: AsyncConnection, row: Any, agent: Agent) -> Agent:
-    """``agent`` with ``unpublished_changes`` (OpenAgenticFramework#597): whether the draft
-    differs from the live version, compared as ``approval_view`` compares them (its fields and
-    the knowledge set). ``False`` while no version is live."""
+    """``agent`` with ``unpublished_changes`` (OpenAgenticFramework#597), read from its live
+    version (``_unpublished``). ``False`` while no version is live."""
     if row.state != "published" or row.current_version is None:
         return agent
     live = (
@@ -4235,24 +4296,33 @@ async def _with_unpublished(conn: AsyncConnection, row: Any, agent: Agent) -> Ag
     ).first()
     if live is None:
         return agent
+    return agent.model_copy(
+        update={"unpublished_changes": _unpublished(row, agent, live.definition)}
+    )
+
+
+def _unpublished(row: Any, agent: Agent, definition: Any) -> bool:
+    """Whether a published agent's draft differs from its live version's ``definition``,
+    compared as ``approval_view`` compares them (its fields and the knowledge set): the one rule
+    ``getAgent``, ``updateAgentDraft`` and ``listAgents`` all answer ``unpublished_changes`` by."""
     try:
-        frozen = FrozenAgent.model_validate(live.definition)
+        frozen = FrozenAgent.model_validate(definition)
     except ValidationError:
         # A stored version this kernel cannot read back whole: the badge is a hint, never a
-        # reason to refuse the read or the write that asked for it, so it says nothing.
+        # reason to refuse the read or the write that asked for it, and it errs "once too often,
+        # never once too few" (M06-agents.md, item 5), so it says there may be changes.
         logger.warning(
             "unpublished_changes not computed: agent %s version %s does not validate",
             from_uuid(row.id, "agt"),
             row.current_version,
         )
-        return agent
+        return True
     draft = _draft_view(agent)
     published = _published_view(frozen, draft)
     draft_set = None if row.knowledge_set_id is None else from_uuid(row.knowledge_set_id, "kset")
-    differs = draft_set != frozen.knowledge_set_id or any(
+    return draft_set != frozen.knowledge_set_id or any(
         published.get(name) != draft[name] for name in _DRAFT_FIELDS
     )
-    return agent.model_copy(update={"unpublished_changes": differs})
 
 
 def _draft_json(agent: Agent) -> dict[str, Any]:

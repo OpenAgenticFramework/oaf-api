@@ -9,9 +9,11 @@ The tests the ticket names (oaf-api#291), plus the controls each one needs to me
 import uuid
 
 import pytest
+from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m04_providers import ModelDefaults, ModelRef
 from oaf_kernel.contracts.m06_agents import AgentEngineSettings, AgentVersionRef
 from oaf_kernel.errors import ApiError
+from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
@@ -205,6 +207,189 @@ async def test_the_list_shows_only_the_agents_a_caller_may_read(
 
     everything = await harness.service.list_agents(owner, None, None, PageParams(limit=50))
     assert {a.id for a in everything.items} == {theirs.id, mine.id}
+
+
+async def test_a_listed_row_carries_its_author_and_unpublished_changes(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: a ``listAgents`` row answers ``created_by`` and ``unpublished_changes`` as
+    ``getAgent`` does for the same agent, so a list need not open each one.
+
+    Three states, each compared with ``getAgent``: a draft (no live version, so no changes), a
+    freshly published agent (the draft is what runs) and one edited after publishing.
+    """
+    ctx, published_id = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, published_id)
+    await harness.service.publish_agent(ctx, published_id, agent.revision)
+    draft = await harness.service.create_agent(ctx, "Draft only", None)
+
+    async def rows() -> dict[str, tuple[str, bool]]:
+        page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+        return {a.id: (a.created_by, a.unpublished_changes) for a in page.items}
+
+    async def opened(agent_id: str) -> tuple[str, bool]:
+        found = await harness.service.get_agent(ctx, agent_id)
+        return found.created_by, found.unpublished_changes
+
+    listed = await rows()
+    assert listed == {published_id: (ctx.actor.id, False), draft.id: (ctx.actor.id, False)}
+    assert listed == {i: await opened(i) for i in (published_id, draft.id)}
+
+    live = await harness.service.get_agent(ctx, published_id)
+    await harness.service.update_agent_draft(
+        ctx, published_id, live.revision, AgentDraftChange(prompt="Changed")
+    )
+    listed = await rows()
+    assert listed[published_id] == (ctx.actor.id, True) == await opened(published_id)
+    assert listed[draft.id] == (ctx.actor.id, False)
+
+
+async def test_the_created_by_filter_keeps_one_actors_agents_and_pages(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: ``created_by`` is applied in the statement, so a page of one is a page of the
+    caller's agents even when other people's lie between them, and the cursor ends with them.
+
+    ``me`` is the caller; an actor id is that actor. The agents are interleaved by creation so a
+    filter applied after ``LIMIT`` would answer an empty first page.
+    """
+    owner = await harness.context("t1", "session", "owner")
+    builder = await harness.context("t1", "session", "builder")
+    made = [
+        await harness.service.create_agent(who, name, None)
+        for who, name in ((builder, "B1"), (owner, "O1"), (builder, "B2"), (owner, "O2"))
+    ]
+    owners = [a.id for a in made if a.name.startswith("O")]
+    builders = [a.id for a in made if a.name.startswith("B")]
+
+    seen: list[str] = []
+    cursor = None
+    for _ in range(len(made) + 1):
+        page = await harness.service.list_agents(
+            owner, None, None, PageParams(limit=1, cursor=cursor), created_by="me"
+        )
+        assert len(page.items) == 1
+        seen += [a.id for a in page.items]
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert seen == owners
+
+    # An actor id, read by an owner who may read every agent of the tenant.
+    theirs = await harness.service.list_agents(
+        owner, None, None, PageParams(limit=50), created_by=builder.actor.id
+    )
+    assert [a.id for a in theirs.items] == builders
+    assert {a.created_by for a in theirs.items} == {builder.actor.id}
+
+    # With the other filters, and the control: no filter lists all four.
+    drafts = await harness.service.list_agents(
+        builder, "draft", "2", PageParams(limit=50), created_by="me"
+    )
+    assert [a.id for a in drafts.items] == builders[1:]
+    everything = await harness.service.list_agents(owner, None, None, PageParams(limit=50))
+    assert [a.id for a in everything.items] == [a.id for a in made]
+
+
+async def test_the_created_by_filter_shows_no_agent_the_list_would_not(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: the filter narrows, it never widens. A viewer naming the owner sees only the
+    agent shared with it, a builder naming the owner sees none, and ``me`` for someone who made
+    nothing is empty -- each the unfiltered list's answer cut down, never more."""
+    owner = await harness.context("t1", "session", "owner")
+    shared = await harness.service.create_agent(owner, "Shared", None)
+    await harness.service.create_agent(owner, "Private", None)
+    viewer = await harness.context("t1", "session", "viewer")
+    harness.share_agent(viewer, shared.id)
+    builder = await harness.context("t1", "session", "builder")
+
+    async def listed(ctx: TenantContext, created_by: str | None) -> list[str]:
+        page = await harness.service.list_agents(
+            ctx, None, None, PageParams(limit=50), created_by=created_by
+        )
+        return [a.id for a in page.items]
+
+    assert await listed(viewer, None) == [shared.id]
+    assert await listed(viewer, owner.actor.id) == [shared.id]
+    assert await listed(viewer, "me") == []
+    assert await listed(builder, None) == []
+    assert await listed(builder, owner.actor.id) == []
+
+    # What the viewer's row shows is what the viewer may already open.
+    page = await harness.service.list_agents(viewer, None, None, PageParams(limit=50))
+    opened = await harness.service.get_agent(viewer, shared.id)
+    assert [(a.created_by, a.unpublished_changes) for a in page.items] == [
+        (opened.created_by, opened.unpublished_changes)
+    ]
+
+
+async def test_a_listed_row_that_cannot_be_compared_does_not_refuse_the_page(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: a published agent whose live version validates but cannot be compared (its
+    ``git`` setting stored as ``true``, not an object) lists with ``unpublished_changes`` true
+    (the contract's badge errs "once too often, never once too few", M06-agents.md item 5), and
+    the rest of the page still answers. The control: the same page lists the healthy agent."""
+    ctx, broken = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, broken)
+    await harness.service.publish_agent(ctx, broken, agent.revision)
+    healthy = await harness.service.create_agent(ctx, "Healthy", None)
+    # Versions are immutable behind a trigger; planted past it, as a bad stored row would be.
+    harness.su.execute("SET session_replication_role = replica")
+    harness.su.execute(
+        "UPDATE m06_agents.agent_versions SET definition = jsonb_set(definition, "
+        "'{engine_settings,git}', 'true'::jsonb, true) WHERE agent_id = %s",
+        (to_uuid(broken, "agt"),),
+    )
+    harness.su.execute("SET session_replication_role = DEFAULT")
+
+    page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+    assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
+
+
+async def test_a_live_version_that_does_not_validate_shows_unpublished_changes(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#125: a published agent whose live version no longer validates cannot be compared,
+    so ``getAgent`` and ``listAgents`` both answer ``unpublished_changes`` true ("once too often,
+    never once too few", M06-agents.md item 5) rather than refusing the read. The control: a
+    healthy published agent on the same page answers false."""
+    ctx, broken = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, broken)
+    await harness.service.publish_agent(ctx, broken, agent.revision)
+    healthy = await harness.service.create_agent(ctx, "Healthy", None)
+    harness.su.execute("SET session_replication_role = replica")
+    harness.su.execute(
+        "UPDATE m06_agents.agent_versions SET definition = '{}'::jsonb WHERE agent_id = %s",
+        (to_uuid(broken, "agt"),),
+    )
+    harness.su.execute("SET session_replication_role = DEFAULT")
+
+    assert (await harness.service.get_agent(ctx, broken)).unpublished_changes is True
+    page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+    assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
+
+
+@pytest.mark.parametrize(
+    "value", ["ME", "usr_garbage", "garbage", "usr_" + "A" * 32, "_" + "0" * 32]
+)
+async def test_a_malformed_created_by_is_a_bad_id(harness: RealAgentsHarness, value: str) -> None:
+    """oaf-api#125: ``created_by`` is an id from outside, so it is checked as one (rules section 7,
+    ``parse_id``): a typo is 400 ``request.bad_id``, not an empty page. The control: a
+    well-formed id of any actor prefix is accepted and lists what that actor made."""
+    owner = await harness.context("t1", "session", "owner")
+    made = await harness.service.create_agent(owner, "Mine", None)
+
+    with pytest.raises(ApiError) as refused:
+        await harness.service.list_agents(owner, None, None, PageParams(limit=50), created_by=value)
+    assert (refused.value.code, refused.value.status) == ("request.bad_id", 400)
+
+    for named in (owner.actor.id, "key_" + uuid.uuid4().hex):
+        page = await harness.service.list_agents(
+            owner, None, None, PageParams(limit=50), created_by=named
+        )
+        assert [a.id for a in page.items] == ([made.id] if named == owner.actor.id else [])
 
 
 async def test_published_agent_is_changed_in_its_next_version(harness: RealAgentsHarness) -> None:

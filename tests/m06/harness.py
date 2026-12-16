@@ -504,6 +504,15 @@ class RealAgentsHarness:
             (delta,),
         )
 
+    def share_agent(self, user: TenantContext, agent_id: str) -> None:
+        """Share ``agent_id`` with ``user`` for ``agent.read`` (M1's ``shares``), planted: no
+        sharing route exists in the slice, and ``agent.read`` below admin needs one."""
+        self.su.execute(
+            "INSERT INTO m01_identity.shares (tenant_id, target_kind, target_id, user_id, actions) "
+            "VALUES (%s, 'agent', %s, %s, ARRAY['agent.read'])",
+            (to_uuid(user.tenant_id, "ten"), agent_id, to_uuid(user.actor.id, "usr")),
+        )
+
     # --- reading behind the wall ------------------------------------------------------------
 
     def audit_actions(self, tenant: str) -> list[str]:
@@ -656,15 +665,6 @@ class RealThreadsHarness(RealAgentsHarness):
         )
         await self.service.publish_agent(owner, agent.id, agent.revision)
         return agent.id
-
-    def share_agent(self, user: TenantContext, agent_id: str) -> None:
-        """Share ``agent_id`` with ``user`` for ``agent.read`` (M1's ``shares``), planted: no
-        sharing route exists in the slice, and ``agent.read`` below admin needs one."""
-        self.su.execute(
-            "INSERT INTO m01_identity.shares (tenant_id, target_kind, target_id, user_id, actions) "
-            "VALUES (%s, 'agent', %s, %s, ARRAY['agent.read'])",
-            (to_uuid(user.tenant_id, "ten"), agent_id, to_uuid(user.actor.id, "usr")),
-        )
 
     # --- M06ThreadsHarness --------------------------------------------------------------------
 
