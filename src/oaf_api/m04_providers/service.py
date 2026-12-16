@@ -316,6 +316,11 @@ class _Outcome:
     models: tuple[Listed, ...] = ()
 
 
+def _changed(sent: ModelRef | None, stored: ModelRef | None) -> ModelRef | None:
+    """``sent``, unless it is the value already stored, which is then not judged again."""
+    return None if sent == stored else sent
+
+
 def _embeds(capabilities: ModelCapabilities) -> bool:
     """Whether a catalogue entry can be the embedding default."""
     return capabilities.embeddings
@@ -1742,10 +1747,24 @@ class PostgresProviders:
             # naming both an unknown model and a chat-only embedding default answers 404. The
             # assistant and new-agent defaults must pass ``runs_assistant``, the same rule the
             # picker lists by and M15 reports ready by (oaf-api#27): accepted here and failing at
-            # the provider on the first message was the bug.
+            # the provider on the first message was the bug. Only a change is judged: a default
+            # stored before this rule, or whose row lost ``tools`` on a refresh, is sent back as
+            # it was by every later write (the picker sends all three), and refusing it would
+            # block changing anything else until a new model is picked. M15's status already
+            # reports such a default as one the assistant cannot use.
             checks = (
-                ("assistant_model", body.assistant_model, ASSISTANT_CAPABILITY, runs_assistant),
-                ("new_agent_model", body.new_agent_model, ASSISTANT_CAPABILITY, runs_assistant),
+                (
+                    "assistant_model",
+                    _changed(body.assistant_model, before.assistant_model),
+                    ASSISTANT_CAPABILITY,
+                    runs_assistant,
+                ),
+                (
+                    "new_agent_model",
+                    _changed(body.new_agent_model, before.new_agent_model),
+                    ASSISTANT_CAPABILITY,
+                    runs_assistant,
+                ),
                 ("embedding_model", body.embedding_model, "embeddings", _embeds),
             )
             for field_name, ref, capability, passes in checks:
