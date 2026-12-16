@@ -943,19 +943,21 @@ def _summary(row: Any) -> AgentSummary:
 
 def _listed_unpublished(row: Any) -> bool:
     """``getAgent``'s ``unpublished_changes`` for a listed row, by the same rule
-    (``_unpublished``). A row whose stored draft does not read back as an ``Agent`` says nothing:
-    the badge is a hint, and one bad row must not refuse the whole page."""
+    (``_unpublished``). A row whose stored draft or live version cannot be compared says nothing:
+    the badge is a hint, and one bad stored row must not refuse the whole page. Broad on purpose:
+    stored data that validates can still fail the comparison (a live version whose ``git``
+    setting is not an object is an ``AttributeError`` in ``_published_view``)."""
     if row.state != "published" or row.live_definition is None:
         return False
     try:
-        agent = _agent(row, None)
-    except (ApiError, ValidationError, TypeError):
+        return _unpublished(row, _agent(row, None), row.live_definition)
+    except Exception:
         logger.warning(
-            "unpublished_changes not computed: agent %s draft does not validate",
+            "unpublished_changes not computed: agent %s cannot be compared with its live version",
             from_uuid(row.id, "agt"),
+            exc_info=True,
         )
         return False
-    return _unpublished(row, agent, row.live_definition)
 
 
 def _snapshot(model: Any | None) -> dict[str, Any] | None:
