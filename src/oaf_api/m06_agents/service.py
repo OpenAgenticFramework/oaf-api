@@ -976,6 +976,14 @@ def _snapshot(model: Any | None) -> dict[str, Any] | None:
     return dict(model.model_dump(mode="json"))
 
 
+#: The credential kinds that see a migration candidate's tests on ``listAgentVersions``: those
+#: ``listAgentTestResults`` admits. A delegation reads versions but not test outcomes, so its
+#: rows carry ``migration_candidate`` null rather than the counts and ``snapshot_id`` it could
+#: not open. The wall of the test tables already refuses a delegation (migration 0006); this says
+#: so in the service too, and sends no statement for it.
+_SEES_TEST_STANDING = frozenset({"session", "api_key"})
+
+
 async def _migration_candidates(
     conn: AsyncConnection, agent_id: uuid.UUID, versions: Sequence[int]
 ) -> dict[int, MigrationCandidate]:
@@ -3101,7 +3109,11 @@ class PostgresAgents:
                 )
             ).all()
             page = rows[: params.limit]
-            candidates = await _migration_candidates(conn, row.id, [r.version for r in page])
+            candidates = (
+                await _migration_candidates(conn, row.id, [r.version for r in page])
+                if ctx.credential in _SEES_TEST_STANDING
+                else {}
+            )
         cursor = (
             encode_cursor({"v": page[-1].version}, ctx)
             if len(rows) > params.limit and page

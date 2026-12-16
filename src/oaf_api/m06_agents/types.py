@@ -404,7 +404,8 @@ class AgentVersionSummary(BaseModel):
     #: The release generation the version is frozen against; null only for a version from before
     #: generations were recorded and not yet backfilled.
     release_generation: str | None = None
-    #: The newest candidate ``migrateAgentGeneration`` froze from this version, or null.
+    #: The newest candidate ``migrateAgentGeneration`` froze from this version, or null. Always
+    #: null for a delegation, which ``listAgentTestResults`` does not admit either.
     migration_candidate: MigrationCandidate | None = None
 
 

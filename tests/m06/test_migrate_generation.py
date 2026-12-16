@@ -510,7 +510,7 @@ async def _candidate_of(world: World, ctx: TenantContext, agent: str, version: i
 
 
 async def test_a_version_row_carries_its_generation_and_its_candidates_tests_standing(
-    world: World,
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """oaf-ui#138: ``listAgentVersions`` names each version's generation and its newest
     migration candidate with where its tests stand, and each outcome on the candidate carries the
@@ -558,6 +558,24 @@ async def test_a_version_row_carries_its_generation_and_its_candidates_tests_sta
     candidate = (await _candidate_of(world, ctx, agent, 1)).migration_candidate
     assert candidate is not None and candidate.status == "failed"
     assert (candidate.tests_passed, candidate.tests_failed, candidate.tests_pending) == (1, 1, 0)
+
+    # A delegation reads the version but not its tests' standing, as listAgentTestResults
+    # refuses it: the same row carries the generation and no candidate. A seeded delegation holds
+    # no installation and so no action; the read step is admitted here, since what is under test
+    # is what an admitted delegation is shown (M01's own tests decide delegations). Both the
+    # service (``_SEES_TEST_STANDING``) and the test tables' wall keep the candidate from it.
+    delegation = await harness.context("t1", "delegation")
+
+    async def admitted(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(harness.service._authorizer, "authorize", admitted)
+    seen = await _candidate_of(world, delegation, agent, 1)
+    monkeypatch.undo()
+    assert (seen.release_generation, seen.migration_candidate) == (world.g1, None)
+    with pytest.raises(ApiError) as refused:
+        await harness.tests.list_results(delegation, agent, PageParams(), snapshot_id=snapshot)
+    assert refused.value.code == "auth.credential_kind_not_accepted"
 
     harness.su.execute(
         "UPDATE m06_agents.agent_test_results SET passed = true WHERE snapshot_id = %s",
