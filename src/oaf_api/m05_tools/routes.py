@@ -144,7 +144,8 @@ def tools_router(connections: PostgresConnections, catalogue: PostgresToolCatalo
         "/connections/{connection_id}", operation_id="getConnection", response_model=Connection
     )
     async def get_connection(ctx: Ctx, connection_id: ConnectionId) -> Connection:
-        return await connections.get(ctx, connection_id)
+        """The connection, and what uses it (``used_by``: oaf-ui#138)."""
+        return await connections.get_with_usage(ctx, connection_id)
 
     @router.patch(
         "/connections/{connection_id}", operation_id="updateConnection", response_model=Connection

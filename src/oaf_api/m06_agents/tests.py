@@ -88,8 +88,8 @@ _PUBLIC = frozenset({"session", "api_key"})
 _ASSISTED = frozenset({"session", "api_key", "run"})
 _COLUMNS = "id, agent_id, name, test_case, created_by, created_at, updated_at"
 _RESULT_COLUMNS = (
-    "id, agent_id, test_id, run_id, draft_revision, version, passed, details, created_at, "
-    "completed_at"
+    "id, agent_id, test_id, run_id, draft_revision, version, snapshot_id, passed, details, "
+    "created_at, completed_at"
 )
 
 
@@ -142,6 +142,7 @@ def _result(row: Any) -> AgentTestResult:
         run_id=row.run_id,
         draft_revision=row.draft_revision,
         version=row.version,
+        snapshot_id=row.snapshot_id,
         status=status,
         details=[AssertionResult.model_validate(d) for d in row.details or []],
         created_at=row.created_at,
@@ -638,9 +639,14 @@ class PostgresAgentTests:
         return run.id
 
     async def list_results(
-        self, ctx: TenantContext, agent_id: str, params: PageParams
+        self,
+        ctx: TenantContext,
+        agent_id: str,
+        params: PageParams,
+        *,
+        snapshot_id: str | None = None,
     ) -> Page[AgentTestResult]:
-        """The agent's outcomes, newest first."""
+        """The agent's outcomes, newest first; only one test snapshot's with ``snapshot_id``."""
         self._admit(ctx)
         # The same gate as every other test route: an agent the caller cannot see is
         # ``agent.not_found``, before any test data is read.
@@ -652,12 +658,14 @@ class PostgresAgentTests:
                 await conn.execute(
                     text(
                         f"SELECT {_RESULT_COLUMNS} FROM {SCHEMA}.agent_test_results "
-                        "WHERE agent_id = :a AND (CAST(:at AS timestamptz) IS NULL OR "
+                        "WHERE agent_id = :a AND (CAST(:snap AS text) IS NULL OR "
+                        "snapshot_id = :snap) AND (CAST(:at AS timestamptz) IS NULL OR "
                         "(created_at, id) < (CAST(:at AS timestamptz), CAST(:id AS uuid))) "
                         "ORDER BY created_at DESC, id DESC LIMIT :limit"
                     ),
                     {
                         "a": row.id,
+                        "snap": snapshot_id,
                         "at": None if after is None else after[0],
                         "id": None if after is None else after[1],
                         "limit": params.limit + 1,

@@ -1489,6 +1489,17 @@
             ],
             "title": "Run Id"
           },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
           "status": {
             "enum": [
               "pending",
@@ -1714,7 +1725,7 @@
         "type": "object"
       },
       "AgentVersionSummary": {
-        "description": "One row of ``listAgentVersions``: which version, by whom, when.",
+        "description": "One row of ``listAgentVersions``: which version, by whom, when; its release generation and\nits newest migration candidate (oaf-ui#138).",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -1724,6 +1735,27 @@
           "created_by": {
             "title": "Created By",
             "type": "string"
+          },
+          "migration_candidate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MigrationCandidate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Generation"
           },
           "version": {
             "minimum": 1.0,
@@ -4462,6 +4494,16 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "used_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConnectionUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4901,6 +4943,56 @@
           "reason_code"
         ],
         "title": "ConnectionTest",
+        "type": "object"
+      },
+      "ConnectionUsage": {
+        "description": "What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version\nnames it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller\nmay read are listed; the others in the caller's workspace are only counted in ``hidden``, with\nno id and no name, so removing it can say \"and N more you cannot see\".",
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUser"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "hidden": {
+            "minimum": 0.0,
+            "title": "Hidden",
+            "type": "integer"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionUser"
+            },
+            "title": "Workflows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents",
+          "workflows",
+          "hidden"
+        ],
+        "title": "ConnectionUsage",
+        "type": "object"
+      },
+      "ConnectionUser": {
+        "description": "One agent or workflow that uses a connection (oaf-ui#138).",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ConnectionUser",
         "type": "object"
       },
       "ConnectorWatcher": {
@@ -9779,6 +9871,60 @@
           }
         },
         "title": "MigrateWorkflowGenerationRequest",
+        "type": "object"
+      },
+      "MigrationCandidate": {
+        "description": "The newest candidate ``migrateAgentGeneration`` froze from a version, and where its tests\nstand (oaf-ui#138, for oaf-ui#126's Versions tab). Read only: reading it starts nothing.\n\n``status`` is ``outdated`` when one of the agent's current tests has no outcome on the\ncandidate (written after it was frozen: the next ``migrateAgentGeneration`` freezes again and\nruns them all), else ``pending`` while any test still runs, else ``failed`` when any failed,\nelse ``passed``. The counts are of the agent's current tests; the per-test outcomes are\n``listAgentTestResults``'s rows with this ``snapshot_id``. A candidate the catalogue has moved\non from (the next call would freeze a different definition) is not detected here.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "passed",
+              "failed",
+              "outdated"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_generation": {
+            "title": "Target Generation",
+            "type": "string"
+          },
+          "tests_failed": {
+            "minimum": 0.0,
+            "title": "Tests Failed",
+            "type": "integer"
+          },
+          "tests_passed": {
+            "minimum": 0.0,
+            "title": "Tests Passed",
+            "type": "integer"
+          },
+          "tests_pending": {
+            "minimum": 0.0,
+            "title": "Tests Pending",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "target_generation",
+          "status",
+          "tests_passed",
+          "tests_failed",
+          "tests_pending",
+          "created_at"
+        ],
+        "title": "MigrationCandidate",
         "type": "object"
       },
       "MissingDependency": {
@@ -22224,6 +22370,7 @@
     },
     "/v1/agents/{agent_id}/tests/results": {
       "get": {
+        "description": "The agent's test outcomes, newest first; ``snapshot_id`` keeps one test snapshot's\n(a ``runAgentTests`` answer's, or a migration candidate's: oaf-ui#138).",
         "operationId": "listAgentTestResults",
         "parameters": [
           {
@@ -22234,6 +22381,24 @@
               "maxLength": 80,
               "title": "Agent Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "snapshot_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Snapshot Id"
             }
           },
           {
@@ -26778,6 +26943,7 @@
         ]
       },
       "get": {
+        "description": "The connection, and what uses it (``used_by``: oaf-ui#138).",
         "operationId": "getConnection",
         "parameters": [
           {

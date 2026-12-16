@@ -12,7 +12,7 @@ is not in the public document yet.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from oaf_kernel.context import TenantContext, current_context
 from oaf_kernel.pagination import PageParams, page_params
 from pydantic import Field
@@ -89,9 +89,14 @@ def agent_tests_router(tests: PostgresAgentTests) -> APIRouter:
         response_model=AgentTestResultPage,
     )
     async def list_agent_test_results(
-        ctx: Ctx, agent_id: AgentIdPath, params: Params
+        ctx: Ctx,
+        agent_id: AgentIdPath,
+        params: Params,
+        snapshot_id: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
     ) -> AgentTestResultPage:
-        page = await tests.list_results(ctx, agent_id, params)
+        """The agent's test outcomes, newest first; ``snapshot_id`` keeps one test snapshot's
+        (a ``runAgentTests`` answer's, or a migration candidate's: oaf-ui#138)."""
+        page = await tests.list_results(ctx, agent_id, params, snapshot_id=snapshot_id)
         return AgentTestResultPage(items=page.items, next_cursor=page.next_cursor)
 
     @router.patch(

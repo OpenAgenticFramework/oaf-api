@@ -210,6 +210,8 @@ from oaf_api.m06_agents.types import (
     EnginePage,
     GitSetting,
     Lock,
+    MigrationCandidate,
+    MigrationCandidateStatus,
     NewerToolVersion,
     NewerVersion,
     NewerVersions,
@@ -332,6 +334,8 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     # Section 2, phase 3: M4's ``deleteProvider`` asks it, under the caller's own credential, and
     # that operation admits these two.
     "count_versions_using_provider": _PUBLIC,
+    # M5's ``getConnection`` asks it under the caller's own credential (oaf-ui#138).
+    "agents_naming_connection": frozenset({"session", "api_key", "delegation"}),
     # The lock operations (section 3 *Edit lock*): a person at a screen, and the meta assistant's
     # ``run (on-behalf-of)``, which holds the lock as its user (oaf-api#53). Take-over stays a
     # person's.
@@ -970,6 +974,73 @@ def _snapshot(model: Any | None) -> dict[str, Any] | None:
     if model is None or isinstance(model, dict):
         return model
     return dict(model.model_dump(mode="json"))
+
+
+#: The credential kinds that see a migration candidate's tests on ``listAgentVersions``: those
+#: ``listAgentTestResults`` admits. A delegation reads versions but not test outcomes, so its
+#: rows carry ``migration_candidate`` null rather than the counts and ``snapshot_id`` it could
+#: not open. The wall of the test tables already refuses a delegation (migration 0006); this says
+#: so in the service too, and sends no statement for it.
+_SEES_TEST_STANDING = frozenset({"session", "api_key"})
+
+
+async def _migration_candidates(
+    conn: AsyncConnection, agent_id: uuid.UUID, versions: Sequence[int]
+) -> dict[int, MigrationCandidate]:
+    """The newest migration candidate of each of ``versions``, with its tests' standing
+    (oaf-ui#138): one statement for the page, whatever its size. Only the agent's current tests
+    count; one of them with no outcome on the candidate makes it ``outdated``, as
+    ``migrateAgentGeneration`` would then freeze again."""
+    if not versions:
+        return {}
+    rows = (
+        await conn.execute(
+            text(
+                "WITH current_tests AS ("
+                f"  SELECT id FROM {SCHEMA}.agent_tests WHERE agent_id = :a"
+                "), newest AS ("
+                "  SELECT DISTINCT ON (migration_source_version) id, migration_source_version, "
+                "  release_generation, created_at "
+                f"  FROM {SCHEMA}.agent_test_snapshots "
+                "  WHERE agent_id = :a AND migration_source_version = ANY(:vs) "
+                "  ORDER BY migration_source_version, created_at DESC, id DESC"
+                ") "
+                "SELECT n.id, n.migration_source_version, n.release_generation, n.created_at, "
+                "  (SELECT count(*) FROM current_tests) AS tests, "
+                "  count(DISTINCT r.test_id) AS ran, "
+                "  count(*) FILTER (WHERE r.passed) AS passed, "
+                "  count(*) FILTER (WHERE NOT r.passed) AS failed, "
+                "  count(*) FILTER (WHERE r.id IS NOT NULL AND r.passed IS NULL) AS pending "
+                "FROM newest n "
+                f"LEFT JOIN {SCHEMA}.agent_test_results r "
+                "  ON r.agent_id = :a AND r.snapshot_id = :prefix || replace(n.id::text, '-', '') "
+                "  AND r.test_id IN (SELECT id FROM current_tests) "
+                "GROUP BY n.id, n.migration_source_version, n.release_generation, n.created_at"
+            ),
+            {"a": agent_id, "vs": list(versions), "prefix": f"{SNAPSHOT_PREFIX}_"},
+        )
+    ).all()
+    found: dict[int, MigrationCandidate] = {}
+    for r in rows:
+        status: MigrationCandidateStatus = (
+            "outdated"
+            if r.ran < r.tests
+            else "pending"
+            if r.pending
+            else "failed"
+            if r.failed
+            else "passed"
+        )
+        found[r.migration_source_version] = MigrationCandidate(
+            snapshot_id=from_uuid(r.id, SNAPSHOT_PREFIX),
+            target_generation=r.release_generation,
+            status=status,
+            tests_passed=r.passed,
+            tests_failed=r.failed,
+            tests_pending=r.pending,
+            created_at=r.created_at,
+        )
+    return found
 
 
 class PostgresAgents:
@@ -3029,14 +3100,20 @@ class PostgresAgents:
             rows = (
                 await conn.execute(
                     text(
-                        f"SELECT version, created_by, created_at FROM {SCHEMA}.agent_versions "
+                        f"SELECT version, created_by, created_at, release_generation "
+                        f"FROM {SCHEMA}.agent_versions "
                         "WHERE agent_id = :a AND (CAST(:before AS integer) IS NULL "
                         "OR version < :before) ORDER BY version DESC LIMIT :limit"
                     ),
                     {"a": row.id, "before": before, "limit": params.limit + 1},
                 )
             ).all()
-        page = rows[: params.limit]
+            page = rows[: params.limit]
+            candidates = (
+                await _migration_candidates(conn, row.id, [r.version for r in page])
+                if ctx.credential in _SEES_TEST_STANDING
+                else {}
+            )
         cursor = (
             encode_cursor({"v": page[-1].version}, ctx)
             if len(rows) > params.limit and page
@@ -3045,7 +3122,11 @@ class PostgresAgents:
         return AgentVersionPage(
             items=[
                 AgentVersionSummary(
-                    version=r.version, created_by=r.created_by, created_at=r.created_at
+                    version=r.version,
+                    created_by=r.created_by,
+                    created_at=r.created_at,
+                    release_generation=r.release_generation,
+                    migration_candidate=candidates.get(r.version),
                 )
                 for r in page
             ],
@@ -3712,6 +3793,46 @@ class PostgresAgents:
         if row.state != "published" or row.current_version is None:
             raise ApiError("agent.not_published", status=409)
         return AgentVersionRef(agent_id=from_uuid(row.id, "agt"), version=row.current_version)
+
+    async def agents_naming_connection(
+        self, ctx: TenantContext, connection_id: str
+    ) -> tuple[list[tuple[str, str]], int]:
+        """The agents, as ``(id, name)`` oldest first, whose draft or live version names
+        ``connection_id`` (oaf-ui#138): the draft's connections or its ``git`` setting's, or what
+        the live version binds; ``listTargetConnections``' reading, the other way round. One
+        statement, then one ``filter_authorized``: an agent the caller may not read is left out
+        and only counted (the second value; the tenant wall keeps the count to the caller's own
+        workspace). A deleted agent is never listed or counted."""
+        self._admit("agents_naming_connection", ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        f"SELECT a.id, a.name FROM {SCHEMA}.agents a "
+                        f"LEFT JOIN {SCHEMA}.agent_versions v ON v.agent_id = a.id "
+                        "  AND v.version = a.current_version AND a.state = 'published' "
+                        "WHERE a.state <> 'deleted' AND ("
+                        "  coalesce(a.bound_connection_ids, '[]'::jsonb) "
+                        "    @> jsonb_build_array(CAST(:c AS text)) "
+                        f"  OR a.engine_settings -> '{GIT_SETTING}' ->> 'connection_id' = :c "
+                        "  OR coalesce(v.definition -> 'bound_connection_ids', '[]'::jsonb) "
+                        "    @> jsonb_build_array(CAST(:c AS text))"
+                        ") ORDER BY a.created_at, a.id"
+                    ),
+                    {"c": connection_id},
+                )
+            ).all()
+        if not rows:
+            return [], 0
+        named = [(from_uuid(r.id, "agt"), r.name) for r in rows]
+        allowed = {
+            t.ref.id
+            for t in await self._authorizer.filter_authorized(
+                ctx, READ, [_target(agent_id) for agent_id, _ in named]
+            )
+        }
+        shown = [(agent_id, name) for agent_id, name in named if agent_id in allowed]
+        return shown, len(named) - len(shown)
 
     async def count_versions_using_provider(self, ctx: TenantContext, provider_id: str) -> int:
         """How many published versions of ctx's tenant use ``provider_id`` (section 2, phase 3):

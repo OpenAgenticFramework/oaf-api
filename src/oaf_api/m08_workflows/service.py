@@ -322,6 +322,8 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     # ``migrateWorkflowGeneration`` (OpenAgenticFramework#35): a person's act; no assistant tool
     # wraps it, so a run is not admitted.
     "migrate_workflow_generation": _PUBLIC,
+    # M5's ``getConnection`` asks it under the caller's own credential (oaf-ui#138).
+    "workflows_naming_connection": frozenset({"session", "api_key", "delegation"}),
     "stop_workflow": _PUBLIC,
     # The assistant's only on its card (OpenAgenticFramework#657).
     "set_workflow_triggers": _ASSISTED,
@@ -941,6 +943,46 @@ class PostgresWorkflows:
         return search_recipes(q, limit=limit, catalogue=self._catalogue)
 
     # --- section 3: workflows ---------------------------------------------------------------
+
+    async def workflows_naming_connection(
+        self, ctx: TenantContext, connection_id: str
+    ) -> tuple[list[tuple[str, str]], int]:
+        """The workflows, as ``(id, name)`` oldest first, whose draft or live version names
+        ``connection_id`` (oaf-ui#138): a draft node's ``connection_id`` (``connection_ids``) or
+        what the live version binds; ``listTargetConnections``' reading, the other way round. One
+        statement, then one ``filter_authorized``: a workflow the caller may not read is left
+        out and only counted (the second value; the tenant wall keeps the count to the caller's
+        own workspace). A deleted workflow is never listed or counted."""
+        self._admit("workflows_naming_connection", ctx)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        f"SELECT w.id, w.name FROM {SCHEMA}.workflows w "
+                        f"LEFT JOIN {SCHEMA}.workflow_versions v ON v.workflow_id = w.id "
+                        "  AND v.version = w.current_version AND w.state = 'published' "
+                        "WHERE w.state <> 'deleted' AND ("
+                        "  jsonb_path_exists(w.graph, "
+                        "    '$.nodes[*].settings.connection_id ? (@ == $c)', "
+                        "    jsonb_build_object('c', CAST(:c AS text))) "
+                        "  OR coalesce(v.frozen -> 'bound_connections', '[]'::jsonb) "
+                        "    @> jsonb_build_array(CAST(:c AS text))"
+                        ") ORDER BY w.created_at, w.id"
+                    ),
+                    {"c": connection_id},
+                )
+            ).all()
+        if not rows:
+            return [], 0
+        named = [(from_uuid(r.id, "wf"), r.name) for r in rows]
+        allowed = {
+            t.ref.id
+            for t in await self._authorizer.filter_authorized(
+                ctx, READ, [_target(workflow_id) for workflow_id, _ in named]
+            )
+        }
+        shown = [(workflow_id, name) for workflow_id, name in named if workflow_id in allowed]
+        return shown, len(named) - len(shown)
 
     async def list_workflows(
         self, ctx: TenantContext, state: str | None, q: str | None, params: PageParams
