@@ -14819,7 +14819,8 @@
               "box_reached_host",
               "box_reached_other_box",
               "broker_unreachable",
-              "box_privileged"
+              "box_privileged",
+              "isolation_not_checked"
             ],
             "title": "Code",
             "type": "string"
