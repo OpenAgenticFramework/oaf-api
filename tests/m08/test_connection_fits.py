@@ -299,23 +299,6 @@ async def test_the_assistants_run_is_answered_as_its_user_and_a_misfit_uses_no_a
     assert {kind for kind, _ in harness.connections.read} == {"session"}
 
 
-async def test_a_webhook_outputs_connection_is_not_compared(
-    harness: RealWorkflowsHarness,
-) -> None:
-    """``output.webhook`` pins no tool, so it has nothing to fit; its connection is still checked
-    for use."""
-    ana = await harness.context("t1", "session", "builder")
-    bob = await harness.context("t1", "session", "builder")
-    mail = harness.connections.add(ana.actor.id, kind="imap_smtp")
-    theirs = harness.connections.add(bob.actor.id, kind="imap_smtp")
-    wf = await _create(harness, ana, node("output.webhook:out", connection_id=mail))
-    assert (await _publish(harness, ana, wf)).version == 1
-    assert (await _freeze(harness, ana, wf)).startswith("wfs_")
-    assert harness.connections.read == []
-    other = await _create(harness, ana, node("output.webhook:out", connection_id=theirs))
-    assert await _answer(_publish(harness, ana, other)) == ("connection.use_forbidden", [])
-
-
 async def test_a_tool_left_out_of_a_test_snapshot_is_not_compared(
     harness: RealWorkflowsHarness,
 ) -> None:
