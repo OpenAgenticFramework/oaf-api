@@ -145,6 +145,14 @@ _COUNT_FAILED_FACTOR = text(
 )
 _ENROL = text("UPDATE m01_identity.two_factor SET enrolled_at = now() WHERE user_id = :user")
 _REMOVE = text("DELETE FROM m01_identity.two_factor WHERE user_id = :user")
+# ``getTwoFactorStatus`` reads whether a row exists and whether it is enrolled, never the blob.
+_STATE = text("SELECT enrolled_at FROM m01_identity.two_factor WHERE user_id = :user")
+# ``cancelTwoFactorEnrollment`` deletes a pending row and never an enrolled one: the WHERE keeps a
+# confirmation that committed first from being undone, as ``_PENDING``'s does for a second start.
+_CANCEL = text(
+    "DELETE FROM m01_identity.two_factor WHERE user_id = :user AND enrolled_at IS NULL "
+    "RETURNING user_id"
+)
 # A start replaces a pending seed and never an enrolled one: the WHERE on the conflict branch is
 # what keeps a confirmed factor from being overwritten by a second start racing the first.
 _PENDING = text(
@@ -197,6 +205,15 @@ class Caller:
     family_id: uuid.UUID | None
     tenant_id: uuid.UUID
     credential_hash: SecretStr
+
+
+@dataclass(frozen=True)
+class FactorState:
+    """Whether the user has a confirmed factor, and whether a started one waits for its first code.
+    Never the seed, the URI or the enrolment id: those are answered once, by the start."""
+
+    enrolled: bool
+    pending: bool
 
 
 @dataclass(frozen=True)
@@ -340,8 +357,8 @@ class FactorCheck:
 
 
 class TwoFactorService:
-    """``startTwoFactorEnrollment``, ``confirmTwoFactorEnrollment``, ``removeTwoFactor`` and
-    ``stepUp``, as ``oaf_auth``."""
+    """``getTwoFactorStatus``, ``startTwoFactorEnrollment``, ``cancelTwoFactorEnrollment``,
+    ``confirmTwoFactorEnrollment``, ``removeTwoFactor`` and ``stepUp``, as ``oaf_auth``."""
 
     def __init__(
         self,
@@ -439,6 +456,40 @@ class TwoFactorService:
             # still names the entry, and the seed is the same.
             uri = totp.enrolment_uri(seed, issuer=self._issuer, account=user_id(caller.user_id))
         return Enrollment(otpauth_uri=SecretStr(uri), enrollment_id=enrollment_id_of(sealed))
+
+    async def state(self, access_token: SecretStr) -> FactorState:
+        """``getTwoFactorStatus``: enrolled, pending, or neither, for the presenting session's user.
+
+        A page that is opened again after a start can tell that a setup is in progress without
+        starting another one, which would replace the seed an authenticator app may already hold.
+        The seed itself is not re-sent: a person who no longer has it starts over.
+        """
+        caller = await self.caller(access_token)
+        async with no_tenant_transaction(self._engine) as conn:
+            row = (await conn.execute(_STATE, {"user": caller.user_id})).first()
+        if row is None:
+            return FactorState(enrolled=False, pending=False)
+        enrolled = row.enrolled_at is not None
+        return FactorState(enrolled=enrolled, pending=not enrolled)
+
+    async def cancel_enrollment(self, access_token: SecretStr) -> None:
+        """``cancelTwoFactorEnrollment``: drop a pending seed, so its QR code and enrolment id stop
+        working. Nothing pending is not an error; an enrolled user is refused
+        ``auth.two_factor_already_enrolled`` and their factor is untouched (removing it is
+        ``removeTwoFactor``, which needs a code).
+
+        The row goes with its wrong-code count. That count guards the confirmation of a seed only
+        this session was shown, and the same session can replace that seed by starting again, so
+        clearing it opens nothing a start does not.
+        """
+        caller = await self.caller(access_token)
+        async with no_tenant_transaction(self._engine) as conn:
+            await self._still(conn, caller)
+            gone = (await conn.execute(_CANCEL, {"user": caller.user_id})).first()
+            if gone is None:
+                row = (await conn.execute(_STATE, {"user": caller.user_id})).first()
+                if row is not None and row.enrolled_at is not None:
+                    raise _err("auth.two_factor_already_enrolled")
 
     async def confirm_enrollment(
         self, access_token: SecretStr, enrollment_id: str, code: str

@@ -10,9 +10,9 @@ operation id has, so the gateway can name the operation a forwarded request reac
 are never served: the requests go to ``oaf-auth``. Until ``create_auth_app`` exists (Task 20) this
 is the declaration of those operations; then it is that app's own routes.
 
-``oaf-auth`` also serves the signed-in user's two-factor enrolment, ``/v1/me/two-factor`` and its
-``/confirmation`` (oaf-api#228, coordinator ruling: M1's two-factor table is granted to
-``oaf_auth`` alone). ``two_factor_operations_router`` declares those three, and
+``oaf-auth`` also serves the signed-in user's two-factor enrolment, ``/v1/me/two-factor``, its
+``/confirmation`` and its ``/enrollment`` (oaf-api#228, coordinator ruling: M1's two-factor table
+is granted to ``oaf_auth`` alone). ``two_factor_operations_router`` declares those five, and
 ``changePassword`` (``/v1/me/password``), which writes ``users.password_hash`` as only ``oaf_auth``
 may; none is †.
 """
@@ -136,6 +136,14 @@ class PasswordResetRequest(BaseModel):
     email: str
 
 
+class TwoFactorStatus(BaseModel):
+    """Whether two-factor is on, and whether a started setup waits for its first code. Never the
+    seed: ``startTwoFactorEnrollment`` answers it once, and a pending setup is not re-sent."""
+
+    enrolled: bool
+    pending: bool
+
+
 class TwoFactorEnrollment(BaseModel):
     """Shown once: the URI carries the seed, for a QR code. ``enrollment_id`` goes back with the
     first code to ``confirmTwoFactorEnrollment``."""
@@ -230,13 +238,17 @@ AUTH_OPERATIONS: tuple[tuple[str, str, str], ...] = (
 
 # (method, path under /v1, operationId), M01 section 3, the /v1/me/two-factor rows (oaf-api#228).
 TWO_FACTOR_OPERATIONS: tuple[tuple[str, str, str], ...] = (
+    ("GET", "/me/two-factor", "getTwoFactorStatus"),
     ("POST", "/me/two-factor", "startTwoFactorEnrollment"),
+    ("DELETE", "/me/two-factor/enrollment", "cancelTwoFactorEnrollment"),
     ("POST", "/me/two-factor/confirmation", "confirmTwoFactorEnrollment"),
     ("DELETE", "/me/two-factor", "removeTwoFactor"),
     ("POST", "/me/password", "changePassword"),
 )
 _TWO_FACTOR_DECLARATIONS: dict[str, _Declaration] = {
+    "getTwoFactorStatus": (None, TwoFactorStatus, 200, {}),
     "startTwoFactorEnrollment": (None, TwoFactorEnrollment, 200, {}),
+    "cancelTwoFactorEnrollment": (None, None, 204, {}),
     "confirmTwoFactorEnrollment": (TwoFactorConfirmation, None, 204, {}),
     "removeTwoFactor": (TwoFactorCode, None, 204, {}),
     "changePassword": (PasswordChange, None, 204, {}),

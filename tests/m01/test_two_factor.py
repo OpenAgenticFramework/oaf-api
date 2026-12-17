@@ -418,6 +418,55 @@ async def test_a_second_start_replaces_the_pending_seed_and_stales_the_first_id(
     assert await code_of(again) == "auth.two_factor_already_enrolled"
 
 
+async def test_the_state_says_pending_without_re_sending_the_seed(
+    harness: RealM01Harness,
+) -> None:
+    await harness.member("ana@example.com", "A", "viewer")
+    session = await harness.login("ana@example.com")
+    nothing = await harness.two_factor.state(session.access_token)
+    assert (nothing.enrolled, nothing.pending) == (False, False)
+    enrollment = await harness.start_two_factor(session)
+    pending = await harness.two_factor.state(session.access_token)
+    assert (pending.enrolled, pending.pending) == (False, True)
+    # Reading the state replaces nothing: the first id still confirms.
+    await harness.confirm_two_factor(session, enrollment, harness.totp("ana@example.com"))
+    enrolled = await harness.two_factor.state(session.access_token)
+    assert (enrolled.enrolled, enrolled.pending) == (True, False)
+
+
+async def test_cancel_drops_a_pending_seed_and_never_an_enrolled_one(
+    harness: RealM01Harness,
+) -> None:
+    await harness.member("ana@example.com", "A", "viewer")
+    session = await harness.login("ana@example.com")
+    await harness.two_factor.cancel_enrollment(session.access_token)  # nothing pending: no error
+    away_from_a_step_boundary()
+    first = await harness.start_two_factor(session)
+    await harness.two_factor.cancel_enrollment(session.access_token)
+    state = await harness.two_factor.state(session.access_token)
+    assert (state.enrolled, state.pending) == (False, False)
+    stale = harness.confirm_two_factor(session, first, harness.totp("ana@example.com"))
+    assert await code_of(stale) == "auth.second_factor_invalid"
+    second = await harness.start_two_factor(session)
+    await harness.confirm_two_factor(session, second, harness.totp("ana@example.com"))
+    refused = harness.two_factor.cancel_enrollment(session.access_token)
+    assert await code_of(refused) == "auth.two_factor_already_enrolled"
+    assert (await harness.two_factor.state(session.access_token)).enrolled
+    assert (await harness.current_user(session))["two_factor_enrolled"]
+
+
+async def test_state_and_cancel_need_a_live_session(harness: RealM01Harness) -> None:
+    await harness.member("ana@example.com", "A", "viewer")
+    session = await harness.login("ana@example.com")
+    await harness.start_two_factor(session)
+    await harness.logout(session)
+    assert await code_of(harness.two_factor.state(session.access_token)) == "auth.unauthenticated"
+    cancelled = harness.two_factor.cancel_enrollment(session.access_token)
+    assert await code_of(cancelled) == "auth.unauthenticated"
+    row = harness.su.execute("SELECT enrolled_at FROM m01_identity.two_factor").fetchone()
+    assert row is not None and row[0] is None  # still pending: the logout cancelled nothing
+
+
 async def test_confirmation_records_the_factor_on_the_callers_family_only(
     harness: RealM01Harness,
 ) -> None:
@@ -494,6 +543,28 @@ async def test_the_routes_over_http(harness: RealM01Harness) -> None:
             401,
             "auth.unauthenticated",
         )
+        for method, path in (
+            ("GET", "/v1/me/two-factor"),
+            ("DELETE", "/v1/me/two-factor/enrollment"),
+        ):
+            anonymous = await http.request(method, path)
+            assert (anonymous.status_code, anonymous.json()["error"]["code"]) == (
+                401,
+                "auth.unauthenticated",
+            ), path
+        before = await http.get("/v1/me/two-factor", headers=bearer)
+        assert (before.status_code, before.json()) == (200, {"enrolled": False, "pending": False})
+        dropped = await http.post("/v1/me/two-factor", headers=bearer)
+        assert dropped.status_code == 200, dropped.text
+        pending = await http.get("/v1/me/two-factor", headers=bearer)
+        assert (pending.status_code, pending.json()) == (200, {"enrolled": False, "pending": True})
+        secret_of_dropped = dropped.json()["otpauth_uri"].split("secret=")[1].split("&")[0]
+        assert secret_of_dropped not in pending.text
+        assert dropped.json()["enrollment_id"] not in pending.text
+        cancelled = await http.delete("/v1/me/two-factor/enrollment", headers=bearer)
+        assert (cancelled.status_code, cancelled.content) == (204, b"")
+        after = await http.get("/v1/me/two-factor", headers=bearer)
+        assert after.json() == {"enrolled": False, "pending": False}
         started = await http.post("/v1/me/two-factor", headers=bearer)
         assert started.status_code == 200, started.text
         body = started.json()
@@ -507,6 +578,13 @@ async def test_the_routes_over_http(harness: RealM01Harness) -> None:
             json={"enrollment_id": body["enrollment_id"], "code": harness.totp("ana@example.com")},
         )
         assert confirmed.status_code == 204, confirmed.text
+        on = await http.get("/v1/me/two-factor", headers=bearer)
+        assert on.json() == {"enrolled": True, "pending": False}
+        kept = await http.delete("/v1/me/two-factor/enrollment", headers=bearer)
+        assert (kept.status_code, kept.json()["error"]["code"]) == (
+            409,
+            "auth.two_factor_already_enrolled",
+        )
         await harness.advance(timedelta(seconds=30))
         stepped = await http.post(
             "/v1/auth/step-up",

@@ -23,7 +23,7 @@ of a TOTP seed (purpose ``totp_seed``, oaf-api#228), and a redirect login's clie
 M13 the same way.
 
 It also serves ``/v1/me/two-factor`` (oaf-api#228, coordinator ruling): the gateway forwards those
-two paths here because ``m01_identity.two_factor`` is ``oaf_auth``'s table.
+paths here because ``m01_identity.two_factor`` is ``oaf_auth``'s table.
 
 M2's ``create_personal_tenant`` runs in this process, as ``oaf_auth``, which is what makes it
 enqueue the durable key job rather than create the key.
