@@ -96,6 +96,7 @@ from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.m04_providers.catalogue import (
+    ASSISTANT_CAPABILITY,
     MODEL_TABLE,
     Listed,
     ModelTable,
@@ -106,6 +107,7 @@ from oaf_api.m04_providers.catalogue import (
     key_test_supported,
     needs_base_url,
     parse_listing,
+    runs_assistant,
 )
 from oaf_api.m04_providers.egress import KeyTests, KeyTestTarget, key_test_request
 
@@ -312,6 +314,16 @@ class _Outcome:
 
     error: str | None
     models: tuple[Listed, ...] = ()
+
+
+def _changed(sent: ModelRef | None, stored: ModelRef | None) -> ModelRef | None:
+    """``sent``, unless it is the value already stored, which is then not judged again."""
+    return None if sent == stored else sent
+
+
+def _embeds(capabilities: ModelCapabilities) -> bool:
+    """Whether a catalogue entry can be the embedding default."""
+    return capabilities.embeddings
 
 
 def _ten(ctx: TenantContext) -> uuid.UUID:
@@ -1732,15 +1744,36 @@ class PostgresProviders:
                 if known is None:
                     raise ApiError("model.not_found", status=404)
             # After every reference is known to exist, as the contract's fake orders it, so a body
-            # naming both an unknown model and a chat-only embedding default answers 404.
-            if body.embedding_model is not None and not await self._embeds(
-                conn, body.embedding_model
-            ):
-                raise ApiError(
-                    "model.capability_missing",
-                    status=400,
-                    details={"field": "embedding_model", "capability": "embeddings"},
-                )
+            # naming both an unknown model and a chat-only embedding default answers 404. The
+            # assistant and new-agent defaults must pass ``runs_assistant``, the same rule the
+            # picker lists by and M15 reports ready by (oaf-api#27): accepted here and failing at
+            # the provider on the first message was the bug. Only a change is judged: a default
+            # stored before this rule, or whose row lost ``tools`` on a refresh, is sent back as
+            # it was by every later write (the picker sends all three), and refusing it would
+            # block changing anything else until a new model is picked. M15's status already
+            # reports such a default as one the assistant cannot use.
+            checks = (
+                (
+                    "assistant_model",
+                    _changed(body.assistant_model, before.assistant_model),
+                    ASSISTANT_CAPABILITY,
+                    runs_assistant,
+                ),
+                (
+                    "new_agent_model",
+                    _changed(body.new_agent_model, before.new_agent_model),
+                    ASSISTANT_CAPABILITY,
+                    runs_assistant,
+                ),
+                ("embedding_model", body.embedding_model, "embeddings", _embeds),
+            )
+            for field_name, ref, capability, passes in checks:
+                if ref is not None and not passes(await self._capabilities(conn, ref)):
+                    raise ApiError(
+                        "model.capability_missing",
+                        status=400,
+                        details={"field": field_name, "capability": capability},
+                    )
             columns: dict[str, Any] = {
                 "assistant_provider_id": _ref_uuid(body.assistant_model),
                 "assistant_model": _name(body.assistant_model),
@@ -1771,8 +1804,9 @@ class PostgresProviders:
         return after
 
     @staticmethod
-    async def _embeds(conn: AsyncConnection, ref: ModelRef) -> bool:
-        """Whether the catalogue says ``ref`` creates embeddings; the caller has seen it exists."""
+    async def _capabilities(conn: AsyncConnection, ref: ModelRef) -> ModelCapabilities:
+        """What the catalogue says ``ref`` can do; the caller has seen it exists, and a row gone
+        since reads as able to do nothing."""
         row = (
             await conn.execute(
                 text(
@@ -1782,7 +1816,7 @@ class PostgresProviders:
                 {"p": to_uuid(ref.provider_id, "prv"), "m": ref.model_name},
             )
         ).first()
-        return row is not None and ModelCapabilities(**row.capabilities).embeddings
+        return ModelCapabilities() if row is None else ModelCapabilities(**row.capabilities)
 
     async def get_spend_limits(self, ctx: TenantContext) -> SpendLimits:
         self._admit("get_spend_limits", ctx)

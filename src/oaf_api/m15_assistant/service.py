@@ -125,6 +125,7 @@ from oaf_kernel.undo import UNDO_TABLE, audited_revision, body_digest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from oaf_api.m04_providers.catalogue import runs_assistant
 from oaf_api.m05_tools.platform_install import newest_platform_package
 from oaf_api.m15_assistant import events, undo
 from oaf_api.m15_assistant.definition import (
@@ -962,7 +963,9 @@ class PostgresAssistant:
             if exc.code in {"model.not_found", "provider.not_found"}:
                 return ModelCannotUseTools(model=model)
             raise
-        if not info.capabilities.tools:
+        # M4's one rule for a model the assistant can run on, which its picker lists by and its
+        # ``setModelDefaults`` refuses by (oaf-api#27).
+        if not runs_assistant(info.capabilities):
             return ModelCannotUseTools(model=model)
         return Ready(model=ModelRef(provider_id=model.provider_id, model_name=model.model_name))
 
