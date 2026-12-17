@@ -14761,6 +14761,9 @@
             ],
             "title": "Started At"
           },
+          "started_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
           "status": {
             "enum": [
               "queued",
@@ -14800,7 +14803,8 @@
           "parent_run_id",
           "test",
           "started_at",
-          "ended_at"
+          "ended_at",
+          "started_by"
         ],
         "title": "RunSummary",
         "type": "object"
@@ -34834,6 +34838,44 @@
                 }
               ],
               "title": "Started Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "definition_kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "agent",
+                    "workflow",
+                    "assistant"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Definition Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "started_by",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started By"
             }
           },
           {
