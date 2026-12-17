@@ -2133,7 +2133,13 @@ class _OrchestratorRuns:
         with bind_credential(ctx):
             run = await self._client.get_run(GetRunRequest(run_id=run_id))
         parents = tuple(p for p in (run.parent_run_id,) if p)
-        return RunView(id=run.id, started_by=run.started_by.id, parents=parents)
+        return RunView(
+            id=run.id,
+            started_by=run.started_by.id,
+            parents=parents,
+            parent_run_id=run.parent_run_id,
+            awaited=run.awaited,
+        )
 
 
 class _OrchestratorRunData:

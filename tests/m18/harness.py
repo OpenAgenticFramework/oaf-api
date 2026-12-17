@@ -118,14 +118,28 @@ class _Tenancy:
 
 
 class _Runs:
+    """M9's ``get_run`` as M18 sees it: a run of the caller's tenant, and under a run credential
+    only that run and its own awaited children, as oaf-orchestrator answers it."""
+
     def __init__(self) -> None:
-        self.rows: dict[str, tuple[str, str]] = {}  # run id -> (tenant id, started by)
+        # run id -> (tenant id, started by, parent run id, awaited)
+        self.rows: dict[str, tuple[str, str, str | None, bool]] = {}
 
     async def get_run(self, ctx: TenantContext, run_id: str) -> RunView:
         row = self.rows.get(run_id)
         if row is None or row[0] != ctx.tenant_id:
             raise ApiError("run.not_found", status=404)
-        return RunView(id=run_id, started_by=row[1])
+        tenant, started_by, parent, awaited = row
+        if ctx.credential == "run" and ctx.actor.id != run_id:
+            if not (awaited and parent == ctx.actor.id):
+                raise ApiError("auth.forbidden", status=403)
+        return RunView(
+            id=run_id,
+            started_by=started_by,
+            parents=() if parent is None else (parent,),
+            parent_run_id=parent,
+            awaited=awaited,
+        )
 
 
 class _LinkResolver:
@@ -509,9 +523,22 @@ class RealFilesHarness:
 
     # --- seeding ----------------------------------------------------------------------------------
 
-    async def run(self, tenant: str, *, started_by: str = "usr_planted") -> str:
+    async def run(
+        self,
+        tenant: str,
+        *,
+        started_by: str = "usr_planted",
+        parent: str | None = None,
+        awaited: bool = True,
+    ) -> str:
+        """A run M9 knows; with ``parent``, a child run of that run, awaited unless told not."""
         run_id = new_id("run")
-        self.runs.rows[run_id] = (await self.tenant(tenant), started_by)
+        self.runs.rows[run_id] = (
+            await self.tenant(tenant),
+            started_by,
+            parent,
+            parent is not None and awaited,
+        )
         return run_id
 
     async def pin_packages(self, run_id: str, digests: Sequence[str]) -> None:

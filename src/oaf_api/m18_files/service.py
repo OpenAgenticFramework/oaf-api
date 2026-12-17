@@ -38,10 +38,12 @@ file, the wrong method -- is the one ``file.link_invalid``.
 
 **Owners and permissions.** A run-owned file is visible to whoever may see the run, which is M9's
 to answer (``get_run`` under the caller's credential); "not found" there is "not found" here. A run
-credential reaches only its own run's files. The other eight owner kinds are recorded as metadata
-and checked by role through M1 (``file.*`` actions below); the owning module's own check for each
-arrives with that module's use of files (remaining on the issue). A ``job`` stores only as M11's
-email-intake job, for the one trigger its firing is bound to (oaf-api#65, ruling R6).
+credential reaches its own run's files, and may read (never write, pin or delete) the files of a
+child run its run awaited, which M9 answers (OpenAgenticFramework#37). The other eight owner kinds
+are recorded as metadata and checked by role through M1 (``file.*`` actions below); the owning
+module's own check for each arrives with that module's use of files (remaining on the issue). A
+``job`` stores only as M11's email-intake job, for the one trigger its firing is bound to
+(oaf-api#65, ruling R6).
 """
 
 import asyncio
@@ -239,6 +241,10 @@ class RunView:
     id: str
     started_by: str
     parents: tuple[str, ...] = ()
+    # The run that started it and whether that run waits for it (M09 ``Run``): a run reads the
+    # files of a child it awaited (OpenAgenticFramework#37).
+    parent_run_id: str | None = None
+    awaited: bool = False
 
 
 class RunVisibility(Protocol):
@@ -544,15 +550,32 @@ class PostgresFiles:
         if ctx.credential not in KINDS[operation]:
             raise ApiError("auth.credential_kind_not_accepted", status=403)
 
+    async def _awaited_child(self, ctx: TenantContext, own: str, run_id: str) -> bool:
+        """Whether ``run_id`` is a child run that the caller's run ``own`` started and waits for,
+        as M9 answers under the caller's credential (it lets a run read its own awaited children
+        and no other run). Any refusal from M9 is "no"."""
+        try:
+            run = await self._runs.get_run(ctx, run_id)
+        except ApiError:
+            return False
+        return run.id == run_id and run.parent_run_id == own and run.awaited
+
     async def _owner_target(
-        self, ctx: TenantContext, owner: OwnerRef, *, missing: str, pinned: bool = False
+        self,
+        ctx: TenantContext,
+        owner: OwnerRef,
+        *,
+        missing: str,
+        pinned: bool = False,
+        reading: bool = False,
     ) -> Target | None:
         """The ``Target`` M1 checks for an owner, or ``missing`` when the caller cannot see it.
 
-        A run credential reaches its own run and nothing else (and needs no lookup for it); anyone
-        else reaches a run M9 lets them see. Any other owner is checked here against the owning
-        module's read action on that owner, through M1, and is then ``None`` for the file's own
-        action, which is a role check."""
+        A run credential reaches its own run, and when ``reading``, an awaited child of its own
+        run (OpenAgenticFramework#37), and nothing else; anyone else reaches a run M9 lets them
+        see. Any other owner is checked here against the owning module's read action on that
+        owner, through M1, and is then ``None`` for the file's own action, which is a role
+        check."""
         if owner.kind not in _OWNER_KINDS:
             raise _error("file.owner_kind_invalid")
         if owner.kind != "run":
@@ -570,9 +593,15 @@ class PostgresFiles:
                 raise _error(missing) from None
             return None
         if ctx.credential == "run":
-            if await self.credential_run(ctx) != owner.id:
-                raise _error(missing)
-            return Target(ref=TargetRef(kind="run", id=owner.id))
+            own = await self.credential_run(ctx)
+            if own == owner.id:
+                return Target(ref=TargetRef(kind="run", id=owner.id))
+            if reading and own is not None and await self._awaited_child(ctx, own, owner.id):
+                return Target(
+                    ref=TargetRef(kind="run", id=owner.id),
+                    parents=(TargetRef(kind="run", id=own),),
+                )
+            raise _error(missing)
         try:
             run = await self._runs.get_run(ctx, owner.id)
         except ApiError:
@@ -606,9 +635,13 @@ class PostgresFiles:
         missing: str,
         pinned: bool = False,
     ) -> None:
-        target = await self._owner_target(ctx, owner, missing=missing, pinned=pinned)
+        target = await self._owner_target(
+            ctx, owner, missing=missing, pinned=pinned, reading=action == READ
+        )
         if ctx.credential == "run":
-            return  # its own run, checked above; M1 admits a run only through run_scope actions
+            # Its own run, or for a read its own awaited child, checked above; M1 admits a run
+            # only through run_scope actions.
+            return
         await self._authorizer.authorize(ctx, action, target)
 
     @staticmethod
