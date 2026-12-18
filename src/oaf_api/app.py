@@ -1472,7 +1472,12 @@ def create_app(
         # The signed-in user's two-factor enrolment is oaf-auth's too (oaf-api#228): the table is
         # granted to oaf_auth alone, and so is the password column changePassword writes. Exact
         # paths, never a prefix: /v1/me/* stays the API's.
-        for path in ("/v1/me/two-factor", "/v1/me/two-factor/confirmation", "/v1/me/password"):
+        for path in (
+            "/v1/me/two-factor",
+            "/v1/me/two-factor/confirmation",
+            "/v1/me/two-factor/enrollment",
+            "/v1/me/password",
+        ):
             gateway.forward(path, settings.auth_url, operations=two_factor_operations_router())
         gateway.forward(
             "/v1/operator/egress-allowlist", settings.runner_url, before=gateway.operator_forward()

@@ -186,13 +186,15 @@ def test_auth_paths_forwarded_after_origin_check(s: Setup) -> None:
 
 
 def test_two_factor_enrolment_paths_forwarded_to_oaf_auth(s: Setup) -> None:
-    """oaf-api#228: ``/v1/me/two-factor`` and its ``/confirmation`` are oaf-auth's (the table is
-    granted to ``oaf_auth`` alone), forwarded as exact paths -- the rest of ``/v1/me`` stays the
-    API's own."""
+    """oaf-api#228: ``/v1/me/two-factor``, its ``/confirmation`` and its ``/enrollment`` are
+    oaf-auth's (the table is granted to ``oaf_auth`` alone), forwarded as exact paths -- the rest
+    of ``/v1/me`` stays the API's own."""
     value, _ = s.session()
     bearer = {"Authorization": f"Bearer {value}"}
     for method, path in (
+        ("GET", "/v1/me/two-factor"),
         ("POST", "/v1/me/two-factor"),
+        ("DELETE", "/v1/me/two-factor/enrollment"),
         ("POST", "/v1/me/two-factor/confirmation"),
         ("DELETE", "/v1/me/two-factor"),
     ):
@@ -203,7 +205,7 @@ def test_two_factor_enrolment_paths_forwarded_to_oaf_auth(s: Setup) -> None:
     count = len(s.upstreams.seen)
     s.client.get("/v1/me", headers=bearer)
     s.client.post("/v1/me/two-factor/other", headers=bearer)
-    assert len(s.upstreams.seen) == count, "only the two exact paths go to oaf-auth"
+    assert len(s.upstreams.seen) == count, "only the exact paths go to oaf-auth"
 
 
 def test_forward_strips_internal_headers_and_sets_the_client_address(s: Setup) -> None:
