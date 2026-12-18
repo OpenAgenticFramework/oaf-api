@@ -149,8 +149,12 @@ _REMOVE = text("DELETE FROM m01_identity.two_factor WHERE user_id = :user")
 _STATE = text("SELECT enrolled_at FROM m01_identity.two_factor WHERE user_id = :user")
 # ``cancelTwoFactorEnrollment`` deletes a pending row and never an enrolled one: the WHERE keeps a
 # confirmation that committed first from being undone, as ``_PENDING``'s does for a second start.
+# Nor one whose wrong-code count or refusal window is still open: the row carries the per-user
+# count, which a start keeps, so deleting it would let cancel-and-start reset what a start cannot.
 _CANCEL = text(
     "DELETE FROM m01_identity.two_factor WHERE user_id = :user AND enrolled_at IS NULL "
+    "AND NOT COALESCE(codes_refused_until > now(), false) "
+    "AND NOT COALESCE(failures_since > now() - interval '15 minutes', false) "
     "RETURNING user_id"
 )
 # A start replaces a pending seed and never an enrolled one: the WHERE on the conflict branch is
@@ -478,9 +482,10 @@ class TwoFactorService:
         ``auth.two_factor_already_enrolled`` and their factor is untouched (removing it is
         ``removeTwoFactor``, which needs a code).
 
-        The row goes with its wrong-code count. That count guards the confirmation of a seed only
-        this session was shown, and the same session can replace that seed by starting again, so
-        clearing it opens nothing a start does not.
+        The row carries the user's wrong-code count, and a start keeps it, so a pending setup
+        whose count or refusal window is still open is not dropped: that is refused
+        ``auth.second_factor_invalid``, the answer a confirmation gets then, and the row and its
+        count stay until the window closes, at most 15 minutes after the last wrong code.
         """
         caller = await self.caller(access_token)
         async with no_tenant_transaction(self._engine) as conn:
@@ -488,8 +493,11 @@ class TwoFactorService:
             gone = (await conn.execute(_CANCEL, {"user": caller.user_id})).first()
             if gone is None:
                 row = (await conn.execute(_STATE, {"user": caller.user_id})).first()
-                if row is not None and row.enrolled_at is not None:
+                if row is None:
+                    return
+                if row.enrolled_at is not None:
                     raise _err("auth.two_factor_already_enrolled")
+                raise _err("auth.second_factor_invalid")
 
     async def confirm_enrollment(
         self, access_token: SecretStr, enrollment_id: str, code: str

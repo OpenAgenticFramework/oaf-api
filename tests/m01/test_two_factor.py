@@ -455,6 +455,29 @@ async def test_cancel_drops_a_pending_seed_and_never_an_enrolled_one(
     assert (await harness.current_user(session))["two_factor_enrolled"]
 
 
+async def test_cancel_keeps_an_open_wrong_code_count(harness: RealM01Harness) -> None:
+    """The pending row carries the per-user wrong-code count, which a start keeps: cancelling while
+    that count is open would let cancel-and-start reset it, so the cancel is refused as a
+    confirmation would be, and the row and its count stay until the window closes."""
+    await harness.member("ana@example.com", "A", "viewer")
+    session = await harness.login("ana@example.com")
+    away_from_a_step_boundary()
+    enrollment = await harness.start_two_factor(session)
+    wrong = harness.confirm_two_factor(session, enrollment, wrong_code(harness, "ana@example.com"))
+    assert await code_of(wrong) == INVALID
+    kept = harness.two_factor.cancel_enrollment(session.access_token)
+    assert await code_of(kept) == INVALID
+    row = factor_row(harness, "ana@example.com")
+    assert row is not None and row[0] == 1 and row[3] is False  # still pending, still counted
+    assert (await harness.two_factor.state(session.access_token)).pending
+    # The count's window, closed by hand: then the cancel drops the setup.
+    harness.su.execute(
+        "UPDATE m01_identity.two_factor SET failures_since = now() - interval '16 minutes'"
+    )
+    await harness.two_factor.cancel_enrollment(session.access_token)
+    assert factor_row(harness, "ana@example.com") is None
+
+
 async def test_state_and_cancel_need_a_live_session(harness: RealM01Harness) -> None:
     await harness.member("ana@example.com", "A", "viewer")
     session = await harness.login("ana@example.com")
