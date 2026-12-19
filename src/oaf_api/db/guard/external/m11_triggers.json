@@ -1,6 +1,6 @@
 {
   "module": "m11_triggers",
-  "generated_from": "77345f93a5b80d24b996a609c5ca7876cf6335eb",
+  "generated_from": "271a599241045c40b03f210a860b79cf5e77f308",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_triggers": {
@@ -297,6 +297,20 @@
           "volatility": "v",
           "proconfig": "search_path=pg_catalog",
           "body_digest": "exact-v1:df51e7213207c46d014569555f54b72bea1cbaa2901453ed3848037b8a38fb7b"
+        }
+      }
+    },
+    "0014_schedule_batch_isolation": {
+      "parents": [
+        "0013_run_now_stopped_trigger"
+      ],
+      "definers": {
+        "oaf.enqueue_due_schedules()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:2018a5dab56d04271a8688531d9cf86a855581b9b751dad243e37c97aedb69da"
         }
       }
     }

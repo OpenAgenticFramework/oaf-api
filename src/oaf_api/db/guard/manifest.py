@@ -1392,6 +1392,11 @@ M11_CONNECTOR_WATCHERS = "m11_triggers/0012_connector_watchers"
 # owner and configuration; the drop takes its grant with it and 0013 grants ``EXECUTE`` to
 # ``oaf_app`` again, the one grantee 0002 gave it.
 M11_RUN_NOW_STOPPED = "m11_triggers/0013_run_now_stopped_trigger"
+# oaf-triggers#13 (0014): A81 ``oaf.enqueue_due_schedules()`` is dropped and created again so one
+# tenant's unusable schedule is skipped instead of ending the batch for every tenant. Same
+# signature, result, owner and configuration; the drop takes its grant with it and 0014 grants
+# ``EXECUTE`` to ``oaf_triggers_worker`` again, the grantee 0007 moved it to.
+M11_SCHEDULE_BATCH = "m11_triggers/0014_schedule_batch_isolation"
 #: The phase 2 event-job owners whose A77 calls A92: M9's and M11's, for M13's alert consumers.
 ALERT_EVENT_JOB_ROLES = frozenset({"m09_orchestrator_event_jobs", "m11_triggers_event_jobs"})
 
@@ -5419,17 +5424,22 @@ DEFINERS: tuple[DefinerPin, ...] = (
     ),  # A80
     # A81 (oaf-triggers#2): every due schedule across tenants, keyed on the schedule rows; it
     # answers counts only, never a tenant, a trigger or a key.
-    # Moved from ``oaf_worker`` to the trigger service's firing login at 0007 (oaf-triggers#24).
     _pin(
         "oaf.enqueue_due_schedules()",
         M11_DEFINER,
         {TRIGGERS_WORKER},
         "v",
         2,
-        M11_SCHEDULES,
+        M11_SCHEDULE_BATCH,
+        # 0014 drops and creates it again (oaf-triggers#13), so the body this pin's digest
+        # compares against is that revision's. Its result is unchanged, so there is no
+        # ``results_earlier``.
+        replaces=M11_SCHEDULES,
         result="TABLE(fired integer, missed integer, limited integer)",
-        granted_later={TRIGGERS_WORKER: M11_TRIGGERS_LOGINS},
-        revoked_later={WORKER: M11_TRIGGERS_LOGINS},
+        # No ``granted_later`` or ``revoked_later``: 0005 granted it to ``oaf_worker``, 0007
+        # moved it to the trigger service's firing login (oaf-triggers#24), and **0014 is later
+        # than both**. The drop takes every grant with it and 0014 grants exactly one, as 0012
+        # did for A16.
     ),
     # A100 returns "only committed / not committed and the run id" (list A; M11 *Triggered
     # starts*), so its result is pinned: never a tenant id, never the firing's input. The column
