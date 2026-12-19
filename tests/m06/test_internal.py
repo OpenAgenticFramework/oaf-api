@@ -26,7 +26,7 @@ import httpx2 as httpx
 import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import RunScope
-from oaf_kernel.contracts.m06_agents import AgentsInternalV1
+from oaf_kernel.contracts.m06_agents import AgentsInternalV1, AgentVersionRef, HostGrantCreate
 from oaf_kernel.ids import new_id
 from oaf_kernel.internal.contract import contract_id, declared_operations
 from oaf_kernel.internal.identity import AUTHORIZATION, IDEMPOTENCY_KEY, ON_BEHALF_OF, SOURCE
@@ -69,7 +69,7 @@ OUTSIDE_THE_CALLER_SET = {
 # The three thread operations (S30-1) admit ``orchestrator`` alone: M9 reads and writes a thread on
 # the engine's behalf, and a trigger never does.
 THREAD_OPERATIONS = ("open_thread", "load_conversation", "append_turns")
-MUTATING = frozenset({"open_thread", "append_turns"})
+MUTATING = frozenset({"open_thread", "append_turns", "add_host_grant"})
 
 
 def _sha256(value: str) -> str:
@@ -765,3 +765,149 @@ async def test_classify_change_answers_for_an_agent_the_assistants_user_can_read
     narrow = await _assistant_run(h, owner, {"updateAgentDraft"})
     not_held = await listener.post("classify_change", body(agent_id), behalf=narrow)
     assert (not_held.status_code, _code(not_held)) == (404, "agent.not_found"), not_held.text
+
+
+# --- host grants (OpenAgenticFramework#55) ---------------------------------------------------
+
+
+async def test_add_host_grant_over_the_listener_under_the_answering_session(
+    listener: Listener,
+) -> None:
+    """M9's **Always for this agent**: the orchestrator's token, the answering person's
+    forwarded session. The grant names that person."""
+    agent_id, _ = await _published(listener.harness)
+    ctx = await listener.harness.context("t1", "session", "owner")
+    answer = await listener.post(
+        "add_host_grant",
+        {"agent_id": agent_id, "host": "mistral.ai", "from_run_id": "run_1"},
+        behalf=ctx,
+    )
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert (body["agent_id"], body["host"], body["from_run_id"]) == (
+        agent_id,
+        "mistral.ai",
+        "run_1",
+    )
+    assert body["granted_by"] == {"kind": "user", "id": ctx.actor.id}
+
+
+async def test_add_host_grant_refuses_an_api_key_and_any_caller_but_the_orchestrator(
+    listener: Listener,
+) -> None:
+    agent_id, _ = await _published(listener.harness)
+    owner = await listener.harness.context("t1", "session", "owner")
+    key = await listener.harness.context("t1", "api_key", "owner")
+    body = {"agent_id": agent_id, "host": "mistral.ai", "from_run_id": "run_1"}
+    refused = await listener.post("add_host_grant", body, behalf=key)
+    assert refused.status_code == 403, refused.text
+    refused = await listener.post("add_host_grant", body, service="triggers", behalf=owner)
+    assert (refused.status_code, _code(refused)) == (403, "auth.forbidden"), refused.text
+    assert listener.harness.su.execute("SELECT count(*) FROM m06_agents.host_grants").fetchone() == (
+        0,
+    )
+
+
+async def _published_with_hosts(
+    harness: RealAgentsHarness, hosts: list[str], tenant: str = "t1"
+) -> tuple[str, int]:
+    """``_published`` with ``allowed_hosts`` set before the publish."""
+    ctx = await harness.context(tenant, "session", "owner")
+    agent = await harness.service.create_agent(ctx, "Feed", None)
+    agent = await harness.service.update_agent_draft(
+        ctx,
+        agent.id,
+        agent.revision,
+        AgentDraftChange(
+            prompt="Answer briefly.",
+            model=AgentModelChoice(provider_id=STUB_PROVIDER, model_name=STUB_MODEL),
+            engine=EngineChoice(engine_id=MINIMAL.engine_id, version=MINIMAL.version),
+            allowed_hosts=hosts,
+        ),
+    )
+    published = await harness.service.publish_agent(ctx, agent.id, agent.revision)
+    return agent.id, published.version
+
+
+async def _grant(harness: RealAgentsHarness, agent_id: str, host: str = "mistral.ai") -> None:
+    owner = await harness.context("t1", "session", "owner")
+    await harness.service.add_host_grant(
+        owner, HostGrantCreate(agent_id=agent_id, host=host, from_run_id="run_1")
+    )
+
+
+async def test_get_frozen_over_the_listener_adds_the_agents_grants(listener: Listener) -> None:
+    """M06 amendment point 1: the listed hosts M9 builds the box's routes from are the frozen list
+    and then the agent's grants. The stored version and the in-process read are unchanged."""
+    h = listener.harness
+    agent_id, version = await _published_with_hosts(h, ["api.example.com"])
+    await _grant(h, agent_id)
+    ctx = await h.context("t1", "session", "owner")
+    ref = {"agent_id": agent_id, "version": version}
+    answer = await listener.post("get_frozen", {"ref": ref}, behalf=ctx)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["frozen"]["allowed_hosts"] == ["api.example.com", "mistral.ai"]
+    assert h.stored_definition(h.row_id(agent_id), version)["allowed_hosts"] == [
+        "api.example.com"
+    ]
+    in_process = await h.service.get_frozen(ctx, AgentVersionRef(agent_id=agent_id, version=version))
+    assert in_process.allowed_hosts == ("api.example.com",)
+
+
+async def test_a_revoked_grant_is_gone_at_the_next_read(listener: Listener) -> None:
+    h = listener.harness
+    agent_id, version = await _published_with_hosts(h, ["api.example.com"])
+    await _grant(h, agent_id)
+    ctx = await h.context("t1", "session", "owner")
+    await h.service.revoke_host_grant(ctx, agent_id, "mistral.ai")
+    answer = await listener.post(
+        "get_frozen", {"ref": {"agent_id": agent_id, "version": version}}, behalf=ctx
+    )
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["frozen"]["allowed_hosts"] == ["api.example.com"]
+
+
+async def test_a_firing_job_reads_the_grants_of_the_agent_its_trigger_pins(
+    listener: Listener,
+) -> None:
+    """Review focus 1: a scheduled run's ``job`` gets the granted host. Were the grants refused to
+    a job, the wall would answer no rows and the run would ask again, with nothing in any log."""
+    h = listener.harness
+    agent_id, version = await _published(h)
+    await _grant(h, agent_id)
+    firing = await h.m01.pinned_firing_job("t1", ("agent", agent_id, version))
+    frozen = await listener.post(
+        "get_frozen", {"ref": {"agent_id": agent_id, "version": version}}, behalf=firing
+    )
+    assert frozen.status_code == 200, frozen.text
+    assert frozen.json()["frozen"]["allowed_hosts"] == ["mistral.ai"]
+
+
+async def test_a_pinned_child_run_reads_its_childs_grants(listener: Listener) -> None:
+    h = listener.harness
+    agent_id, version = await _published(h)
+    await _grant(h, agent_id)
+    run = await h.context("t1", "run")
+    h.pin_as_child(run, agent_id)
+    frozen = await listener.post(
+        "get_frozen", {"ref": {"agent_id": agent_id, "version": version}}, behalf=run
+    )
+    assert frozen.status_code == 200, frozen.text
+    assert frozen.json()["frozen"]["allowed_hosts"] == ["mistral.ai"]
+
+
+async def test_get_test_snapshot_over_the_listener_adds_the_agents_grants(
+    listener: Listener,
+) -> None:
+    h = listener.harness
+    agent_id, _ = await _published_with_hosts(h, ["api.example.com"])
+    await _grant(h, agent_id)
+    ctx = await h.context("t1", "session", "owner")
+    snapshot = await h.service.freeze_draft_for_test(ctx, agent_id)
+    run = await h.test_run_context("t1", agent_id, snapshot)
+    for behalf in (run, ctx):
+        answer = await listener.post("get_test_snapshot", {"snapshot_id": snapshot}, behalf=behalf)
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["frozen"]["allowed_hosts"] == ["api.example.com", "mistral.ai"]
+    in_process = await h.service.get_test_snapshot(ctx, snapshot)
+    assert in_process.allowed_hosts == ("api.example.com",)
