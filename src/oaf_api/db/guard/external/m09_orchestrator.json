@@ -1,6 +1,6 @@
 {
   "module": "m09_orchestrator",
-  "generated_from": "5222fbc3cabc21369cac39c4dce47f94264ca9ed",
+  "generated_from": "ce8c1b438d16c683e38d242e12e94d424592f27f",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_runs_and_events": {
@@ -440,6 +440,27 @@
           "volatility": "s",
           "proconfig": "search_path=pg_catalog",
           "body_digest": "exact-v1:25341a79211ced7abd1aaa37c0ac1dfc5c1d996073b3a2f5aa2d40a8102394a2"
+        }
+      }
+    },
+    "0004f_web_access": {
+      "parents": [
+        "0004e_run_release_generation"
+      ],
+      "definers": {
+        "m09_orchestrator.purge_tenant_rows(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:f5d8fa2c08a36b784996d3c880c66769172aa256ad589973d3b9fdcc48a37110"
+        },
+        "oaf.enqueue_due_waits()": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:f9233ddac195a8ef557cc50f69ea304b2a0c1c98ee1600785231c9199775bb32"
         }
       }
     }

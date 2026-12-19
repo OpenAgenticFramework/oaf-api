@@ -636,6 +636,9 @@ def test_the_tenant_tables_left_on_the_plain_wall_are_the_decided_ones() -> None
         # belong to. Contract M09 section 3 admits a delegation to ``getStepItems``, and
         # delegations on run endpoints are P5-10's, so it stays on the plain wall less a file_link.
         "m09_orchestrator.steps",
+        # M9's 0004f (OpenAgenticFramework#55): the workspace's web access mode, read at the start
+        # of a run by every credential that starts one, so on the tenant's wall less a file_link.
+        "m09_orchestrator.web_access_settings",
         # Phase 2's tenant tables (oaf-api#25), pinned under the plain wall with placeholder
         # revisions and refused until their module lands. Whether a delegation reads each is
         # decided by the module task that writes its migration and replaces the pin; one whose

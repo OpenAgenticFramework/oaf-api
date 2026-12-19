@@ -22,6 +22,7 @@ from oaf_api.db.guard.manifest import (
     M09_NO_FILE_LINK,
     M09_RUN_SETTINGS,
     M09_STEPS,
+    M09_WEB_ACCESS,
     M10_NO_FILE_LINK,
     M11_INBOUND_EMAIL,
     M11_TRIGGERS,
@@ -80,11 +81,12 @@ M11_CREATED_ON_THE_REFUSAL = (
 
 def test_the_external_walls_that_landed_are_held_to_the_refusal() -> None:
     """The sweep below skips only placeholders, and every external table that has landed is in
-    it: M9's twelve walls, M10's ``boxes`` and M11's nine. A skip that widened to a landed table
+    it: M9's thirteen walls, M10's ``boxes`` and M11's nine. A skip that widened to a landed table
     would let its plain wall through unseen, so the set it keeps is named here. M9's first nine
     and M10's were moved onto the refusal by a later revision; M9's ``run_settings`` (0003l,
     oaf-orchestrator#60, on the delegation-refusing wall), M9's ``run_inputs`` (0003n,
-    oaf-orchestrator#7), M9's ``steps`` (0003r, oaf-orchestrator#9) and M11's were created on it
+    oaf-orchestrator#7), M9's ``steps`` (0003r, oaf-orchestrator#9), M9's ``web_access_settings``
+    (0004f, OpenAgenticFramework#55) and M11's were created on it
     (oaf-triggers#1), as was ``email_addresses`` (0011, oaf-triggers#6). M9's two run-cap tables
     are installation scope (``GLOBAL_TABLES``) with no wall, so they are not tenant tables here."""
     landed = {
@@ -105,6 +107,7 @@ def test_the_external_walls_that_landed_are_held_to_the_refusal() -> None:
         "m09_orchestrator.run_settings",
         "m09_orchestrator.run_inputs",
         "m09_orchestrator.steps",
+        "m09_orchestrator.web_access_settings",
         "m10_runner.boxes",
         *(f"m11_triggers.{t}" for t in M11_CREATED_ON_THE_REFUSAL),
         "m11_triggers.email_addresses",
@@ -141,6 +144,14 @@ def test_the_external_walls_that_landed_are_held_to_the_refusal() -> None:
                 None,
                 None,
                 M09_STEPS,
+            ), name
+            continue
+        if name == "m09_orchestrator.web_access_settings":
+            assert (pin.policy, pin.policy_before, pin.policy_by, pin.migration) == (
+                TENANT_WALL_NO_LINK,
+                None,
+                None,
+                M09_WEB_ACCESS,
             ), name
             continue
         if name == "m09_orchestrator.run_inputs":
