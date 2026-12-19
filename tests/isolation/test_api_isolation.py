@@ -334,6 +334,7 @@ class Reply:
 #   getVaultStatus                     403  admitted, then refused by require_operator (Task 22)
 #   getMasterKeyRotation               403  the same operator check (oaf-api#119)
 #   getSignInOptions, handleProviderCallback,
+#   getTwoFactorStatus,
 #   getEgressAllowlist                 404  served by oaf-auth and oaf-runner; forwards are off
 #   getInboundEmailSettings            404  served by oaf-triggers behind the operator check;
 #                                           forwards are off (oaf-api#544)
@@ -410,6 +411,7 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     "getVaultStatus": 403,
     "getMasterKeyRotation": 403,
     "getSignInOptions": 404,
+    "getTwoFactorStatus": 404,
     "handleProviderCallback": 404,
     "getEgressAllowlist": 404,
     "listRuns": 404,
@@ -961,8 +963,11 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # Plus the four of memory under a key (oaf-api#112): readMemory and listWorkflowMemory, GETs
     # with rows above; saveMemory, a PUT with no id, a run's alone; and clearWorkflowMemory, a
     # DELETE taking a workflow id, with a case in the write suite.
-    assert len(every) == 335, sorted(every)
-    assert len(operations("get")) == 127, [o.operation_id for o in operations("get")]
+    # Plus getTwoFactorStatus and cancelTwoFactorEnrollment, served by oaf-auth like the
+    # two-factor three: a GET (row above) and a DELETE, neither taking an id; both act on the
+    # presenting session's own user.
+    assert len(every) == 337, sorted(every)
+    assert len(operations("get")) == 128, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
     # still declares. An exemption for something that no longer exists is an exemption nobody will

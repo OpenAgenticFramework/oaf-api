@@ -301,10 +301,10 @@ async def test_an_unenrolled_first_admin_bearer_is_refused_on_a_forwarded_route_
     """The first-admin gate on the routes the gateway forwards to ``oaf-auth``, for a request that
     carries the session's bearer (M01 section 2).
 
-    ``createRestoreSession`` and ``removeTwoFactor`` are forwarded and are outside the operations
-    admitted before enrolment, so the gateway refuses both with
-    ``auth.two_factor_enrolment_required`` and neither reaches ``oaf-auth``. The same session then
-    enrols, so it was not revoked along the way.
+    ``createRestoreSession``, ``removeTwoFactor``, ``getTwoFactorStatus`` and
+    ``cancelTwoFactorEnrollment`` are forwarded and are outside the operations admitted before
+    enrolment, so the gateway refuses each with ``auth.two_factor_enrolment_required`` and none
+    reaches ``oaf-auth``. The same session then enrols, so it was not revoked along the way.
     """
     h = first_boot
     async with Deployment(h, tmp_path) as d:
@@ -314,6 +314,10 @@ async def test_an_unenrolled_first_admin_bearer_is_refused_on_a_forwarded_route_
         for method, path, body in (
             ("POST", "/v1/auth/restore-session", {"membership_id": membership}),
             ("DELETE", "/v1/me/two-factor", {"code": "000000"}),
+            # getTwoFactorStatus and cancelTwoFactorEnrollment are outside that list too: adding
+            # them did not widen what a session held to enrolment may call.
+            ("GET", "/v1/me/two-factor", None),
+            ("DELETE", "/v1/me/two-factor/enrollment", None),
         ):
             reply = await d.client.request(
                 method, path, headers={**_bearer(token), **GUARDED}, json=body

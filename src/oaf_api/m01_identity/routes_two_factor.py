@@ -6,8 +6,8 @@
 
 **Served by ``oaf-auth``, not by the API** (coordinator ruling on oaf-api#228, 2026-11-04):
 ``m01_identity.two_factor`` is granted to ``oaf_auth`` alone, so this is where it can be written
-without widening that grant. The gateway forwards these two paths here, as it forwards
-``/v1/auth/``. The auth-origin check does not apply: none of the three is a † operation, each is
+without widening that grant. The gateway forwards these three paths here, as it forwards
+``/v1/auth/``. The auth-origin check does not apply: none of the five is a † operation, each is
 authenticated by the session's bearer alone, and the refresh cookie (``Path=/v1/auth``) is never
 sent to them.
 
@@ -28,6 +28,14 @@ router = APIRouter(prefix="/v1/me/two-factor", tags=["me"])
 # ``changePassword`` (M01 section 3): ``users.password_hash`` is written by ``oaf_auth`` alone, so
 # the signed-in user's password change is served here too, by the session's bearer alone.
 password_router = APIRouter(prefix="/v1/me/password", tags=["me"])
+
+
+class TwoFactorStatusView(BaseModel):
+    """Whether the user has a confirmed factor, and whether a started setup waits for its first
+    code. Never the seed: that is answered once, by ``startTwoFactorEnrollment``."""
+
+    enrolled: bool
+    pending: bool
 
 
 class EnrollmentView(BaseModel):
@@ -68,12 +76,24 @@ def _service(request: Request) -> TwoFactorService:
 Service = Annotated[TwoFactorService, Depends(_service)]
 
 
+@router.get("", operation_id="getTwoFactorStatus", response_model=TwoFactorStatusView)
+async def get_two_factor_status(request: Request, service: Service) -> TwoFactorStatusView:
+    state = await service.state(bearer(request))
+    return TwoFactorStatusView(enrolled=state.enrolled, pending=state.pending)
+
+
 @router.post("", operation_id="startTwoFactorEnrollment", response_model=EnrollmentView)
 async def start_two_factor_enrollment(request: Request, service: Service) -> EnrollmentView:
     enrollment = await service.start_enrollment(bearer(request))
     return EnrollmentView(
         otpauth_uri=enrollment.otpauth_uri, enrollment_id=enrollment.enrollment_id
     )
+
+
+@router.delete("/enrollment", operation_id="cancelTwoFactorEnrollment", status_code=204)
+async def cancel_two_factor_enrollment(request: Request, service: Service) -> Response:
+    await service.cancel_enrollment(bearer(request))
+    return Response(status_code=204)
 
 
 @router.post("/confirmation", operation_id="confirmTwoFactorEnrollment", status_code=204)
@@ -112,7 +132,7 @@ async def change_password(request: Request) -> Response:
 
 
 def install_two_factor_routes(app: FastAPI, *, two_factor: TwoFactorService | None) -> None:
-    """Mount the three two-factor routes and ``changePassword``. ``app.state.two_factor`` and
+    """Mount the five two-factor routes and ``changePassword``. ``app.state.two_factor`` and
     ``app.state.accounts`` are the ones ``install_auth_routes`` set, when both are installed on one
     app."""
     app.state.two_factor = two_factor
