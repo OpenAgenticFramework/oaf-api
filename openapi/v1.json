@@ -7629,6 +7629,60 @@
         "title": "HealthReport",
         "type": "object"
       },
+      "HostGrant": {
+        "additionalProperties": false,
+        "description": "One per (agent, host): the site the agent may reach beyond ``allowed_hosts``, who allowed\nit, when, and from which run.",
+        "properties": {
+          "agent_id": {
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "from_run_id": {
+            "minLength": 1,
+            "title": "From Run Id",
+            "type": "string"
+          },
+          "granted_at": {
+            "format": "date-time",
+            "title": "Granted At",
+            "type": "string"
+          },
+          "granted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "host": {
+            "title": "Host",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "host",
+          "granted_by",
+          "granted_at",
+          "from_run_id"
+        ],
+        "title": "HostGrant",
+        "type": "object"
+      },
+      "HostGrantList": {
+        "description": "``listAgentHostGrants``' response (OpenAgenticFramework#55): every grant of the agent,\noldest first. Not paged: one row per site, and the agent's page shows them all.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HostGrant"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "HostGrantList",
+        "type": "object"
+      },
       "HttpCall": {
         "additionalProperties": false,
         "description": "What an imported tool sends (OpenAgenticFramework#598, part B5): the call spec ``oaf-api``\nstores for an OpenAPI operation, carried on the descriptor so the box can build the request.\n\n``path`` is the operation's template; every ``{name}`` in it is a declared ``path`` parameter\nand every ``path`` parameter appears in it once. ``server_host`` is the one host the import\nreaches (its document has one ``https`` server).",
@@ -12253,7 +12307,8 @@
               "workflow_approval",
               "form",
               "assistant_change",
-              "unknown_outcome"
+              "unknown_outcome",
+              "host_access"
             ],
             "title": "Kind",
             "type": "string"
@@ -12358,6 +12413,41 @@
         "title": "PendingAction",
         "type": "object"
       },
+      "PendingActionApproval": {
+        "additionalProperties": false,
+        "description": "``approvePendingAction``'s body: ``{comment?, host_scope?}`` (OpenAgenticFramework#55).\n\nIts own schema, so ``rejectPendingAction`` never advertises ``host_scope``.",
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "host_scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "once",
+                  "always"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only when allowing a site on a `host_access` card: `once` allows it for this run (the default), `always` also saves the site on the agent, so its later runs may open it without asking. Anywhere else it is refused.",
+            "title": "Host Scope"
+          }
+        },
+        "title": "PendingActionApproval",
+        "type": "object"
+      },
       "PendingActionComment": {
         "additionalProperties": false,
         "description": "``approvePendingAction`` and ``rejectPendingAction``'s body: ``{comment?}``.",
@@ -12450,7 +12540,8 @@
               "workflow_approval",
               "form",
               "assistant_change",
-              "unknown_outcome"
+              "unknown_outcome",
+              "host_access"
             ],
             "title": "Kind",
             "type": "string"
@@ -14167,6 +14258,15 @@
           "definition": {
             "$ref": "#/components/schemas/DefinitionRef"
           },
+          "denied_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Denied Hosts",
+            "type": "array"
+          },
           "ended_at": {
             "anyOf": [
               {
@@ -14253,6 +14353,15 @@
               }
             ],
             "title": "Parent Run Id"
+          },
+          "refused_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Refused Hosts",
+            "type": "array"
           },
           "root_run_id": {
             "title": "Root Run Id",
@@ -14761,6 +14870,9 @@
             ],
             "title": "Started At"
           },
+          "started_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
           "status": {
             "enum": [
               "queued",
@@ -14800,7 +14912,8 @@
           "parent_run_id",
           "test",
           "started_at",
-          "ended_at"
+          "ended_at",
+          "started_by"
         ],
         "title": "RunSummary",
         "type": "object"
@@ -19055,6 +19168,28 @@
         "title": "WatcherSpec",
         "type": "object"
       },
+      "WebAccessSettings": {
+        "additionalProperties": false,
+        "description": "``getWebAccess`` and ``updateWebAccess`` (OpenAgenticFramework#55): which websites agents\nmay open in this workspace. Changed by an admin's session; ``oaf-orchestrator`` decides.",
+        "properties": {
+          "mode": {
+            "description": "`any_public`: any public website, without asking. `ask`: the sites listed on each agent, and a new site pauses the run and asks a person. `listed_only`: only the sites listed on each agent; anything else is refused, and nobody is asked (a workspace that never chose reads this). `none`: no websites; connections with their own credentials still work. Private and internal addresses are always blocked.",
+            "enum": [
+              "any_public",
+              "ask",
+              "listed_only",
+              "none"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "WebAccessSettings",
+        "type": "object"
+      },
       "WebhookAccepted": {
         "description": "``receiveWebhook``'s 202: ``{run_id, status_url}``, only once the run is queued (R31).\n``status_url`` is ``/v1/runs/<run_id>``, readable only with a credential of that tenant.",
         "properties": {
@@ -21220,6 +21355,117 @@
           }
         },
         "summary": "Copy Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/{agent_id}/host-grants": {
+      "get": {
+        "description": "The sites this agent may open beyond its listed hosts, oldest first. Each was added\nwhen a person answered **Always for this agent** on a site card of one of its runs, and\nnames who answered, when, and which run asked.",
+        "operationId": "listAgentHostGrants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "List Agent Host Grants",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/{agent_id}/host-grants/{host}": {
+      "delete": {
+        "description": "Remove one site from the agent's grants. Needs edit rights on the agent. The agent's\nnext run does not reach it, and neither does a run that is picked up again after a pause.\n``host`` is the plain lowercase name as listed; any other spelling is\n``request.validation``.",
+        "operationId": "revokeAgentHostGrant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "host",
+            "required": true,
+            "schema": {
+              "maxLength": 253,
+              "title": "Host",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Revoke Agent Host Grant",
         "tags": [
           "agents"
         ]
@@ -33634,7 +33880,8 @@
                     "workflow_approval",
                     "form",
                     "assistant_change",
-                    "unknown_outcome"
+                    "unknown_outcome",
+                    "host_access"
                   ],
                   "type": "string"
                 },
@@ -33847,7 +34094,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PendingActionComment"
+                "$ref": "#/components/schemas/PendingActionApproval"
               }
             }
           },
@@ -36027,6 +36274,86 @@
           }
         },
         "summary": "updateRunSettings",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/v1/settings/web-access": {
+      "get": {
+        "operationId": "getWebAccess",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAccessSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "getWebAccess",
+        "tags": [
+          "runs"
+        ]
+      },
+      "put": {
+        "operationId": "updateWebAccess",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebAccessSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAccessSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "updateWebAccess",
         "tags": [
           "runs"
         ]

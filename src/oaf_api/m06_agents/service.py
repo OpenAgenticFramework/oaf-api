@@ -129,6 +129,8 @@ from oaf_kernel.contracts.m06_agents import (
     ApprovalView,
     ChangeClass,
     FrozenAgent,
+    HostGrant,
+    HostGrantCreate,
     KnowledgeMode,
     MemorySettings,
     ModelChoice,
@@ -137,6 +139,7 @@ from oaf_kernel.contracts.m06_agents import (
     PinnedAgentTool,
     Referrer,
     check_allowed_host,
+    check_host_name,
     default_limits,
 )
 from oaf_kernel.contracts.m06_agents import (
@@ -182,6 +185,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from oaf_api.change_risk import approval_covers
 from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
 from oaf_api.m06_agents.export import export_agents
+from oaf_api.m06_agents.host_grants import (
+    delete_grant,
+    grant_hosts,
+    insert_grant,
+    listed_hosts,
+    select_grants,
+)
 from oaf_api.m06_agents.locks import (
     held_lock,
     insert_free_lock,
@@ -379,6 +389,12 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "release_test_snapshot": frozenset({"run", "session", "api_key"}),
     # M2's owner export (section 2): the owner's own session, checked against ``tenancy.export``.
     "export_for_tenant": frozenset({"session"}),
+    # OpenAgenticFramework#55: M9's call when a person answers **Always for this agent**, under
+    # that person's session, so the edit-rights check is theirs.
+    "add_host_grant": frozenset({"session"}),
+    # ``listAgentHostGrants`` and ``revokeAgentHostGrant``: a person's, or their API key's.
+    "list_host_grants": _PUBLIC,
+    "revoke_host_grant": _PUBLIC,
 }
 
 #: M2's owner action the export is checked with (contract M02, ``tenancy.export``).
@@ -3718,6 +3734,109 @@ class PostgresAgents:
             raise ApiError("agent.confirmation_required", status=403)
         if action.content_hash != content_hash:
             raise ApiError("pending_action.changed_since_approval", status=409)
+
+    # --- host grants (OpenAgenticFramework#55) ---------------------------------------------
+    #
+    # A grant is a site the agent may reach beyond its frozen ``allowed_hosts``, stored when a
+    # person answers **Always for this agent** on M9's ``host_access`` card. Not part of the
+    # version, so none of these touches the draft, the lock or a published version. None is in
+    # ``OPERATION_ACTIONS`` or ``USER_READS``: the assistant's run reaches no grant.
+
+    async def list_host_grants(self, ctx: TenantContext, agent_id: str) -> list[HostGrant]:
+        """``listAgentHostGrants``: the agent's grants, oldest first, for whoever may read it."""
+        self._admit("list_host_grants", ctx)
+        await self.gate(ctx, READ, agent_id)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = await self._load(conn, agent_id)
+            return await select_grants(conn, row.id)
+
+    async def revoke_host_grant(self, ctx: TenantContext, agent_id: str, host: str) -> None:
+        """``revokeAgentHostGrant``: remove one grant; the agent's next run no longer reaches the
+        host. Edit rights on the agent; ``agent.host_grant_not_found`` when there is none. A host
+        that is not a plain lowercase name is refused rather than read as another spelling."""
+        self._admit("revoke_host_grant", ctx)
+        try:
+            check_host_name(host)
+        except ValueError:
+            raise ApiError("request.validation", status=400, details={"field": "host"}) from None
+        await self.gate(ctx, EDIT, agent_id)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = await self._load(conn, agent_id)
+            if not await delete_grant(conn, row.id, host):
+                raise ApiError("agent.host_grant_not_found", status=404)
+        await self._record(ctx, "agents.host_grant.revoked", agent_id, {"host": host}, None)
+
+    async def get_frozen_for_run(self, ctx: TenantContext, ref: AgentVersionRef) -> FrozenAgent:
+        """``get_frozen`` as M9 reads it over the listener: the same admission and refusals, and
+        ``allowed_hosts`` is the frozen list followed by the agent's grants (M06 amendment of
+        2026-12-19, point 1), cut at the broker's route cap. M9 builds the box's routes from it,
+        so a granted host is listed with no republish, and a revoked one is gone at the next
+        read. The stored version, the in-process ``get_frozen`` and every public read are
+        unchanged. The grants are read under the same credential, so a firing's ``job`` and a
+        pinned child's ``run`` get theirs."""
+        frozen = await self.get_frozen(ctx, ref)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            granted = await grant_hosts(conn, to_uuid(ref.agent_id, "agt"))
+        return self._with_grants(frozen, granted)
+
+    async def get_test_snapshot_for_run(self, ctx: TenantContext, snapshot_id: str) -> FrozenAgent:
+        """``get_test_snapshot`` as M9 reads it over the listener, with the snapshot's agent's
+        grants after its listed hosts, as ``get_frozen_for_run``."""
+        frozen = await self.get_test_snapshot(ctx, snapshot_id)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            agent = (
+                await conn.execute(
+                    text(f"SELECT agent_id FROM {SCHEMA}.agent_test_snapshots WHERE id = :s"),
+                    {"s": to_uuid(snapshot_id, SNAPSHOT_PREFIX)},
+                )
+            ).scalar_one()
+            granted = await grant_hosts(conn, agent)
+        return self._with_grants(frozen, granted)
+
+    def _with_grants(self, frozen: FrozenAgent, granted: tuple[str, ...]) -> FrozenAgent:
+        """``frozen`` with its grants after its listed hosts. A grant naming the installation's
+        own names as they are now is left out, as publish would refuse it."""
+        names = self._known_platform_names()
+        usable: list[str] = []
+        for host in granted:
+            try:
+                check_allowed_host(host, names)
+            except ApiError:
+                logger.warning("a host grant names the installation and is not listed")
+                continue
+            usable.append(host)
+        return frozen.model_copy(
+            update={"allowed_hosts": listed_hosts(frozen.allowed_hosts, usable)}
+        )
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
+        """M9's call when a person answers **Always for this agent**, under that person's
+        session, so the edit-rights check is theirs. One grant per (agent, host): a repeat, or
+        two answers at once, return the first grant, and only the call that stored it is
+        audited."""
+        self._admit("add_host_grant", ctx)
+        # The check every published host gets: never one of the installation's own names.
+        try:
+            check_allowed_host(request.host, self._known_platform_names())
+        except ApiError as exc:
+            if exc.code == "platform.unavailable":
+                raise
+            raise ApiError("request.validation", status=400, details={"field": "host"}) from None
+        await self.gate(ctx, EDIT, request.agent_id)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = await self._load(conn, request.agent_id)
+            grant, created = await insert_grant(
+                conn, _ten(ctx), row.id, request.host, ctx.actor.id, request.from_run_id
+            )
+        if created:
+            await self._record(
+                ctx,
+                "agents.host_grant.added",
+                request.agent_id,
+                None,
+                {"host": grant.host, "from_run_id": grant.from_run_id},
+            )
+        return grant
 
     # --- the owner export (oaf-api#55) ------------------------------------------------------
 

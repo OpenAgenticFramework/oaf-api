@@ -46,6 +46,8 @@ TENANT_TABLES: dict[str, tuple[str, ...]] = {
         "agent_tests",
         "agent_test_results",
         "outbox",
+        # OpenAgenticFramework#55: an agent's host grants.
+        "host_grants",
     ),
     # oaf-api#52: M15's section 1, its purge landing with its tables.
     "m15_assistant": (
@@ -303,6 +305,11 @@ def seed_m06(conn: psycopg.Connection, tenant: uuid.UUID) -> dict[str, uuid.UUID
         "INSERT INTO m06_agents.outbox (tenant_id, type, actor_kind, actor_id, payload) "
         "VALUES (%s, 'agents.agent.created', 'user', 'usr_x', '{}'::jsonb)",
         (tenant,),
+    )
+    conn.execute(
+        "INSERT INTO m06_agents.host_grants (tenant_id, agent_id, host, granted_by, from_run_id) "
+        "VALUES (%s, %s, 'planted.example.test', 'usr_' || repeat('0', 32), 'run_x')",
+        (tenant, ids["agent"]),
     )
     return ids
 

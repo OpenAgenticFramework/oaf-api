@@ -13,12 +13,15 @@ its own document this declaration gives way to it, exactly as ``forwarded_runner
 (``startRun``, ``listRuns``, ``getRun``, ``listRunEvents``, ``appendRunEvents``, 2026-11-08 slice
 plan S3), then ``cancelRun``, ``listRunSteps``, the input and ledger operations,
 ``streamRunEvents`` (SSE), the pending actions, the run settings and the operator run caps; and
-phase 4's ``submitPendingActionForm``, a person's answer to a form step. The contract's two box rows
-marked *phase 4* (``getStepWork``, ``reportStepResult``) are left out. A path under
-``/v1/runs/`` that nothing declares is still forwarded, and ``oaf-orchestrator`` answers it.
+phase 4's ``submitPendingActionForm``, a person's answer to a form step; and the workspace's web
+access setting, ``getWebAccess`` and ``updateWebAccess`` (OpenAgenticFramework#55). The
+contract's two box rows marked *phase 4* (``getStepWork``, ``reportStepResult``) are left out. A
+path under ``/v1/runs/`` that nothing declares is still forwarded, and ``oaf-orchestrator``
+answers it.
 
 **Where each goes** (``ORCHESTRATOR_FORWARDS``): the run and pending-action collections and
-everything under them, and ``/v1/settings/runs``, for any signed-in caller; the two operator run-cap
+everything under them, ``/v1/settings/runs`` and ``/v1/settings/web-access``, for any signed-in
+caller; the two operator run-cap
 paths only for the installation operator with a recent second factor. The workspace one is a
 templated exact path, never a prefix, because M2's own ``/v1/operator/workspaces/…`` routes are the
 API's.
@@ -35,6 +38,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Header, Query, Response
 from oaf_kernel.contracts.m09_orchestrator import (
     DefinitionRef,
+    HostScope,
     LedgerDecision,
     LedgerEntry,
     LedgerState,
@@ -51,6 +55,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     RunSummary,
     Step,
     ToolPin,
+    WebAccessMode,
 )
 from oaf_kernel.errors import ApiError
 from oaf_kernel.pagination import Page
@@ -88,6 +93,8 @@ ORCHESTRATOR_OPERATIONS: tuple[tuple[str, str, str], ...] = (
     ("POST", "/pending-actions/{action_id}/submit", "submitPendingActionForm"),
     ("GET", "/settings/runs", "getRunSettings"),
     ("PUT", "/settings/runs", "updateRunSettings"),
+    ("GET", "/settings/web-access", "getWebAccess"),
+    ("PUT", "/settings/web-access", "updateWebAccess"),
     ("PUT", "/operator/workspaces/{workspace_id}/run-cap", "setWorkspaceRunCap"),
     ("PUT", "/operator/run-cap", "setDefaultRunCap"),
 )
@@ -106,6 +113,7 @@ ORCHESTRATOR_FORWARDS: tuple[
     ("/v1/pending-actions", "signed_in", None),
     ("/v1/pending-actions/", "signed_in", None),
     ("/v1/settings/runs", "signed_in", None),
+    ("/v1/settings/web-access", "signed_in", None),
     ("/v1/operator/run-cap", "operator", ("PUT",)),
     ("/v1/operator/workspaces/{workspace_id}/run-cap", "operator", ("PUT",)),
 )
@@ -300,6 +308,24 @@ class PendingActionComment(BaseModel):
     comment: str | None = None
 
 
+class PendingActionApproval(BaseModel):
+    """``approvePendingAction``'s body: ``{comment?, host_scope?}`` (OpenAgenticFramework#55).
+
+    Its own schema, so ``rejectPendingAction`` never advertises ``host_scope``."""
+
+    model_config = ConfigDict(extra="forbid", title="PendingActionApproval")
+
+    comment: str | None = None
+    host_scope: HostScope | None = Field(
+        default=None,
+        description=(
+            "Only when allowing a site on a `host_access` card: `once` allows it for this run "
+            "(the default), `always` also saves the site on the agent, so its later runs may "
+            "open it without asking. Anywhere else it is refused."
+        ),
+    )
+
+
 class PendingActionSubmit(BaseModel):
     """``submitPendingActionForm``'s body: ``{values, comment?}``. The values are checked against
     the action's ``form_schema`` by ``oaf-orchestrator`` (``pending_action.form_invalid``)."""
@@ -320,6 +346,23 @@ class RunSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", title="RunSettings")
 
     retention_days: int = Field(description="Days an ended run is kept, 1 to 365.")
+
+
+class WebAccessSettings(BaseModel):
+    """``getWebAccess`` and ``updateWebAccess`` (OpenAgenticFramework#55): which websites agents
+    may open in this workspace. Changed by an admin's session; ``oaf-orchestrator`` decides."""
+
+    model_config = ConfigDict(extra="forbid", title="WebAccessSettings")
+
+    mode: WebAccessMode = Field(
+        description=(
+            "`any_public`: any public website, without asking. `ask`: the sites listed on each "
+            "agent, and a new site pauses the run and asks a person. `listed_only`: only the "
+            "sites listed on each agent; anything else is refused, and nobody is asked (a "
+            "workspace that never chose reads this). `none`: no websites; connections with their "
+            "own credentials still work. Private and internal addresses are always blocked."
+        )
+    )
 
 
 class DefaultRunCap(BaseModel):
@@ -482,7 +525,7 @@ async def _get_pending_action(action_id: str) -> None:
     raise ApiError("platform.unavailable", status=503)
 
 
-async def _approve_pending_action(action_id: str, payload: PendingActionComment) -> None:
+async def _approve_pending_action(action_id: str, payload: PendingActionApproval) -> None:
     raise ApiError("platform.unavailable", status=503)
 
 
@@ -499,6 +542,14 @@ async def _get_run_settings() -> None:
 
 
 async def _update_run_settings(payload: RunSettings) -> None:
+    raise ApiError("platform.unavailable", status=503)
+
+
+async def _get_web_access() -> None:
+    raise ApiError("platform.unavailable", status=503)
+
+
+async def _update_web_access(payload: WebAccessSettings) -> None:
     raise ApiError("platform.unavailable", status=503)
 
 
@@ -539,6 +590,8 @@ _DECLARATIONS: dict[str, tuple[Any, type[BaseModel] | str | None, int]] = {
     "submitPendingActionForm": (_submit_pending_action_form, PendingAction, 200),
     "getRunSettings": (_get_run_settings, RunSettings, 200),
     "updateRunSettings": (_update_run_settings, RunSettings, 200),
+    "getWebAccess": (_get_web_access, WebAccessSettings, 200),
+    "updateWebAccess": (_update_web_access, WebAccessSettings, 200),
     "setWorkspaceRunCap": (_set_workspace_run_cap, WorkspaceRunCap, 200),
     "setDefaultRunCap": (_set_default_run_cap, DefaultRunCap, 200),
 }
