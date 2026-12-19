@@ -3571,7 +3571,8 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
     remaining spend) and ``runs.conversation_id`` (an assistant run's conversation), and 0004a
     (oaf-orchestrator#135) no definer: ``operation_ledger.proposed_call``, the arguments an
     approval was granted for, so a resumed box makes that call instead of asking the model again,
-    with the ``CHECK`` that keeps them only while the row is ``intended``.
+    with the ``CHECK`` that keeps them only while the row is ``intended``, and 0004f
+    (OpenAgenticFramework#55) the purge and A15 replaced in place for web access.
 
     **What this test does not establish.** It reads the checked-in artefact and nothing else, so it
     cannot say the artefact still matches the source it names: ``generated_from`` is asserted to be
@@ -3616,7 +3617,13 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
         "0004c_setting_answer",
         "0004d_change_risk",
         "0004e_run_release_generation",
+        "0004f_web_access",
     ], sorted(chain.revisions)
+    # 0004f (OpenAgenticFramework#55): web_access_settings, the runs' host columns and the
+    # host_access card; the purge and A15 replaced in place.
+    parents, web = chain.revisions["0004f_web_access"]
+    assert parents == ("0004e_run_release_generation",), parents
+    assert set(web) == {"m09_orchestrator.purge_tenant_rows(uuid)", "oaf.enqueue_due_waits()"}, web
     # 0004e (OpenAgenticFramework#33-#35): runs.release_generation and one new definer,
     # oaf.generations_in_use(), for M05's collection.
     parents, generation = chain.revisions["0004e_run_release_generation"]
@@ -4993,9 +5000,10 @@ def test_a15_is_owed_as_0003e_wrote_it_from_0003e_until_0003s(
     with 0003d's, which 0003e replaced. Both halves fail with ``replaces_earlier`` newest first,
     where 0003d answers for every database that has run it."""
     _publish_m09_with_a15_bodies(tmp_path)
-    assert {p.signature: p for p in MANIFEST.definers}[_A15].replaces == (
-        "m09_orchestrator/0003s_workflow_timer_waits"
-    )
+    # 0004f (OpenAgenticFramework#55) replaced it again after 0003w, so 0003s is an earlier step.
+    a15 = {p.signature: p for p in MANIFEST.definers}[_A15]
+    assert a15.replaces == "m09_orchestrator/0003w_workflow_children_events"
+    assert a15.replaces_earlier[-1] == "m09_orchestrator/0003s_workflow_timer_waits"
 
     _plant_a15_at(superuser, revision, _A15_BODY_0003E)
     assert _definer_findings(_findings(owner_conn), _A15) == []

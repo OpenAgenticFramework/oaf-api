@@ -1290,6 +1290,12 @@ M09_QUEUE_DEPTH_FOR_WORKER = "m09_orchestrator/0004b_queue_depth_for_worker"
 # ``oaf.generations_in_use()``, the generations live runs name, for M05's collection. Owned by
 # the fleet owner like A30, which gains ``SELECT (release_generation)`` on ``runs``.
 M09_RUN_RELEASE_GENERATION = "m09_orchestrator/0004e_run_release_generation"
+# OpenAgenticFramework#55 (0004f): web access. ``web_access_settings`` (the workspace's mode)
+# behind the tenant wall less a ``file_link`` from creation; four ``runs`` columns and the
+# ``host_access`` card on ``pending_actions``; the purge replaced in place to empty the new table;
+# and A15 replaced in place so a card's deadline rejects the card and records its host without
+# moving the run. Owner, grantee, configuration, volatility and result of both unchanged.
+M09_WEB_ACCESS = "m09_orchestrator/0004f_web_access"
 # oaf-triggers#16 (0004): M11's A76 replaced in place (dropped and created again: its result gains
 # ``subject_id``, the stopped watcher's id) and M11's A77, owned by its event-job role.
 M11_ALERT_READER = "m11_triggers/0004_watcher_alert_reader"
@@ -1748,6 +1754,17 @@ TABLES.update(
 TABLES["m15_assistant.workspace_settings"] = TablePin(
     policy=NO_DELEGATION_NO_JOB_NO_LINK_WALL, migration=M15_SETTINGS, phase=2
 )
+# OpenAgenticFramework#55: an agent's host grants. Every write refuses a delegation, a ``job`` and
+# a ``file_link``; reads are the tenant's less a ``file_link``, the read policy ``agent_versions``
+# has, so a trigger firing's ``job`` reads the grants of the agent it runs. The revision also
+# replaces M6's purge in place to empty the table (``_PURGE_AHEAD``).
+M06_HOST_GRANTS = "m06_agents/0020_host_grants"
+TABLES["m06_agents.host_grants"] = TablePin(
+    policy=NO_DELEGATION_NO_JOB_NO_LINK_WALL,
+    migration=M06_HOST_GRANTS,
+    phase=2,
+    read_policy=TENANT_WALL_NO_LINK,
+)
 # M8 (oaf-api#57, phase 4 Task 1): contract M08 section 1's tenant tables, shipped by this phase 2
 # release ahead of their phase as M6's phase 3 tables were, and pinned at phase 2 from their one
 # revision (which also writes the module's purge, so the module lands at phase 2 with it). Every
@@ -2029,6 +2046,14 @@ TABLES["m09_orchestrator.run_inputs"] = TablePin(
 # API login and to the worker's (each records the steps it runs), SELECT and DELETE to the purge
 # owner. Taken out of ``PHASE2_TABLES`` below: it lands ahead of 0004.
 TABLES["m09_orchestrator.steps"] = TablePin(policy=TENANT_WALL_NO_LINK, migration=M09_STEPS)
+# M9's 0004f (OpenAgenticFramework#55): ``web_access_settings``, ENABLE + FORCE with the one
+# wall, created on the ``file_link``-refusing wall, so no ``policy_before``/``policy_by`` pair.
+# The tenant's wall: every credential that starts a run reads the mode at the start (a session, an
+# API key, a run starting a child, a trigger's job). SELECT, INSERT and UPDATE to the API login,
+# SELECT to the worker's, SELECT and DELETE to the purge owner.
+TABLES["m09_orchestrator.web_access_settings"] = TablePin(
+    policy=TENANT_WALL_NO_LINK, migration=M09_WEB_ACCESS
+)
 # Phase 2 tenant tables (oaf-api#25): M09, M10 (``boxes``, ``box_routes``, ``outbox``; the
 # remote-runner tables stay phase 6), M11 (less phase 4's ``email_addresses``) and M18, section 1
 # of each contract. Each is owed only once its module has landed at phase 2 (``PHASE_HEADS``)
@@ -2816,14 +2841,16 @@ _PURGE_REPLACED_EARLIER = {
 # at: pinned at phase 1 from there. ``PURGING_MODULES`` keeps the module's own phase, which is what
 # the grace-end purge's fail-closed rule reads for a database that has not reached that revision.
 # m09_orchestrator's purge lands at 0003c, ahead of its phase 2 landing (oaf-api#372).
-_PURGE_EARLY = {"m09_orchestrator": M09_STEPS}
+# Replaced in place again by 0004f (OpenAgenticFramework#55) to empty ``web_access_settings``.
+_PURGE_EARLY = {"m09_orchestrator": M09_WEB_ACCESS}
 # M5's and M6's purges, shipped by this phase 2 release ahead of their phase 3 (oaf-api#372): pinned
 # at phase 2 from their revision. Each revision also grants EXECUTE to the files-maintenance login
 # (a phase 2 role), so that grantee is owed with the function rather than through
 # ``granted_later``, which refuses a grant at the creating revision itself.
 _PURGE_AHEAD = {
     "m05_tools": M05_API_CATALOGUE,
-    "m06_agents": M06_DEFINERS,
+    # OpenAgenticFramework#55: replaced in place by M06_HOST_GRANTS to empty host_grants.
+    "m06_agents": M06_HOST_GRANTS,
     # oaf-api#52: M15's purge lands with its tables, ahead of phase 3, granted to both callers in
     # the revision that creates it.
     # OpenAgenticFramework#572: replaced in place by M15_SETTINGS to empty workspace_settings.
@@ -2834,35 +2861,42 @@ _PURGE_AHEAD = {
 # M5's was replaced in place by ``M05_DEFINERS`` to empty the module's phase 3 tables (oaf-api#39),
 # and again by ``M05_OPENAPI`` to empty the OpenAPI tables (oaf-api#66): owed as ``M05_DEFINERS``
 # wrote it until that revision has run, and as ``M05_PURGE`` wrote it before that.
-# M6's was replaced in place by ``M06_DEFINERS`` to empty the module's phase 3 tables (oaf-api#45):
-# owed as ``M06_PURGE`` wrote it until that revision has run (``_PURGE_EARLY_REPLACES``).
+# M6's was replaced in place by ``M06_DEFINERS`` to empty the module's phase 3 tables (oaf-api#45),
+# and again by ``M06_HOST_GRANTS`` to empty the host grants (OpenAgenticFramework#55): owed as
+# ``M06_DEFINERS`` wrote it until that revision has run, and as ``M06_PURGE`` wrote it before that.
 # The phase 2 modules whose landing writes a purge granted to the files-maintenance login in the
 # same revision that creates it (oaf-triggers#1): pinned at that revision with both grantees, and
 # no ``granted_later``, which refuses a grant at the creating revision itself.
 _PURGE_WITH_FILES_MAINTENANCE = {"m11_triggers": M11_DEFINERS}
 # The early purges a later revision replaced in place, and the revision that first created each:
-# a database before the replacement owes that revision's body (oaf-orchestrator#9: 0003r adds
-# ``steps`` to the purge 0003n replaced).
+# a database before the replacement owes that revision's body (OpenAgenticFramework#55: 0004f
+# adds ``web_access_settings`` to the purge 0003r replaced).
 _PURGE_EARLY_REPLACES = {
-    "m09_orchestrator": M09_LONG_LIVED,
+    "m09_orchestrator": M09_STEPS,
     "m05_tools": M05_OPENAPI,
-    "m06_agents": M06_PURGE,
+    "m06_agents": M06_DEFINERS,
     "m15_assistant": M15_DEFINERS,
 }
-# And the replacements before that, oldest first (``DefinerPin.replaces_earlier``): 0003n replaced
-# 0003l's body (oaf-orchestrator#7), which replaced 0003e's (oaf-orchestrator#60), which replaced
-# 0003d's (oaf-orchestrator#2), which replaced 0003c's (oaf-orchestrator#3).
+# And the replacements before that, oldest first (``DefinerPin.replaces_earlier``): 0003r replaced
+# 0003n's body (oaf-orchestrator#9), which replaced 0003l's (oaf-orchestrator#7), which replaced
+# 0003e's (oaf-orchestrator#60), which replaced 0003d's (oaf-orchestrator#2), which replaced
+# 0003c's (oaf-orchestrator#3).
 _PURGE_EARLY_REPLACES_EARLIER = {
     "m09_orchestrator": (
         M09_LIFECYCLE_PURGE_QUEUE,
         M09_PENDING_ACTIONS,
         M09_LEDGER_CHILD_WAITS,
         M09_RUN_SETTINGS,
+        M09_LONG_LIVED,
     ),
     # M5's: ``M05_PURGE`` wrote it, ``M05_DEFINERS`` replaced it for the phase 3 tables
     # (oaf-api#39), and ``M05_OPENAPI`` replaced it again for the OpenAPI tables (oaf-api#66).
     # And ``M05_API_CATALOGUE`` again for the catalogue's tables (OpenAgenticFramework#598).
     "m05_tools": (M05_PURGE, M05_DEFINERS),
+    # M6's: ``M06_PURGE`` wrote it, ``M06_DEFINERS`` replaced it for the phase 3 tables
+    # (oaf-api#45), and ``M06_HOST_GRANTS`` replaced it again for the host grants
+    # (OpenAgenticFramework#55).
+    "m06_agents": (M06_PURGE,),
 }
 # The later-phase modules whose purge_tenant_rows a module task has created, and its revision: the
 # ``<module>/phase<N>`` placeholder replaced by the real name.
@@ -5103,18 +5137,20 @@ DEFINERS: tuple[DefinerPin, ...] = (
     # children. Still active tenants only, still the worker's login alone. Replaced in place
     # again at 0003s (oaf-orchestrator#10) to wake each due ``timer`` wait of a workflow run once,
     # and at 0003w (oaf-orchestrator#10) so that a child wait a workflow frontier wrote resumes
-    # its parent at once; owner, grantee, configuration, volatility and result unchanged. A
-    # database before 0003w owes 0003s's body, one before 0003s owes 0003e's, and one before
-    # 0003e owes 0003d's.
+    # its parent at once; owner, grantee, configuration, volatility and result unchanged. And
+    # at 0004f (OpenAgenticFramework#55): a ``host_access`` card past its deadline is rejected and
+    # its host recorded in ``runs.denied_hosts``, and it never moves its run. A database before
+    # 0004f owes 0003w's body, one before 0003w owes 0003s's, one before 0003s owes 0003e's, and
+    # one before 0003e owes 0003d's.
     _pin(
         "oaf.enqueue_due_waits()",
         M09_DEFINER,
         {WORKER},
         "v",
         1,
-        M09_CHILDREN_EVENTS,
-        replaces=M09_TIMER_WAITS,
-        replaces_earlier=(M09_PENDING_ACTIONS, M09_LEDGER_CHILD_WAITS),
+        M09_WEB_ACCESS,
+        replaces=M09_CHILDREN_EVENTS,
+        replaces_earlier=(M09_PENDING_ACTIONS, M09_LEDGER_CHILD_WAITS, M09_TIMER_WAITS),
         result="integer",
     ),  # A15
     # oaf-orchestrator#93 (0003t): one pending action's tenant, its own status word, whether its

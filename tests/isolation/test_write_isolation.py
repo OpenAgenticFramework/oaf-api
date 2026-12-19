@@ -2020,6 +2020,66 @@ async def _delete_agent_note(
     )
 
 
+# ------------------------------------------------------- M6's host grants (OpenAgenticFramework#55)
+
+AGENT_HOST_GRANT = "/v1/agents/{agent_id}/host-grants/{host}"
+
+
+def _host_grant(world: World, owner: Tenant, agent_id: str) -> str:
+    """A fresh grant of ``owner``'s agent, planted as the cluster administrator; its host."""
+    host = f"g{uuid.uuid4().hex[:12]}.example.test"
+    world.su.execute(
+        "INSERT INTO m06_agents.host_grants (tenant_id, agent_id, host, granted_by, from_run_id) "
+        "VALUES (%s, %s, %s, 'usr_' || md5('planted'), 'run_planted')",
+        (owner.uuid, _uuid_of(agent_id), host),
+    )
+    return host
+
+
+def _host_granted(world: World, agent_id: str, host: str) -> bool:
+    row = world.su.execute(
+        "SELECT count(*) FROM m06_agents.host_grants WHERE agent_id = %s AND host = %s",
+        (_uuid_of(agent_id), host),
+    ).fetchone()
+    return bool(row and row[0])
+
+
+async def _revoke_host_grant(
+    world: World, me: Tenant, them: Tenant, method: str, template: str
+) -> Setup:
+    """The victim's agent, with a grant of the host asked for, answers ``agent.not_found`` and
+    keeps the grant. ``host`` is a site name, not an id, so it is no second target. The control
+    revokes a fresh grant of the caller's own agent."""
+    theirs, name = _agent_of(world, them)
+    mine, _ = _agent_of(world, me)
+    their_host = _host_grant(world, them, theirs)
+
+    def own() -> dict[str, str]:
+        return {"agent_id": mine, "host": _host_grant(world, me, mine)}
+
+    return Setup(
+        mine={"agent_id": mine, "host": their_host},
+        targets=(
+            Target(
+                "their agent_id",
+                {"agent_id": theirs, "host": their_host},
+                tuple((label, {"agent_id": value}) for label, value in _absent_ids("agt", them)),
+                (404, "agent.not_found"),
+            ),
+        ),
+        body=None,
+        control=_expect(
+            method,
+            template,
+            204,
+            own,
+            None,
+            lambda p: not _host_granted(world, p["agent_id"], p["host"]),
+        ),
+        secrets={"agent id": theirs, "agent name": name},
+    )
+
+
 # ----------------------------------------------------------- M6's knowledge writes (oaf-api#49)
 
 KNOWLEDGE_SOURCES = AGENT + "/knowledge/sources"
@@ -3818,6 +3878,7 @@ CASES: dict[Key, Case] = {
     ("POST", THREAD_MESSAGES): Case("appendThreadMessages", _append_thread_messages),
     ("POST", AGENT_NOTES): Case("saveAgentNote", _save_agent_note),
     ("DELETE", AGENT_NOTE): Case("deleteAgentNote", _delete_agent_note),
+    ("DELETE", AGENT_HOST_GRANT): Case("revokeAgentHostGrant", _revoke_host_grant),
     ("POST", KNOWLEDGE_SOURCES): Case("addKnowledgeSource", _knowledge_case("add")),
     ("DELETE", KNOWLEDGE_SOURCE): Case("removeKnowledgeSource", _knowledge_case("remove")),
     ("POST", KNOWLEDGE_SET + "/search"): Case("searchKnowledge", _knowledge_case("search")),

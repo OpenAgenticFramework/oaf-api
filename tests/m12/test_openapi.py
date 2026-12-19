@@ -97,6 +97,8 @@ M09_PUBLIC_OPERATIONS: tuple[tuple[str, str, str], ...] = (
     ("POST", "/pending-actions/{action_id}/submit", "submitPendingActionForm"),
     ("GET", "/settings/runs", "getRunSettings"),
     ("PUT", "/settings/runs", "updateRunSettings"),
+    ("GET", "/settings/web-access", "getWebAccess"),
+    ("PUT", "/settings/web-access", "updateWebAccess"),
     ("PUT", "/operator/workspaces/{workspace_id}/run-cap", "setWorkspaceRunCap"),
     ("PUT", "/operator/run-cap", "setDefaultRunCap"),
 )
@@ -625,3 +627,31 @@ def test_the_operations_page_still_withholds_the_call(document: dict) -> None:
     ref = item["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
     entry = document["components"]["schemas"][ref.rsplit("/", 1)[-1]]
     assert "proposed_call" in entry["properties"], sorted(entry["properties"])
+
+
+def test_web_access_mode_is_required_and_closed(document: dict) -> None:  # type: ignore[type-arg]
+    """OpenAgenticFramework#55: no default, so a generated client never sends a mode it was not
+    given, and only the four modes."""
+    schema = document["components"]["schemas"]["WebAccessSettings"]
+    assert schema["required"] == ["mode"]
+    mode = schema["properties"]["mode"]
+    assert "default" not in mode
+    assert sorted(mode["enum"]) == ["any_public", "ask", "listed_only", "none"]
+    for method in ("get", "put"):
+        operation = document["paths"]["/v1/settings/web-access"][method]
+        answer = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        assert answer == {"$ref": "#/components/schemas/WebAccessSettings"}, method
+
+
+def _body_schema(document: dict, path: str) -> dict:  # type: ignore[type-arg]
+    ref = document["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    return document["components"]["schemas"][ref["$ref"].rsplit("/", 1)[-1]]  # type: ignore[no-any-return]
+
+
+def test_approve_takes_a_host_scope_and_reject_does_not(document: dict) -> None:  # type: ignore[type-arg]
+    approve = _body_schema(document, "/v1/pending-actions/{action_id}/approve")
+    reject = _body_schema(document, "/v1/pending-actions/{action_id}/reject")
+    scope = approve["properties"]["host_scope"]
+    enum = next(option["enum"] for option in scope["anyOf"] if "enum" in option)
+    assert sorted(enum) == ["always", "once"]
+    assert "host_scope" not in reject["properties"]

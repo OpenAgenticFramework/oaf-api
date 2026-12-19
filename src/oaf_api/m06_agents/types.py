@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal
 from oaf_kernel.contracts.m06_agents import (
     AgentEngineSettings,
     FrozenAgent,
+    HostGrant,
     Note,
     NotesScope,
     Thread,
@@ -407,6 +408,15 @@ class AgentVersionSummary(BaseModel):
     #: The newest candidate ``migrateAgentGeneration`` froze from this version, or null. Always
     #: null for a delegation, which ``listAgentTestResults`` does not admit either.
     migration_candidate: MigrationCandidate | None = None
+
+
+class HostGrantList(BaseModel):
+    """``listAgentHostGrants``' response (OpenAgenticFramework#55): every grant of the agent,
+    oldest first. Not paged: one row per site, and the agent's page shows them all."""
+
+    model_config = ConfigDict(title="HostGrantList")
+
+    items: list[HostGrant]
 
 
 class AgentVersionPage(BaseModel):

@@ -336,6 +336,12 @@ PLANTS: dict[str, str] = {
         "VALUES (%(t)s, %(u1)s, 'agents.agent.created', 'user', 'usr_planted', "
         "jsonb_build_object('marker', %(marker)s::text))"
     ),
+    # OpenAgenticFramework#55: a host grant of the planted agent, the marker in its host.
+    "m06_agents.host_grants": (
+        "INSERT INTO m06_agents.host_grants (tenant_id, agent_id, host, granted_by, from_run_id) "
+        "VALUES (%(t)s, %(u5)s, lower(%(marker)s) || '.example.test', 'usr_' || repeat('0', 32), "
+        "'run_planted')"
+    ),
     # M5 (slice 2's S12, oaf-api#307). Planted with this tenant's real sealed secret as its handle
     # (``%(secret)s``), so a read or a delete that crossed the wall would reach M3's row too, and
     # with the marker in both its name and its repository, so an answer carrying either is caught.

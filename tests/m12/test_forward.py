@@ -330,6 +330,9 @@ def test_runs_paths_forwarded_to_orchestrator(s: Setup) -> None:
         ("POST", f"/v1/pending-actions/{action}/submit", {"values": {"name": "Ada"}}),
         ("GET", "/v1/settings/runs", None),
         ("PUT", "/v1/settings/runs", {"retention_days": 30}),
+        # OpenAgenticFramework#55: the workspace's web access setting, M9's.
+        ("GET", "/v1/settings/web-access", None),
+        ("PUT", "/v1/settings/web-access", {"mode": "ask"}),
     ):
         reply = s.client.request(method, path, headers=bearer, json=body)
         assert (path, reply.status_code) == (path, 200), reply.text
@@ -352,7 +355,12 @@ def test_runs_paths_forwarded_to_orchestrator(s: Setup) -> None:
 
     # Every collection refuses an unauthenticated caller in front, as /v1/runs does.
     count = len(s.upstreams.seen)
-    for path in ("/v1/pending-actions", f"/v1/pending-actions/{action}", "/v1/settings/runs"):
+    for path in (
+        "/v1/pending-actions",
+        f"/v1/pending-actions/{action}",
+        "/v1/settings/runs",
+        "/v1/settings/web-access",
+    ):
         refused = s.client.get(path)
         assert (path, refused.status_code, refused.json()["error"]["code"]) == (
             path,
@@ -370,6 +378,8 @@ def test_runs_paths_forwarded_to_orchestrator(s: Setup) -> None:
         "/v1/settings",
         "/v1/settings/runs/x",
         "/v1/settings/runsx",
+        "/v1/settings/web-accessx",
+        "/v1/settings/web-access/x",
     ):
         s.client.get(path, headers=bearer)
     assert len(s.upstreams.seen) == count

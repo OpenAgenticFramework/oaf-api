@@ -426,6 +426,8 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     "listPendingActions": 404,
     "getPendingAction": 404,
     "getRunSettings": 404,
+    # The workspace's web access mode (OpenAgenticFramework#55), M09's; forwards are off. No id.
+    "getWebAccess": 404,
     # M11's trigger reads (oaf-api#32), served by oaf-triggers; forwards are off. All three take
     # a tenant-scoped id whose per-operation assertion is oaf-triggers' suite's
     # (FORWARDED_TENANT_SCOPED_ID_GETS).
@@ -460,6 +462,9 @@ EXPECTED_STATUS: dict[str, int | dict[str, int]] = {
     # M6's notes read (oaf-api#50): the victim's tenant id as its agent_id is no agent of the
     # caller's (agent.not_found).
     "listAgentNotes": 404,
+    # M6's host grants (OpenAgenticFramework#55): the victim's tenant id as its agent_id is no
+    # agent of the caller's (agent.not_found).
+    "listAgentHostGrants": 404,
     # M6's knowledge (oaf-api#49): getAgentKnowledge took the victim's tenant id as its agent_id
     # (agent.not_found); its own test names the other tenant's real agent below.
     "getAgentKnowledge": 404,
@@ -671,6 +676,7 @@ TENANT_SCOPED_ID_GETS: dict[str, str] = {
     "listAgentTestResults": "test_the_other_tenants_agent_has_no_tests_or_results_to_list",
     "listThreadMessages": "test_the_other_tenants_thread_answers_as_a_thread_that_does_not_exist",
     "listAgentNotes": "test_the_other_tenants_agent_has_no_notes_to_list",
+    "listAgentHostGrants": "test_the_other_tenants_agent_has_no_host_grants_to_list",
     "getConnection": (
         "test_the_other_tenants_connection_answers_as_a_connection_that_does_not_exist"
     ),
@@ -966,8 +972,12 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # Plus getTwoFactorStatus and cancelTwoFactorEnrollment, served by oaf-auth like the
     # two-factor three: a GET (row above) and a DELETE, neither taking an id; both act on the
     # presenting session's own user.
-    assert len(every) == 337, sorted(every)
-    assert len(operations("get")) == 128, [o.operation_id for o in operations("get")]
+    # Plus web access (OpenAgenticFramework#55): listAgentHostGrants, a GET taking an agent id
+    # with its own test below; revokeAgentHostGrant, a DELETE taking an agent id, with a case in
+    # the write suite; and M09's getWebAccess and updateWebAccess, a GET (row above) and a PUT,
+    # neither taking an id.
+    assert len(every) == 341, sorted(every)
+    assert len(operations("get")) == 130, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation
     # still declares. An exemption for something that no longer exists is an exemption nobody will
@@ -2244,6 +2254,44 @@ async def test_the_other_tenants_agent_has_no_notes_to_list(world: World, caller
         ),
         (404, "agent.not_found"),
         {**them.planted_values, "agent id": theirs, "agent name": their_name},
+    )
+
+
+@pytest.mark.parametrize("caller", ["a", "b"])
+async def test_the_other_tenants_agent_has_no_host_grants_to_list(
+    world: World, caller: str
+) -> None:
+    """``listAgentHostGrants`` naming the other tenant's real agent answers as an agent that does
+    not exist, and carries neither the agent nor a host it was granted (OpenAgenticFramework#55)."""
+    me: Tenant = getattr(world, caller)
+    them = world.other(me)
+    theirs, their_name = _agent_of(world, them)
+    mine, _ = _agent_of(world, me)
+    their_host = f"g{uuid.uuid4().hex[:12]}.example.test"
+    world.su.execute(
+        "INSERT INTO m06_agents.host_grants (tenant_id, agent_id, host, granted_by, from_run_id) "
+        "VALUES (%s, %s, %s, 'usr_' || md5('planted'), 'run_planted')",
+        (them.uuid, to_uuid(theirs, "agt"), their_host),
+    )
+    await _same_as_nothing(
+        world,
+        caller,
+        "listAgentHostGrants",
+        lambda agent: f"/v1/agents/{agent}/host-grants",
+        theirs,
+        mine,
+        (
+            ("missing", new_id("agt")),
+            ("malformed", "not-an-agent-id"),
+            ("their workspace", them.tenant_id),
+        ),
+        (404, "agent.not_found"),
+        {
+            **them.planted_values,
+            "agent id": theirs,
+            "agent name": their_name,
+            "granted host": their_host,
+        },
     )
 
 

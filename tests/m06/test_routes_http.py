@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 import httpx2 as httpx
 from fastapi import FastAPI
 from oaf_kernel.context import TenantContext, current_context
+from oaf_kernel.contracts.m06_agents import HostGrantCreate
 from oaf_kernel.errors import install_error_handler
 from oaf_kernel.ids import new_id
 
@@ -150,3 +151,52 @@ async def test_the_engine_catalogue_and_an_avatar_over_http(harness: RealAgentsH
         )
     assert refused.status_code == 404
     assert refused.json()["error"]["code"] == "file.not_found"
+
+
+# --- host grants (OpenAgenticFramework#55) ---------------------------------------------------
+
+
+async def _granted(harness: RealAgentsHarness) -> tuple[TenantContext, str]:
+    owner = await harness.context("t1", "session", "owner")
+    agent = await harness.service.create_agent(owner, "Feed", None)
+    await harness.service.add_host_grant(
+        owner, HostGrantCreate(agent_id=agent.id, host="mistral.ai", from_run_id="run_1")
+    )
+    return owner, agent.id
+
+
+async def test_list_host_grants_route(harness: RealAgentsHarness) -> None:
+    owner, agent = await _granted(harness)
+    async with _http(harness, owner) as http:
+        listed = await http.get(f"/v1/agents/{agent}/host-grants")
+    assert listed.status_code == 200, listed.text
+    [item] = listed.json()["items"]
+    assert set(item) == {"agent_id", "host", "granted_by", "granted_at", "from_run_id"}
+    assert (item["agent_id"], item["host"], item["from_run_id"]) == (agent, "mistral.ai", "run_1")
+    assert item["granted_by"] == {"kind": "user", "id": owner.actor.id}
+
+
+async def test_revoke_host_grant_route(harness: RealAgentsHarness) -> None:
+    owner, agent = await _granted(harness)
+    async with _http(harness, owner) as http:
+        removed = await http.delete(f"/v1/agents/{agent}/host-grants/mistral.ai")
+        again = await http.delete(f"/v1/agents/{agent}/host-grants/mistral.ai")
+        upper = await http.delete(f"/v1/agents/{agent}/host-grants/Mistral.AI")
+    assert (removed.status_code, removed.content) == (204, b"")
+    assert (again.status_code, again.json()["error"]["code"]) == (
+        404,
+        "agent.host_grant_not_found",
+    )
+    assert (upper.status_code, upper.json()["error"]["code"]) == (400, "request.validation")
+
+
+async def test_a_reader_cannot_revoke_over_http(harness: RealAgentsHarness) -> None:
+    """Review focus 4, over the route: 403 and the grant is still listed."""
+    owner, agent = await _granted(harness)
+    reader = await harness.context("t1", "session", "operator")
+    harness.share_agent(reader, agent)
+    async with _http(harness, reader) as http:
+        refused = await http.delete(f"/v1/agents/{agent}/host-grants/mistral.ai")
+        listed = await http.get(f"/v1/agents/{agent}/host-grants")
+    assert (refused.status_code, refused.json()["error"]["code"]) == (403, "auth.forbidden")
+    assert [g["host"] for g in listed.json()["items"]] == ["mistral.ai"]
