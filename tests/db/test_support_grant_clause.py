@@ -554,6 +554,9 @@ CREATED_ON_THE_REFUSING_WALL = frozenset(
         "m06_agents.knowledge_chunks",
         "m06_agents.notes",
         "m06_agents.agent_tests",
+        # OpenAgenticFramework#55: an agent's host grants, created on the wall that also refuses
+        # the job, with the read policy ``agent_versions`` has.
+        "m06_agents.host_grants",
         # M15 (oaf-api#52): created on the refusing wall; no section 3 operation admits a
         # delegation. ``conversations`` and ``outbox`` admit the job, the rest refuse it too.
         "m15_assistant.conversations",
@@ -694,6 +697,9 @@ def test_the_tenant_tables_left_on_the_plain_wall_are_the_decided_ones() -> None
         "m06_agents.agents",
         "m06_agents.agent_versions",
         "m06_agents.edit_locks",
+        # OpenAgenticFramework#55: whoever may read a version may read its agent's grants (the
+        # firing job among them); only a session or a key writes one, through the service.
+        "m06_agents.host_grants",
         # M8 (oaf-api#57): section 3 admits a delegation to listWorkflows, getWorkflow and the two
         # version reads, and to no write; getWorkflow shows the lock.
         "m08_workflows.workflows",

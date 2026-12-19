@@ -17,7 +17,10 @@ What is measured here, as the roles that really reach each object:
   queue through A92;
 * a published version is never deleted, so its key never holds other content; a knowledge chunk
   names a source its set recorded, of the set's tenant and agent; no foreign key leaves the schema;
-* ``oaf_app`` can call neither A76 nor A77: both reach every tenant's events.
+* ``oaf_app`` can call neither A76 nor A77: both reach every tenant's events;
+* ``host_grants`` (OpenAgenticFramework#55) holds one row per agent and host, a plain lowercase
+  host only, behind the tenant's wall; a ``job`` reads it (a scheduled run gets its grants) and
+  writes none, and the API login never rewrites a grant.
 """
 
 import hashlib
@@ -41,7 +44,7 @@ SCOPE = "SELECT set_config('app.credential_hash', %s, true), set_config('app.ten
 SCHEMA = "m06_agents"
 # Section 1: what a job may read, and of those what it may write.
 JOB_READS = frozenset(
-    {"agents", "agent_versions", "agent_test_results", "knowledge_sets", "outbox"}
+    {"agents", "agent_versions", "agent_test_results", "knowledge_sets", "outbox", "host_grants"}
 )
 JOB_WRITES = frozenset({"agent_test_results", "knowledge_sets", "outbox"})
 TENANT_TABLES = frozenset(
@@ -61,6 +64,7 @@ TENANT_TABLES = frozenset(
         "agent_tests",
         "agent_test_results",
         "outbox",
+        "host_grants",
     }
 )
 # The two tables whose rows the immutability trigger refuses to rewrite, for anyone.
@@ -160,7 +164,7 @@ def test_job_credential_admitted_only_on_listed_tables(superuser: psycopg.Connec
     reads, writes = reach(job)
     assert {t for t, n in reads.items() if n > 0} == JOB_READS, reads
     assert {t for t, n in writes.items() if n != 0} == JOB_WRITES, writes
-    # And only the tenant's own: one row of each in the five it reads (OTHER's are not seen).
+    # And only the tenant's own: one row of each in the six it reads (OTHER's are not seen).
     assert {t: reads[t] for t in JOB_READS} == dict.fromkeys(JOB_READS, 1), reads
 
 
@@ -486,3 +490,80 @@ def test_no_foreign_key_leaves_the_schema(superuser: psycopg.Connection) -> None
     assert rows and all(
         a.startswith(f"{SCHEMA}.") and b.startswith(f"{SCHEMA}.") for a, b in rows
     ), rows
+
+
+# --- host grants (OpenAgenticFramework#55) --------------------------------------------------------
+
+GRANTER = "usr_" + "0" * 32
+INSERT_GRANT = (
+    "INSERT INTO m06_agents.host_grants (tenant_id, agent_id, host, granted_by, from_run_id) "
+    "VALUES (%s, %s, %s, %s, 'run_1')"
+)
+
+
+def test_host_grants_is_one_row_per_agent_and_host(superuser: psycopg.Connection) -> None:
+    agent = seed_m06(superuser, TENANT)["agent"]
+    superuser.execute(INSERT_GRANT, (TENANT, agent, "mistral.ai", GRANTER))
+    with pytest.raises(errors.UniqueViolation):
+        superuser.execute(INSERT_GRANT, (TENANT, agent, "mistral.ai", GRANTER))
+
+
+def test_host_grants_refuses_a_host_that_is_not_lowercase(superuser: psycopg.Connection) -> None:
+    agent = seed_m06(superuser, TENANT)["agent"]
+    with pytest.raises(errors.CheckViolation):
+        superuser.execute(INSERT_GRANT, (TENANT, agent, "Mistral.ai", GRANTER))
+
+
+def _as_app(
+    install: Install, fresh_db: str, credential: str, tenant: uuid.UUID = TENANT
+) -> psycopg.Connection:
+    app = psycopg.connect(install.url("oaf_app", fresh_db))
+    app.execute(SCOPE, (credential, str(tenant)))
+    return app
+
+
+def test_host_grants_wall_hides_another_tenants_rows(
+    superuser: psycopg.Connection, install: Install, fresh_db: str
+) -> None:
+    """Review focus 5: a row of tenant A is invisible to a session of B, and B cannot write one
+    naming A."""
+    agent = seed_m06(superuser, TENANT)["agent"]
+    seed_m06(superuser, OTHER)
+    superuser.execute(INSERT_GRANT, (TENANT, agent, "a.example.test", GRANTER))
+    session = _credential(superuser, "session", OTHER)
+    with _as_app(install, fresh_db, session, OTHER) as app:
+        assert app.execute(
+            "SELECT count(*) FROM m06_agents.host_grants WHERE tenant_id = %s", (TENANT,)
+        ).fetchone() == (0,)
+        with pytest.raises(errors.InsufficientPrivilege, match="row-level security"):
+            app.execute(INSERT_GRANT, (TENANT, agent, "b.example.test", GRANTER))
+
+
+def test_a_job_reads_host_grants_and_writes_none(
+    superuser: psycopg.Connection, install: Install, fresh_db: str
+) -> None:
+    """Review focus 1: a trigger firing's ``job`` reads the tenant's grants, so a scheduled run
+    gets its granted hosts, and can neither add nor remove one."""
+    agent = seed_m06(superuser, TENANT)["agent"]
+    seed_m06(superuser, OTHER)
+    job = _credential(superuser, "job")
+    with _as_app(install, fresh_db, job) as app:
+        hosts = app.execute("SELECT host FROM m06_agents.host_grants ORDER BY host").fetchall()
+        assert len(hosts) == 1, hosts
+        with pytest.raises(errors.InsufficientPrivilege, match="row-level security"):
+            app.execute(INSERT_GRANT, (TENANT, agent, "c.example.test", GRANTER))
+    with _as_app(install, fresh_db, job) as app:
+        assert app.execute("DELETE FROM m06_agents.host_grants").rowcount == 0
+    assert superuser.execute(
+        "SELECT count(*) FROM m06_agents.host_grants WHERE tenant_id = %s", (TENANT,)
+    ).fetchone() == (1,)
+
+
+def test_the_app_login_cannot_update_a_grant(
+    superuser: psycopg.Connection, install: Install, fresh_db: str
+) -> None:
+    seed_m06(superuser, TENANT)
+    session = _credential(superuser, "session")
+    with _as_app(install, fresh_db, session) as app:
+        with pytest.raises(errors.InsufficientPrivilege, match="permission denied for table"):
+            app.execute("UPDATE m06_agents.host_grants SET from_run_id = 'run_2'")

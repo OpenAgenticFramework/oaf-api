@@ -1748,6 +1748,17 @@ TABLES.update(
 TABLES["m15_assistant.workspace_settings"] = TablePin(
     policy=NO_DELEGATION_NO_JOB_NO_LINK_WALL, migration=M15_SETTINGS, phase=2
 )
+# OpenAgenticFramework#55: an agent's host grants. Every write refuses a delegation, a ``job`` and
+# a ``file_link``; reads are the tenant's less a ``file_link``, the read policy ``agent_versions``
+# has, so a trigger firing's ``job`` reads the grants of the agent it runs. The revision also
+# replaces M6's purge in place to empty the table (``_PURGE_AHEAD``).
+M06_HOST_GRANTS = "m06_agents/0020_host_grants"
+TABLES["m06_agents.host_grants"] = TablePin(
+    policy=NO_DELEGATION_NO_JOB_NO_LINK_WALL,
+    migration=M06_HOST_GRANTS,
+    phase=2,
+    read_policy=TENANT_WALL_NO_LINK,
+)
 # M8 (oaf-api#57, phase 4 Task 1): contract M08 section 1's tenant tables, shipped by this phase 2
 # release ahead of their phase as M6's phase 3 tables were, and pinned at phase 2 from their one
 # revision (which also writes the module's purge, so the module lands at phase 2 with it). Every
@@ -2823,7 +2834,8 @@ _PURGE_EARLY = {"m09_orchestrator": M09_STEPS}
 # ``granted_later``, which refuses a grant at the creating revision itself.
 _PURGE_AHEAD = {
     "m05_tools": M05_API_CATALOGUE,
-    "m06_agents": M06_DEFINERS,
+    # OpenAgenticFramework#55: replaced in place by M06_HOST_GRANTS to empty host_grants.
+    "m06_agents": M06_HOST_GRANTS,
     # oaf-api#52: M15's purge lands with its tables, ahead of phase 3, granted to both callers in
     # the revision that creates it.
     # OpenAgenticFramework#572: replaced in place by M15_SETTINGS to empty workspace_settings.
@@ -2834,8 +2846,9 @@ _PURGE_AHEAD = {
 # M5's was replaced in place by ``M05_DEFINERS`` to empty the module's phase 3 tables (oaf-api#39),
 # and again by ``M05_OPENAPI`` to empty the OpenAPI tables (oaf-api#66): owed as ``M05_DEFINERS``
 # wrote it until that revision has run, and as ``M05_PURGE`` wrote it before that.
-# M6's was replaced in place by ``M06_DEFINERS`` to empty the module's phase 3 tables (oaf-api#45):
-# owed as ``M06_PURGE`` wrote it until that revision has run (``_PURGE_EARLY_REPLACES``).
+# M6's was replaced in place by ``M06_DEFINERS`` to empty the module's phase 3 tables (oaf-api#45),
+# and again by ``M06_HOST_GRANTS`` to empty the host grants (OpenAgenticFramework#55): owed as
+# ``M06_DEFINERS`` wrote it until that revision has run, and as ``M06_PURGE`` wrote it before that.
 # The phase 2 modules whose landing writes a purge granted to the files-maintenance login in the
 # same revision that creates it (oaf-triggers#1): pinned at that revision with both grantees, and
 # no ``granted_later``, which refuses a grant at the creating revision itself.
@@ -2846,7 +2859,7 @@ _PURGE_WITH_FILES_MAINTENANCE = {"m11_triggers": M11_DEFINERS}
 _PURGE_EARLY_REPLACES = {
     "m09_orchestrator": M09_LONG_LIVED,
     "m05_tools": M05_OPENAPI,
-    "m06_agents": M06_PURGE,
+    "m06_agents": M06_DEFINERS,
     "m15_assistant": M15_DEFINERS,
 }
 # And the replacements before that, oldest first (``DefinerPin.replaces_earlier``): 0003n replaced
@@ -2863,6 +2876,10 @@ _PURGE_EARLY_REPLACES_EARLIER = {
     # (oaf-api#39), and ``M05_OPENAPI`` replaced it again for the OpenAPI tables (oaf-api#66).
     # And ``M05_API_CATALOGUE`` again for the catalogue's tables (OpenAgenticFramework#598).
     "m05_tools": (M05_PURGE, M05_DEFINERS),
+    # M6's: ``M06_PURGE`` wrote it, ``M06_DEFINERS`` replaced it for the phase 3 tables
+    # (oaf-api#45), and ``M06_HOST_GRANTS`` replaced it again for the host grants
+    # (OpenAgenticFramework#55).
+    "m06_agents": (M06_PURGE,),
 }
 # The later-phase modules whose purge_tenant_rows a module task has created, and its revision: the
 # ``<module>/phase<N>`` placeholder replaced by the real name.

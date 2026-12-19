@@ -83,6 +83,8 @@ READABLE_BY_THE_APP = frozenset(
         "m06_agents.agent_versions",
         "m06_agents.agents",
         "m06_agents.edit_locks",
+        # OpenAgenticFramework#55: an agent's host grants, added, listed and revoked.
+        "m06_agents.host_grants",
         # oaf-api#47 slice 2 reads a set's status and token count (column grants); oaf-api#49
         # adds knowledge sources, sets, the sources a set was built from, and chunks.
         "m06_agents.knowledge_chunks",
@@ -155,13 +157,13 @@ def test_the_wall_column_of_every_tenant_table_is_read_from_its_pinned_policy() 
     M8's ``draft_edits``; since OpenAgenticFramework#572, M15's ``workspace_settings``; since
     OpenAgenticFramework#598, M5's ``api_catalogue_settings`` and ``catalogue_import_claims``;
     since OpenAgenticFramework#628, M8's ``workflow_test_runs``; since OpenAgenticFramework#671,
-    M5's ``connection_assignments``.
+    M5's ``connection_assignments``; since OpenAgenticFramework#55, M6's ``host_grants``.
 
     ``tenant_tables`` raises on a policy it cannot read, so this fails loudly the day a table is
     walled some other way rather than leaving that table out of the sweep.
     """
     walls = tenant_tables()
-    assert len(walls) == 88, sorted(walls)
+    assert len(walls) == 89, sorted(walls)
     assert {
         "m18_files.files",
         "m18_files.file_links",
