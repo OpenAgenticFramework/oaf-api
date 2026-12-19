@@ -415,9 +415,10 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         status_code=204,
     )
     async def revoke_agent_host_grant(ctx: Ctx, agent_id: AgentIdPath, host: HostPath) -> Response:
-        """Remove one site from the agent's grants. Needs edit rights on the agent. A run already
-        going keeps it; the agent's next run does not reach it. ``host`` is the plain lowercase
-        name as listed; any other spelling is ``request.validation``."""
+        """Remove one site from the agent's grants. Needs edit rights on the agent. The agent's
+        next run does not reach it, and neither does a run that is picked up again after a pause.
+        ``host`` is the plain lowercase name as listed; any other spelling is
+        ``request.validation``."""
         await agents.revoke_host_grant(ctx, agent_id, host)
         return Response(status_code=204)
 

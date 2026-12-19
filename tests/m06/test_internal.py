@@ -911,3 +911,24 @@ async def test_get_test_snapshot_over_the_listener_adds_the_agents_grants(
         assert answer.json()["frozen"]["allowed_hosts"] == ["api.example.com", "mistral.ai"]
     in_process = await h.service.get_test_snapshot(ctx, snapshot)
     assert in_process.allowed_hosts == ("api.example.com",)
+
+
+async def test_a_stored_grant_for_the_installations_own_name_is_not_listed(
+    listener: Listener,
+) -> None:
+    """A grant row naming a platform name (planted, as one stored before the name was the
+    installation's would be) never reaches the box's routes."""
+    h = listener.harness
+    agent_id, version = await _published_with_hosts(h, ["api.example.com"])
+    await _grant(h, agent_id)
+    h.su.execute(
+        "INSERT INTO m06_agents.host_grants (tenant_id, agent_id, host, granted_by, from_run_id) "
+        "SELECT tenant_id, agent_id, 'platform.example.net', granted_by, 'run_2' "
+        "FROM m06_agents.host_grants"
+    )
+    ctx = await h.context("t1", "session", "owner")
+    answer = await listener.post(
+        "get_frozen", {"ref": {"agent_id": agent_id, "version": version}}, behalf=ctx
+    )
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["frozen"]["allowed_hosts"] == ["api.example.com", "mistral.ai"]

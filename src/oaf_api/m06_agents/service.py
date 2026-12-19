@@ -3777,9 +3777,7 @@ class PostgresAgents:
         frozen = await self.get_frozen(ctx, ref)
         async with scoped_transaction(self._engine, ctx) as conn:
             granted = await grant_hosts(conn, to_uuid(ref.agent_id, "agt"))
-        return frozen.model_copy(
-            update={"allowed_hosts": listed_hosts(frozen.allowed_hosts, granted)}
-        )
+        return self._with_grants(frozen, granted)
 
     async def get_test_snapshot_for_run(self, ctx: TenantContext, snapshot_id: str) -> FrozenAgent:
         """``get_test_snapshot`` as M9 reads it over the listener, with the snapshot's agent's
@@ -3793,8 +3791,22 @@ class PostgresAgents:
                 )
             ).scalar_one()
             granted = await grant_hosts(conn, agent)
+        return self._with_grants(frozen, granted)
+
+    def _with_grants(self, frozen: FrozenAgent, granted: tuple[str, ...]) -> FrozenAgent:
+        """``frozen`` with its grants after its listed hosts. A grant naming the installation's
+        own names as they are now is left out, as publish would refuse it."""
+        names = self._known_platform_names()
+        usable: list[str] = []
+        for host in granted:
+            try:
+                check_allowed_host(host, names)
+            except ApiError:
+                logger.warning("a host grant names the installation and is not listed")
+                continue
+            usable.append(host)
         return frozen.model_copy(
-            update={"allowed_hosts": listed_hosts(frozen.allowed_hosts, granted)}
+            update={"allowed_hosts": listed_hosts(frozen.allowed_hosts, usable)}
         )
 
     async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
@@ -3803,6 +3815,13 @@ class PostgresAgents:
         two answers at once, return the first grant, and only the call that stored it is
         audited."""
         self._admit("add_host_grant", ctx)
+        # The check every published host gets: never one of the installation's own names.
+        try:
+            check_allowed_host(request.host, self._known_platform_names())
+        except ApiError as exc:
+            if exc.code == "platform.unavailable":
+                raise
+            raise ApiError("request.validation", status=400, details={"field": "host"}) from None
         await self.gate(ctx, EDIT, request.agent_id)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._load(conn, request.agent_id)

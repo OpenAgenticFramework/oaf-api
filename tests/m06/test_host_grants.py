@@ -178,3 +178,19 @@ def test_listed_hosts_keeps_frozen_first_drops_repeats_and_cuts_at_64() -> None:
     assert len(hosts) == 64
     assert hosts[:50] == allowed
     assert hosts[50:] == granted[:14]
+
+
+async def test_a_grant_for_the_installations_own_name_is_refused(
+    harness: RealAgentsHarness,
+) -> None:
+    """A grant gets the check every published host gets: the installation's own service names,
+    and any name under them, are never a site an agent may open (spec: platform addresses stay
+    refused in every mode)."""
+    owner = await harness.context("t1", "session", "owner")
+    agent = await _agent(harness, owner)
+    for host in ("platform.example.net", "api.platform.example.net"):
+        assert (
+            await _code(harness.service.add_host_grant(owner, _grant(agent, host)))
+            == "request.validation"
+        ), host
+    assert _rows(harness) == []

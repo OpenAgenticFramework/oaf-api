@@ -21416,7 +21416,7 @@
     },
     "/v1/agents/{agent_id}/host-grants/{host}": {
       "delete": {
-        "description": "Remove one site from the agent's grants. Needs edit rights on the agent. A run already\ngoing keeps it; the agent's next run does not reach it. ``host`` is the plain lowercase\nname as listed; any other spelling is ``request.validation``.",
+        "description": "Remove one site from the agent's grants. Needs edit rights on the agent. The agent's\nnext run does not reach it, and neither does a run that is picked up again after a pause.\n``host`` is the plain lowercase name as listed; any other spelling is\n``request.validation``.",
         "operationId": "revokeAgentHostGrant",
         "parameters": [
           {
