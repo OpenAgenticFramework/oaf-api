@@ -12253,7 +12253,8 @@
               "workflow_approval",
               "form",
               "assistant_change",
-              "unknown_outcome"
+              "unknown_outcome",
+              "host_access"
             ],
             "title": "Kind",
             "type": "string"
@@ -12450,7 +12451,8 @@
               "workflow_approval",
               "form",
               "assistant_change",
-              "unknown_outcome"
+              "unknown_outcome",
+              "host_access"
             ],
             "title": "Kind",
             "type": "string"
@@ -14167,6 +14169,15 @@
           "definition": {
             "$ref": "#/components/schemas/DefinitionRef"
           },
+          "denied_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Denied Hosts",
+            "type": "array"
+          },
           "ended_at": {
             "anyOf": [
               {
@@ -14253,6 +14264,15 @@
               }
             ],
             "title": "Parent Run Id"
+          },
+          "refused_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Refused Hosts",
+            "type": "array"
           },
           "root_run_id": {
             "title": "Root Run Id",
@@ -33638,7 +33658,8 @@
                     "workflow_approval",
                     "form",
                     "assistant_change",
-                    "unknown_outcome"
+                    "unknown_outcome",
+                    "host_access"
                   ],
                   "type": "string"
                 },
