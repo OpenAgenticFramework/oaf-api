@@ -201,6 +201,53 @@ def test_start_run_body_carries_awaited_only_when_the_caller_sends_it() -> None:
     assert child.model_dump(exclude_unset=True)["awaited"] is True
 
 
+def test_list_runs_filters_by_definition_kind_and_starter(document: dict) -> None:  # type: ignore[type-arg]
+    """``listRuns`` offers ``definition_kind`` and ``started_by``, both optional, and each row
+    says who started the run.
+
+    The filter is the definition's kind (``agent``, ``workflow`` or ``assistant``), not the run's
+    kind: an assistant run has run kind ``agent``, so only ``definition.kind`` tells it apart.
+    The values are asserted as the closed set the kernel declares, so a door that widened them to
+    a free string would fail here. Every parameter the operation had before is asserted too, so
+    adding two cannot pass while dropping one.
+    """
+    operation = document["paths"]["/v1/runs"]["get"]
+    assert operation["operationId"] == "listRuns"
+    parameters = {p["name"]: p for p in operation["parameters"]}
+    assert {
+        "agent_id",
+        "workflow_id",
+        "trigger_id",
+        "status",
+        "parent_run_id",
+        "started_after",
+        "started_before",
+        "limit",
+        "cursor",
+    } <= set(parameters), sorted(parameters)
+
+    kind = parameters["definition_kind"]
+    assert kind["in"] == "query" and kind["required"] is False, kind
+    kind_values = [
+        option["enum"] for option in kind["schema"]["anyOf"] if option.get("type") == "string"
+    ]
+    assert kind_values == [["agent", "workflow", "assistant"]], kind["schema"]
+    assert {"type": "null"} in kind["schema"]["anyOf"], kind["schema"]
+
+    starter = parameters["started_by"]
+    assert starter["in"] == "query" and starter["required"] is False, starter
+    starter_options = [option for option in starter["schema"]["anyOf"] if option.get("type")]
+    assert {"minLength": 1, "type": "string"} in starter_options, starter["schema"]
+    assert {"type": "null"} in starter_options, starter["schema"]
+
+    # The row: the same Actor getRun returns in Run.started_by, and always present.
+    summary = document["components"]["schemas"]["RunSummary"]
+    assert summary["properties"]["started_by"] == {"$ref": "#/components/schemas/Actor"}
+    assert "started_by" in summary["required"], summary["required"]
+    run = document["components"]["schemas"]["Run"]
+    assert run["properties"]["started_by"] == summary["properties"]["started_by"]
+
+
 def test_only_the_workspace_run_cap_names_a_tenant_among_m09_operations(
     document: dict,  # type: ignore[type-arg]
 ) -> None:

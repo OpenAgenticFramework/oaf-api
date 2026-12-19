@@ -49,6 +49,7 @@ from oaf_kernel.contracts.m09_orchestrator import (
     PendingActionStatus,
     ProposedCall,
     Run,
+    RunDefinitionKindFilter,
     RunEventIn,
     RunInputAck,
     RunStatus,
@@ -401,6 +402,8 @@ async def _list_runs(
     parent_run_id: Annotated[str | None, Query()] = None,
     started_after: Annotated[AwareDatetime | None, Query()] = None,
     started_before: Annotated[AwareDatetime | None, Query()] = None,
+    definition_kind: Annotated[RunDefinitionKindFilter | None, Query()] = None,
+    started_by: Annotated[str | None, Query(min_length=1)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: Annotated[str | None, Query()] = None,
 ) -> None:
