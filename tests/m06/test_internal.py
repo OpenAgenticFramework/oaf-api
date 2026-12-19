@@ -438,6 +438,7 @@ def test_the_declaration_names_this_repository_as_the_server() -> None:
         "open_thread",
         "load_conversation",
         "append_turns",
+        "add_host_grant",
     }
 
 

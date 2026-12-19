@@ -129,6 +129,8 @@ from oaf_kernel.contracts.m06_agents import (
     ApprovalView,
     ChangeClass,
     FrozenAgent,
+    HostGrant,
+    HostGrantCreate,
     KnowledgeMode,
     MemorySettings,
     ModelChoice,
@@ -379,6 +381,9 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "release_test_snapshot": frozenset({"run", "session", "api_key"}),
     # M2's owner export (section 2): the owner's own session, checked against ``tenancy.export``.
     "export_for_tenant": frozenset({"session"}),
+    # OpenAgenticFramework#55: M9's call when a person answers **Always for this agent**, under
+    # that person's session, so the edit-rights check is theirs.
+    "add_host_grant": frozenset({"session"}),
 }
 
 #: M2's owner action the export is checked with (contract M02, ``tenancy.export``).
@@ -3718,6 +3723,13 @@ class PostgresAgents:
             raise ApiError("agent.confirmation_required", status=403)
         if action.content_hash != content_hash:
             raise ApiError("pending_action.changed_since_approval", status=409)
+
+    # --- host grants (OpenAgenticFramework#55) ---------------------------------------------
+
+    async def add_host_grant(self, ctx: TenantContext, request: HostGrantCreate) -> HostGrant:
+        """Not served yet."""
+        self._admit("add_host_grant", ctx)
+        raise ApiError("platform.unavailable", status=503)
 
     # --- the owner export (oaf-api#55) ------------------------------------------------------
 

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 AInvirion - Xpertians
 
-"""M6's internal listener: the two reads a run reaches M6 through, and the three thread operations.
+"""M6's internal listener: the reads a run reaches M6 through, the three thread operations, and
+the host grant M9 stores.
 
 ``/internal/m06/v1/...`` (ADR 0020). ``oaf-orchestrator`` calls ``get_frozen`` to build an
 ``EngineRunSpec``, and ``get_frozen`` or ``current_published`` to resolve what a run is of. An
@@ -24,6 +25,9 @@ deduplicated and neither needs an idempotency key.
 forwarded credential in ``PostgresThreads``, never from a field of the request. ``open_thread``
 and ``append_turns`` are mutating and **not** deduplicated, as the declaration says: each is
 idempotent by its own effect, and a stored answer replayed for a later call would be wrong.
+
+**``add_host_grant``** (OpenAgenticFramework#55) is M9's write when a person answers **Always for
+this agent** on a ``host_access`` card, under that person's forwarded session.
 
 **None returns a secret** (a thread holds text only), which is what makes a frozen definition
 safe to hand to a box through M9: it carries bound connection **ids** and a provider id, never a
@@ -48,6 +52,8 @@ from oaf_kernel.contracts.m06_agents import (
     GetFrozenResponse,
     GetTestSnapshotRequest,
     GetTestSnapshotResponse,
+    HostGrant,
+    HostGrantCreate,
     LoadConversationRequest,
     LoadConversationResponse,
     OpenThreadRequest,
@@ -139,6 +145,12 @@ class AgentsInternal:
             _calling_context(), request.agent_id, request.operation_id, request.body
         )
         return ClassifyChangeResponse(change=change)
+
+    async def add_host_grant(self, request: HostGrantCreate) -> HostGrant:
+        """M9's **Always for this agent** (OpenAgenticFramework#55), under the answering
+        person's forwarded session: their edit rights on the agent decide. One grant per agent
+        and host; a repeat returns the first."""
+        return await self._agents.add_host_grant(_calling_context(), request)
 
     async def open_thread(self, request: OpenThreadRequest) -> OpenThreadResponse:
         """The starter's own thread of this agent with this key, created if absent."""

@@ -12253,7 +12253,8 @@
               "workflow_approval",
               "form",
               "assistant_change",
-              "unknown_outcome"
+              "unknown_outcome",
+              "host_access"
             ],
             "title": "Kind",
             "type": "string"
@@ -12450,7 +12451,8 @@
               "workflow_approval",
               "form",
               "assistant_change",
-              "unknown_outcome"
+              "unknown_outcome",
+              "host_access"
             ],
             "title": "Kind",
             "type": "string"
@@ -14167,6 +14169,15 @@
           "definition": {
             "$ref": "#/components/schemas/DefinitionRef"
           },
+          "denied_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Denied Hosts",
+            "type": "array"
+          },
           "ended_at": {
             "anyOf": [
               {
@@ -14253,6 +14264,15 @@
               }
             ],
             "title": "Parent Run Id"
+          },
+          "refused_hosts": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Refused Hosts",
+            "type": "array"
           },
           "root_run_id": {
             "title": "Root Run Id",
@@ -14761,6 +14781,9 @@
             ],
             "title": "Started At"
           },
+          "started_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
           "status": {
             "enum": [
               "queued",
@@ -14800,7 +14823,8 @@
           "parent_run_id",
           "test",
           "started_at",
-          "ended_at"
+          "ended_at",
+          "started_by"
         ],
         "title": "RunSummary",
         "type": "object"
@@ -33634,7 +33658,8 @@
                     "workflow_approval",
                     "form",
                     "assistant_change",
-                    "unknown_outcome"
+                    "unknown_outcome",
+                    "host_access"
                   ],
                   "type": "string"
                 },
