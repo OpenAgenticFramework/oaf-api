@@ -803,9 +803,9 @@ async def test_add_host_grant_refuses_an_api_key_and_any_caller_but_the_orchestr
     assert refused.status_code == 403, refused.text
     refused = await listener.post("add_host_grant", body, service="triggers", behalf=owner)
     assert (refused.status_code, _code(refused)) == (403, "auth.forbidden"), refused.text
-    assert listener.harness.su.execute("SELECT count(*) FROM m06_agents.host_grants").fetchone() == (
-        0,
-    )
+    assert listener.harness.su.execute(
+        "SELECT count(*) FROM m06_agents.host_grants"
+    ).fetchone() == (0,)
 
 
 async def _published_with_hosts(
@@ -847,10 +847,10 @@ async def test_get_frozen_over_the_listener_adds_the_agents_grants(listener: Lis
     answer = await listener.post("get_frozen", {"ref": ref}, behalf=ctx)
     assert answer.status_code == 200, answer.text
     assert answer.json()["frozen"]["allowed_hosts"] == ["api.example.com", "mistral.ai"]
-    assert h.stored_definition(h.row_id(agent_id), version)["allowed_hosts"] == [
-        "api.example.com"
-    ]
-    in_process = await h.service.get_frozen(ctx, AgentVersionRef(agent_id=agent_id, version=version))
+    assert h.stored_definition(h.row_id(agent_id), version)["allowed_hosts"] == ["api.example.com"]
+    in_process = await h.service.get_frozen(
+        ctx, AgentVersionRef(agent_id=agent_id, version=version)
+    )
     assert in_process.allowed_hosts == ("api.example.com",)
 
 

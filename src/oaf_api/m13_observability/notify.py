@@ -182,6 +182,7 @@ _SUMMARIES: dict[str, dict[str, str]] = {
         "form": "A workflow is waiting for you to fill in a form: {subject}",
         "assistant_change": "The assistant is waiting for you to confirm a change: {subject}",
         "unknown_outcome": "A run needs you to say what happened: {subject}",
+        "host_access": "An agent wants to open a website it found itself: {subject}",
         "": "An action is waiting for your answer: {subject}",
     },
     "es": {
@@ -190,6 +191,7 @@ _SUMMARIES: dict[str, dict[str, str]] = {
         "form": "Un flujo de trabajo espera que completes un formulario: {subject}",
         "assistant_change": "El asistente espera que confirmes un cambio: {subject}",
         "unknown_outcome": "Una ejecución necesita que indiques qué pasó: {subject}",
+        "host_access": "Un agente quiere abrir un sitio web que encontró por su cuenta: {subject}",
         "": "Una acción espera tu respuesta: {subject}",
     },
 }

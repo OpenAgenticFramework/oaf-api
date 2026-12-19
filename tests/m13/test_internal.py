@@ -43,6 +43,7 @@ from oaf_kernel.telemetry import ALLOWED_ATTRIBUTES
 from oaf_api.internal_app import build_internal_app, m01_context_resolver
 from oaf_api.m13_observability import internal as m13_internal
 from oaf_api.m13_observability.audit import SYSTEM_ACTOR_KIND
+from oaf_api.m13_observability.notify import summary_text
 from oaf_api.settings import Settings
 from tests.m13.harness import RealObservabilityHarness
 
@@ -612,3 +613,14 @@ async def test_telemetry_settings_answers_the_stored_row_and_refuses_a_forwarded
     refused = await listener.post("telemetry_settings", {}, service="orchestrator", behalf=ctx)
     assert refused.status_code == 403, refused.text
     assert _code(refused) == "auth.credential_kind_not_accepted"
+
+
+def test_a_host_access_card_has_its_own_line() -> None:
+    """OpenAgenticFramework#55: a ``host_access`` card says a site came from the agent."""
+    params = {"subject": "Feed wants mistral.ai"}
+    assert summary_text("pending_action.notify.host_access", "en", params) == (
+        "An agent wants to open a website it found itself: Feed wants mistral.ai"
+    )
+    assert summary_text("pending_action.notify.host_access", "es", params) == (
+        "Un agente quiere abrir un sitio web que encontró por su cuenta: Feed wants mistral.ai"
+    )
