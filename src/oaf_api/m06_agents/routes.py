@@ -48,6 +48,7 @@ from oaf_api.m06_agents.types import (
     CopyAgentRequest,
     CreateAgentRequest,
     EnginePage,
+    HostGrantList,
     Lock,
     MigrateAgentGenerationRequest,
     NewerVersions,
@@ -63,6 +64,7 @@ __all__ = ["agents_router", "install_agents"]
 Ctx = Annotated[TenantContext, Depends(current_context)]
 Params = Annotated[PageParams, Depends(page_params)]
 AgentIdPath = Annotated[str, Field(max_length=80)]
+HostPath = Annotated[str, Field(max_length=253)]
 
 # An entity tag as HTTP writes one: optionally weak, the value in double quotes. A bare number is
 # accepted too, because every client that has ever been written sends one back eventually and
@@ -395,6 +397,29 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
     )
     async def get_agent_newer_versions(ctx: Ctx, agent_id: AgentIdPath) -> NewerVersions:
         return await agents.newer_versions_of_draft(ctx, agent_id)
+
+    @router.get(
+        "/agents/{agent_id}/host-grants",
+        operation_id="listAgentHostGrants",
+        response_model=HostGrantList,
+    )
+    async def list_agent_host_grants(ctx: Ctx, agent_id: AgentIdPath) -> HostGrantList:
+        """The sites this agent may open beyond its listed hosts, oldest first. Each was added
+        when a person answered **Always for this agent** on a site card of one of its runs, and
+        names who answered, when, and which run asked."""
+        return HostGrantList(items=await agents.list_host_grants(ctx, agent_id))
+
+    @router.delete(
+        "/agents/{agent_id}/host-grants/{host}",
+        operation_id="revokeAgentHostGrant",
+        status_code=204,
+    )
+    async def revoke_agent_host_grant(ctx: Ctx, agent_id: AgentIdPath, host: HostPath) -> Response:
+        """Remove one site from the agent's grants. Needs edit rights on the agent. A run already
+        going keeps it; the agent's next run does not reach it. ``host`` is the plain lowercase
+        name as listed; any other spelling is ``request.validation``."""
+        await agents.revoke_host_grant(ctx, agent_id, host)
+        return Response(status_code=204)
 
     @router.post("/agents/{agent_id}/lock", operation_id="acquireAgentLock", response_model=Lock)
     async def acquire_agent_lock(ctx: Ctx, agent_id: AgentIdPath) -> Lock:

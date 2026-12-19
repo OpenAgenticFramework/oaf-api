@@ -7629,6 +7629,60 @@
         "title": "HealthReport",
         "type": "object"
       },
+      "HostGrant": {
+        "additionalProperties": false,
+        "description": "One per (agent, host): the site the agent may reach beyond ``allowed_hosts``, who allowed\nit, when, and from which run.",
+        "properties": {
+          "agent_id": {
+            "minLength": 1,
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "from_run_id": {
+            "minLength": 1,
+            "title": "From Run Id",
+            "type": "string"
+          },
+          "granted_at": {
+            "format": "date-time",
+            "title": "Granted At",
+            "type": "string"
+          },
+          "granted_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "host": {
+            "title": "Host",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "host",
+          "granted_by",
+          "granted_at",
+          "from_run_id"
+        ],
+        "title": "HostGrant",
+        "type": "object"
+      },
+      "HostGrantList": {
+        "description": "``listAgentHostGrants``' response (OpenAgenticFramework#55): every grant of the agent,\noldest first. Not paged: one row per site, and the agent's page shows them all.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HostGrant"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "HostGrantList",
+        "type": "object"
+      },
       "HttpCall": {
         "additionalProperties": false,
         "description": "What an imported tool sends (OpenAgenticFramework#598, part B5): the call spec ``oaf-api``\nstores for an OpenAPI operation, carried on the descriptor so the box can build the request.\n\n``path`` is the operation's template; every ``{name}`` in it is a declared ``path`` parameter\nand every ``path`` parameter appears in it once. ``server_host`` is the one host the import\nreaches (its document has one ``https`` server).",
@@ -21244,6 +21298,117 @@
           }
         },
         "summary": "Copy Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/{agent_id}/host-grants": {
+      "get": {
+        "description": "The sites this agent may open beyond its listed hosts, oldest first. Each was added\nwhen a person answered **Always for this agent** on a site card of one of its runs, and\nnames who answered, when, and which run asked.",
+        "operationId": "listAgentHostGrants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Agent Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostGrantList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "List Agent Host Grants",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/{agent_id}/host-grants/{host}": {
+      "delete": {
+        "description": "Remove one site from the agent's grants. Needs edit rights on the agent. A run already\ngoing keeps it; the agent's next run does not reach it. ``host`` is the plain lowercase\nname as listed; any other spelling is ``request.validation``.",
+        "operationId": "revokeAgentHostGrant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "host",
+            "required": true,
+            "schema": {
+              "maxLength": 253,
+              "title": "Host",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Revoke Agent Host Grant",
         "tags": [
           "agents"
         ]
