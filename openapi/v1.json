@@ -167,6 +167,30 @@
       "Agent": {
         "description": "One agent as ``getAgent``, ``createAgent`` and ``updateAgentDraft`` answer it.\n\n``revision`` is the draft revision the ``ETag`` header carries and ``updateAgentDraft`` takes\nback as ``If-Match``. ``current_version`` is the live version while the agent is published and\n``null`` while it is a draft.",
         "properties": {
+          "allowed_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "edit",
+                    "test",
+                    "draft",
+                    "run",
+                    "publish",
+                    "stop",
+                    "copy",
+                    "delete"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Actions"
+          },
           "allowed_hosts": {
             "default": [],
             "items": {
@@ -21111,7 +21135,7 @@
         ]
       },
       "get": {
-        "description": "The draft or the published agent, with the lock holder and the ETag.\n\nThe draft is shown to a caller who may edit or test the agent. A caller who may only read\nor use it gets the same shape filled from its published version (the live one, or for a\nstopped agent the one that was live), with no lock and ``unpublished_changes`` false; an\nagent never published is ``agent.not_found`` to them.\n\nA 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3\nseconds for another person's edits (ADR 0008: no event is emitted for a draft save).",
+        "description": "The draft or the published agent, with the lock holder and the ETag.\n\nThe draft is shown to a caller who may edit or test the agent. A caller who may only read\nor use it gets the same shape filled from its published version (the live one, or for a\nstopped agent the one that was live), with no lock and ``unpublished_changes`` false; an\nagent never published is ``agent.not_found`` to them.\n\nA suspended tenant, and an owner's restore session, admit reads only. Owners then\nget the published view as well, never the draft, and an agent never published is\n``agent.not_found`` to them too.\n\n``allowed_actions`` lists what the caller may do with this agent now: ``edit``, ``test``,\n``draft`` (see the draft: edit or test rights), ``run``, ``publish``, ``stop``, ``copy``,\n``delete``. Each is decided by the permission check the operation itself makes, so a\nscreen can offer exactly those actions. It is a permission, not a promise: ``publish``\nstill needs the edit lock and passing tests, ``run`` a live version. It is empty in a\nsuspended tenant and in a restore session.\n\nA 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3\nseconds for another person's edits (ADR 0008: no event is emitted for a draft save). The\n``ETag`` follows the draft revision only: a change of the caller's rights alone does not\nchange it, so a client that keeps a cached body reads ``allowed_actions`` again by\nasking without ``If-None-Match``.",
         "operationId": "getAgent",
         "parameters": [
           {

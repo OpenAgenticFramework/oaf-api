@@ -227,15 +227,31 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         stopped agent the one that was live), with no lock and ``unpublished_changes`` false; an
         agent never published is ``agent.not_found`` to them.
 
+        A suspended tenant, and an owner's restore session, admit reads only. Owners then
+        get the published view as well, never the draft, and an agent never published is
+        ``agent.not_found`` to them too.
+
+        ``allowed_actions`` lists what the caller may do with this agent now: ``edit``, ``test``,
+        ``draft`` (see the draft: edit or test rights), ``run``, ``publish``, ``stop``, ``copy``,
+        ``delete``. Each is decided by the permission check the operation itself makes, so a
+        screen can offer exactly those actions. It is a permission, not a promise: ``publish``
+        still needs the edit lock and passing tests, ``run`` a live version. It is empty in a
+        suspended tenant and in a restore session.
+
         A 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3
-        seconds for another person's edits (ADR 0008: no event is emitted for a draft save).
+        seconds for another person's edits (ADR 0008: no event is emitted for a draft save). The
+        ``ETag`` follows the draft revision only: a change of the caller's rights alone does not
+        change it, so a client that keeps a cached body reads ``allowed_actions`` again by
+        asking without ``If-None-Match``.
         """
         agent = await agents.get_agent(ctx, agent_id)
         tag = _etag(agent.revision)
         if _revision(if_none_match) == agent.revision:
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
-        return agent
+        # After the 304: a poll that changes nothing pays for no permission checks.
+        allowed = await agents.allowed_actions(ctx, agent_id)
+        return agent.model_copy(update={"allowed_actions": allowed})
 
     @router.patch(
         "/agents/{agent_id}",
