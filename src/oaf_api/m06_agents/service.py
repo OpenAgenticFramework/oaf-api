@@ -184,7 +184,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
 from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
-from oaf_api.m06_agents.draft_access import draft_readers
+from oaf_api.m06_agents.draft_access import DRAFT_ACTIONS, draft_readers, permitted
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.host_grants import (
     delete_grant,
@@ -203,8 +203,10 @@ from oaf_api.m06_agents.locks import (
 )
 from oaf_api.m06_agents.specialisations import SPECIALISATIONS, seed_for
 from oaf_api.m06_agents.types import (
+    AGENT_ACTIONS,
     MEMORY_PREVIEW_CHARS,
     Agent,
+    AgentAction,
     AgentDraftChange,
     AgentMemory,
     AgentModelChoice,
@@ -255,6 +257,9 @@ DELETE = "agent.delete"
 COPY = "agent.copy"
 TAKEOVER = "agent.lock_takeover"
 TEST = "agent.test"
+#: Starting a run of a published version: M09's ``startRun`` asks M1 for it under the caller's
+#: credential (the kernel's M06 ``ACTIONS``).
+RUN = "agent.run"
 
 #: Section 3's draft-side operationIds and the action each checks: the route table M1 confines the
 #: assistant's run (``allowed_operations``) and an undo context by (oaf-api#53; M8's
@@ -397,6 +402,23 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "list_host_grants": _PUBLIC,
     "revoke_host_grant": _PUBLIC,
 }
+
+#: ``startRun``'s credential kinds (contract M09, section 3), the operation M1's ``agent.run`` is
+#: asked for. Its ``run`` kind is a run starting one of its own pinned children, never a caller
+#: starting this agent, so it is not one here.
+_START_RUN_KINDS: frozenset[CredentialKind] = frozenset({"session", "api_key", "delegation"})
+
+#: ``allowed_actions``: each answer, the credential kinds its operation admits (``KINDS``) and the
+#: action M1 is asked on the agent, as that operation asks them. ``draft`` and ``copy`` are
+#: decided by ``draft_readers``' rule and ``may_copy``.
+_ALLOWED: tuple[tuple[AgentAction, frozenset[CredentialKind], str], ...] = (
+    ("edit", KINDS["update_agent_draft"], EDIT),
+    ("test", KINDS["freeze_draft_for_test"], TEST),
+    ("run", _START_RUN_KINDS, RUN),
+    ("publish", KINDS["publish_agent"], PUBLISH),
+    ("stop", KINDS["stop_agent"], STOP),
+    ("delete", KINDS["delete_agent"], DELETE),
+)
 
 #: M2's owner action the export is checked with (contract M02, ``tenancy.export``).
 EXPORT_ACTION = "tenancy.export"
@@ -2701,6 +2723,54 @@ class PostgresAgents:
         """Whether the caller may see ``agent_id``'s draft (``draft_readers``)."""
         return agent_id in await self.draft_readers(ctx, [agent_id])
 
+    async def allowed_actions(self, ctx: TenantContext, agent_id: str) -> list[AgentAction]:
+        """What the caller may do with ``agent_id`` now (``Agent.allowed_actions``), for a caller
+        ``getAgent`` has already admitted. Each answer is the check its operation makes: the
+        credential kinds the operation admits, then M1's action on this agent (``permitted``).
+        ``draft`` is ``draft_readers``' rule over the same answers (edit or test rights, whatever
+        the credential kind), and ``copy`` is ``may_copy``.
+
+        The meta assistant's run is answered with its user's rights (``permitted``), as its sight
+        of the draft is; the run itself is further held to the operations its conversation allows.
+        A suspended tenant and an owner's restore session admit reads only, so they answer an
+        empty list: such a caller sees the published view, as any reader does."""
+        granted: set[AgentAction] = set()
+        raw: set[str] = set()
+        for name, kinds, action in _ALLOWED:
+            if not await permitted(self._authorizer, ctx, action, [agent_id]):
+                continue
+            raw.add(action)
+            if ctx.credential in kinds:
+                granted.add(name)
+        if any(action in raw for action in DRAFT_ACTIONS):
+            granted.add("draft")
+        # The draft's sight is already answered above, so ``may_copy`` does not ask M1 again.
+        if ctx.credential in KINDS["copy_agent"] and await self.may_copy(
+            ctx, agent_id, sees_draft="draft" in granted
+        ):
+            granted.add("copy")
+        return [name for name in AGENT_ACTIONS if name in granted]
+
+    async def may_copy(
+        self, ctx: TenantContext, agent_id: str, *, sees_draft: bool | None = None
+    ) -> bool:
+        """``copyAgent``'s standing: ``agent.copy`` (not shareable, so asked with no target),
+        ``agent.read`` on the original and sight of its draft (``sees_draft``), because the copy
+        is the draft. A caller that has just decided the draft's sight by the same rule passes it
+        as ``sees_draft``; a caller without it is never admitted, so M1 is not asked."""
+        if sees_draft is False:
+            return False
+        try:
+            await self._authorizer.authorize(ctx, COPY)
+            await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        except ApiError as exc:
+            if exc.code == "auth.forbidden":
+                return False
+            raise
+        if sees_draft is None:
+            return await self.sees_draft(ctx, agent_id)
+        return sees_draft
+
     async def gate_draft(self, ctx: TenantContext, agent_id: str) -> None:
         """The gate of a read of the draft's own data (its tests, results and knowledge):
         ``agent.not_found`` for a caller who may not read the agent, ``auth.forbidden`` for one
@@ -3064,11 +3134,9 @@ class PostgresAgents:
         one agent's lifetime (``knowledge_sets`` has no foreign key to ``agents``), so deleting the
         original never reaches it. ``agent.copy`` is not shareable: the copy is the caller's own,
         so reading the original's draft is the only standing it needs there: ``agent.read`` and
-        edit or test rights on it (``gate_draft``), since the copy is the draft."""
+        edit or test rights on it (``may_copy``), since the copy is the draft."""
         self._admit("copy_agent", ctx)
-        await self._authorizer.authorize(ctx, COPY)
-        await self._authorizer.authorize(ctx, READ, _target(agent_id))
-        if not await self.sees_draft(ctx, agent_id):
+        if not await self.may_copy(ctx, agent_id):
             raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             original = await self._load(conn, agent_id)

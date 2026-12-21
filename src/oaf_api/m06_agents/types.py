@@ -37,7 +37,9 @@ from pydantic.types import AwareDatetime
 __all__ = [
     "MAX_APPEND_MESSAGES",
     "MAX_NOTE_CHARS",
+    "AGENT_ACTIONS",
     "Agent",
+    "AgentAction",
     "AppendThreadMessagesRequest",
     "DraftExample",
     "Specialisation",
@@ -88,6 +90,22 @@ __all__ = [
 ]
 
 AgentState = Literal["draft", "published"]
+#: What a caller may do with one agent (``Agent.allowed_actions``): ``edit`` (``updateAgentDraft``
+#: and the lock), ``test`` (``startAgentTestRun``), ``draft`` (see and work from the draft: edit or
+#: test rights, the rule ``getAgent`` and the draft's own reads apply), ``run`` (M09's
+#: ``startRun``), ``publish``, ``stop``, ``copy`` and ``delete`` (the operations of those names).
+AgentAction = Literal["edit", "test", "draft", "run", "publish", "stop", "copy", "delete"]
+#: ``AgentAction``'s values in the order ``allowed_actions`` lists them.
+AGENT_ACTIONS: tuple[AgentAction, ...] = (
+    "edit",
+    "test",
+    "draft",
+    "run",
+    "publish",
+    "stop",
+    "copy",
+    "delete",
+)
 # ``agt_`` at the boundary (rules.md 7); the length bound is the kernel's id shape, not a guess.
 AgentId = Field(min_length=1, max_length=80)
 
@@ -320,6 +338,11 @@ class Agent(BaseModel):
     #: OpenAgenticFramework#597). Always ``False`` while no version is live. Answered by
     #: ``getAgent`` and ``updateAgentDraft``; ``False`` elsewhere.
     unpublished_changes: bool = False
+    #: What the caller may do with this agent now, decided by the same permission checks the
+    #: operations make (``AgentAction``). A permission, not a promise that the operation will
+    #: succeed: ``publish`` still needs the edit lock and passing tests, ``run`` a live version.
+    #: Answered by ``getAgent`` only; ``None`` elsewhere.
+    allowed_actions: list[AgentAction] | None = None
     revision: int = Field(ge=1)
     lock: Lock | None = None
     created_by: str
