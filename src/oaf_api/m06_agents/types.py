@@ -338,9 +338,9 @@ class RollbackAgentRequest(BaseModel):
 class AgentSummary(BaseModel):
     """One row of ``listAgents``.
 
-    ``created_by``, ``unpublished_changes`` and ``avatar_file_id`` are ``getAgent``'s own values
-    for the same agent (oaf-api#125), so a list need not open each agent to show who made it, that
-    its draft has moved on from what runs, or its picture.
+    ``created_by`` and ``unpublished_changes`` (oaf-api#125) and ``avatar_file_id`` (oaf-ui#231)
+    are ``getAgent``'s own values for the same agent, so a list need not open each agent to show
+    who made it, that its draft has moved on from what runs, or its picture.
     """
 
     id: str = AgentId
