@@ -8,11 +8,13 @@ A person who may only use it (``agent.read`` and ``agent.run``, neither ``agent.
 agent that has not been published, and is refused every read of what the draft holds: its saved
 tests and their results, its knowledge, a test snapshot, a copy and the approval view."""
 
+import uuid
 from collections.abc import Sequence
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import TargetRef
 from oaf_kernel.errors import ApiError
+from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
 from oaf_api.m06_agents.types import AgentDraftChange, StartAgentTestRunRequest
@@ -199,3 +201,96 @@ async def test_use_only_is_refused_the_drafts_knowledge(harness: RealAgentsHarne
     search = kit.knowledge.search(user, kset, "draft", None, 3, 100)
     assert await _code(search) == "auth.forbidden"
     assert await _code(kit.knowledge.search(editor, kset, "draft", None, 3, 100)) is None
+
+
+def _set_avatar(harness: RealAgentsHarness, agent: str) -> None:
+    """A new avatar on the draft, written straight to its row (the avatar route needs a file)."""
+    harness.su.execute(
+        "UPDATE m06_agents.agents SET avatar_file_id = %s WHERE id = %s",
+        (uuid.uuid4(), to_uuid(agent, "agt")),
+    )
+
+
+#: Not content of either side, plus ``fallback``: a draft's ``use_tenant`` is resolved to the
+#: tenant's order at publish, so the published version shows that order.
+_NOT_CONTENT = {"revision", "updated_at", "lock", "unpublished_changes", "fallback"}
+
+
+async def test_use_only_get_agent_shows_no_draft_field(harness: RealAgentsHarness) -> None:
+    """Field by field: after the draft moves on in every way, the use-only view is still the
+    agent as it was published."""
+    builder = await harness.context("t1", "session", "builder")
+    agent = await _draft(harness, builder, "Live")
+    revision = (await harness.service.get_agent(builder, agent)).revision
+    await harness.service.publish_agent(builder, agent, revision)
+    at_publish = (await harness.service.get_agent(builder, agent)).model_dump(exclude=_NOT_CONTENT)
+    await _edit(
+        harness,
+        builder,
+        agent,
+        name="Renamed",
+        prompt=DRAFT,
+        role="draft role",
+        purpose="draft purpose",
+        guidelines="draft guidelines",
+        background_knowledge="draft background",
+    )
+    _set_avatar(harness, agent)
+    user = await _person(harness, [agent], USE)
+
+    shown = (await harness.service.get_agent(user, agent)).model_dump(exclude=_NOT_CONTENT)
+    assert {k: (v, at_publish.get(k)) for k, v in shown.items() if v != at_publish.get(k)} == {}
+    assert shown.keys() == at_publish.keys()
+
+
+async def test_use_only_lists_and_searches_by_the_published_name_and_avatar(
+    harness: RealAgentsHarness,
+) -> None:
+    builder = await harness.context("t1", "session", "builder")
+    live = await _published(harness, builder)
+    stopped = await _published(harness, builder, "Halted")
+    await harness.service.stop_agent(builder, stopped)
+    for agent in (live, stopped):
+        _set_avatar(harness, agent)
+    user = await _person(harness, [live, stopped], USE)
+
+    async def listed(ctx: TenantContext, q: str | None) -> list[tuple[str, str, str | None]]:
+        page = await harness.service.list_agents(ctx, None, q, PageParams(limit=50))
+        return [(a.id, a.name, a.avatar_file_id) for a in page.items]
+
+    assert await listed(user, None) == [(live, "Live", None), (stopped, "Halted", None)]
+    assert await listed(user, "draft") == []  # only the drafts' names say "draft"
+    assert await listed(user, "halt") == [(stopped, "Halted", None)]
+
+    editor = await _person(harness, [live, stopped], EDIT, role="builder")  # the control
+    assert [name for _, name, _ in await listed(editor, "draft")] == [
+        "Live (draft)",
+        "Halted (draft)",
+    ]
+    assert await listed(editor, "halt") == await listed(editor, "Halted (draft)")
+
+
+async def test_the_assistants_run_shows_the_approval_view_only_to_a_user_who_may_see_it(
+    harness: RealAgentsHarness,
+) -> None:
+    """M9's ``approval_view`` under the assistant's run, as its listener serves it: the confirmed
+    read of ``createPendingAction`` on the agent. The draft is shown only when the run's user may
+    edit or test the agent."""
+    from oaf_kernel.contracts.m01_identity import serving_confirmed_read
+    from oaf_kernel.contracts.m15_assistant import ASSISTANT_ALLOWED_OPERATIONS
+
+    from oaf_api.app import served_operation_reads
+
+    harness.m01.registry.declare_operation_reads(served_operation_reads())
+    builder = await harness.context("t1", "session", "builder")
+    agent = await _published(harness, builder)
+    revision = (await harness.service.get_agent(builder, agent)).revision
+    user = await _person(harness, [agent], USE)
+
+    async def view(person: TenantContext) -> str | None:
+        run = await _assistant(harness, person, ASSISTANT_ALLOWED_OPERATIONS)
+        with serving_confirmed_read("createPendingAction", TargetRef(kind="agent", id=agent)):
+            return await _code(harness.service.approval_view(run, agent, revision))  # type: ignore[arg-type]
+
+    assert await view(user) == "auth.forbidden"
+    assert await view(builder) is None  # the control

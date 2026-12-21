@@ -930,6 +930,16 @@ _LIVE_DEFINITION = (
     f"AND {SCHEMA}.agents.state = 'published') AS live_definition"
 )
 
+#: The definition of the version a caller who may not see the draft is shown (``_shown_version``):
+#: the live one, or for a stopped agent the one that was live.
+_SHOWN_DEFINITION = (
+    f"(SELECT v.definition FROM {SCHEMA}.agent_versions v "
+    f"WHERE v.tenant_id = {SCHEMA}.agents.tenant_id AND v.agent_id = {SCHEMA}.agents.id "
+    f"AND v.version = CASE WHEN {SCHEMA}.agents.state = 'published' "
+    f"AND {SCHEMA}.agents.current_version IS NOT NULL THEN {SCHEMA}.agents.current_version "
+    f"ELSE {SCHEMA}.agents.last_live_version END)"
+)
+
 #: ``listAgents``'s ``created_by`` value for the caller's own agents (oaf-api#125).
 CREATED_BY_ME = "me"
 
@@ -963,18 +973,24 @@ def _summary(row: Any) -> AgentSummary:
     )
 
 
-def _published_summary(row: Any) -> AgentSummary:
+def _published_summary(row: Any) -> AgentSummary | None:
     """A listed row for a caller who may not see the draft (``getAgent``'s ``_as_published``):
-    the live version's name when one is live, and never ``unpublished_changes``. A row never
-    published is not listed to such a caller at all (``list_agents``)."""
-    summary = _summary(row).model_copy(update={"unpublished_changes": False})
-    if row.live_definition is None:
-        return summary
+    the name and avatar of the version ``_shown_version`` names, and never
+    ``unpublished_changes``. ``None``, not listed, for a row never published or whose shown
+    version cannot be read: the draft's own values are never the fallback."""
+    if row.shown_definition is None:
+        return None
     try:
-        name = FrozenAgent.model_validate(row.live_definition).configuration.name
+        config = FrozenAgent.model_validate(row.shown_definition).configuration
     except ValidationError:
-        return summary
-    return summary.model_copy(update={"name": name})
+        return None
+    return _summary(row).model_copy(
+        update={
+            "name": config.name,
+            "avatar_file_id": config.avatar_file_id,
+            "unpublished_changes": False,
+        }
+    )
 
 
 def _listed_unpublished(row: Any) -> bool:
@@ -1472,8 +1488,14 @@ class PostgresAgents:
             # short or empty pages while the caller's agents sat further down.
             clauses.append("created_by = :created_by")
             values["created_by"] = _created_by(created_by, ctx)
+        # ``q`` matches the name the caller is shown: the draft's for a caller who may see it,
+        # the shown version's for one who may not (decided per row below), so a search never
+        # tells the latter anything about a draft's name.
+        matches = "TRUE AS q_draft, TRUE AS q_shown"
         if q:
-            clauses.append("name ILIKE :q")
+            shown_name = f"({_SHOWN_DEFINITION} -> 'configuration' ->> 'name')"
+            clauses.append(f"(name ILIKE :q OR {shown_name} ILIKE :q)")
+            matches = f"name ILIKE :q AS q_draft, COALESCE({shown_name} ILIKE :q, FALSE) AS q_shown"
             values["q"] = f"%{q}%"
         if after is not None:
             clauses.append("(created_at, id) > (:at, :id)")
@@ -1483,7 +1505,9 @@ class PostgresAgents:
             rows = (
                 await conn.execute(
                     text(
-                        f"SELECT {_AGENT_COLUMNS}, {_LIVE_DEFINITION} FROM {SCHEMA}.agents{where} "
+                        f"SELECT {_AGENT_COLUMNS}, {_LIVE_DEFINITION}, "
+                        f"{_SHOWN_DEFINITION} AS shown_definition, {matches} "
+                        f"FROM {SCHEMA}.agents{where} "
                         "ORDER BY created_at, id LIMIT :limit"
                     ),
                     values,
@@ -1509,12 +1533,16 @@ class PostgresAgents:
             )
         }
         readers = await self.draft_readers(ctx, list(allowed))
-        items = [
-            _summary(r) if from_uuid(r.id, "agt") in readers else _published_summary(r)
-            for r in page
-            if from_uuid(r.id, "agt") in allowed
-            and (from_uuid(r.id, "agt") in readers or _shown_version(r) is not None)
-        ]
+        items: list[AgentSummary] = []
+        for r in page:
+            agent_id = from_uuid(r.id, "agt")
+            if agent_id not in allowed:
+                continue
+            if agent_id in readers:
+                if r.q_draft:
+                    items.append(_summary(r))
+            elif r.q_shown and (shown := _published_summary(r)) is not None:
+                items.append(shown)
         return AgentPage(items=items, next_cursor=cursor)
 
     async def get_agent(self, ctx: TenantContext, agent_id: str) -> Agent:
@@ -3929,9 +3957,11 @@ class PostgresAgents:
         """
         self._admit("approval_view", ctx)
         await self._authorizer.authorize(ctx, READ, _target(agent_id))
-        # The view is the whole draft: a person's credential needs edit or test rights on it.
-        # The assistant's run is held to its operation by M1, as before.
-        if ctx.credential != "run" and not await self.sees_draft(ctx, agent_id):
+        # The view is the whole draft: a person's credential needs edit or test rights on it, and
+        # so does a run acting as a user (the assistant's), by that user's rights now. Any other
+        # run is held to its operation by M1, as before.
+        acts_for_person = ctx.credential != "run" or ctx.actor.kind == "user"
+        if acts_for_person and not await self.sees_draft(ctx, agent_id):
             raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._load(conn, agent_id)
@@ -4638,10 +4668,13 @@ async def _as_published(conn: AsyncConnection, row: Any) -> Agent:
     if shown is None:
         raise ApiError("agent.not_found", status=404)
     draft = _agent(row, None)
-    published = _published_view(FrozenAgent.model_validate(shown.definition), {})
+    frozen = FrozenAgent.model_validate(shown.definition)
     values = draft.model_dump(mode="json")
-    values.update(published)
-    values.update(lock=None, unpublished_changes=False)
+    values.update(_published_view(frozen, {}))
+    # The avatar is set on the draft and frozen at publish, but is not one of ``_DRAFT_FIELDS``.
+    values.update(
+        avatar_file_id=frozen.configuration.avatar_file_id, lock=None, unpublished_changes=False
+    )
     return Agent.model_validate(values)
 
 
