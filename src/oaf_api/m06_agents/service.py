@@ -955,6 +955,7 @@ def _summary(row: Any) -> AgentSummary:
         name=row.name,
         state=row.state,
         current_version=row.current_version,
+        avatar_file_id=_avatar_of(row),
         created_by=row.created_by,
         unpublished_changes=_listed_unpublished(row),
         updated_at=row.updated_at,

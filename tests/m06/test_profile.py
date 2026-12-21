@@ -15,6 +15,7 @@ from oaf_kernel.contracts.m09_orchestrator import ChangeRisk, LedgerEntry
 from oaf_kernel.definitions import ToolPin
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import new_id, to_uuid
+from oaf_kernel.pagination import PageParams
 from oaf_kernel.providers.types import ModelCapabilities
 
 from oaf_api.m06_agents import service as service_module
@@ -631,6 +632,40 @@ async def test_a_null_avatar_clears_it_and_asks_m18_nothing(harness: RealAgentsH
     await _edit(harness, ctx, agent, avatar_file_id=None)
     assert (await harness.service.get_agent(ctx, agent)).avatar_file_id is None
     assert len(harness.files.asked) == 1
+
+
+async def test_a_listed_row_carries_the_avatar_get_agent_answers(
+    harness: RealAgentsHarness,
+) -> None:
+    """``listAgents`` answers each agent's ``avatar_file_id`` as ``getAgent`` does, so a list can
+    show the picture without opening every agent: with and without one, while a draft, once
+    published, and when a published agent's draft names a new picture (``getAgent`` answers the
+    draft's, and so does the list)."""
+    ctx = await harness.context("t1", "session", "builder")
+    plain = await _draft(harness, ctx)
+    pictured = await _draft(harness, ctx)
+    first = harness.files.allow(ctx, new_id("fil"))
+    await _edit(harness, ctx, pictured, avatar_file_id=first)
+
+    async def listed() -> dict[str, str | None]:
+        page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+        return {a.id: a.avatar_file_id for a in page.items}
+
+    async def opened(agent_id: str) -> str | None:
+        return (await harness.service.get_agent(ctx, agent_id)).avatar_file_id
+
+    assert await listed() == {plain: None, pictured: first}
+    assert await listed() == {plain: await opened(plain), pictured: await opened(pictured)}
+
+    await _publish(harness, ctx, plain)
+    await _publish(harness, ctx, pictured)
+    assert await listed() == {plain: None, pictured: first}
+
+    second = harness.files.allow(ctx, new_id("fil"))
+    await _edit(harness, ctx, pictured, avatar_file_id=second)
+    after = await harness.service.get_agent(ctx, pictured)
+    assert (after.state, after.avatar_file_id) == ("published", second)
+    assert await listed() == {plain: await opened(plain), pictured: second}
 
 
 async def test_with_no_m18_bound_an_avatar_is_refused_not_unchecked(

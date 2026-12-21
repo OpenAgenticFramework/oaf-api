@@ -1270,8 +1270,21 @@
         "type": "object"
       },
       "AgentSummary": {
-        "description": "One row of ``listAgents``.\n\n``created_by`` and ``unpublished_changes`` are ``getAgent``'s own values for the same agent\n(oaf-api#125), so a list need not open each agent to show who made it or that its draft has\nmoved on from what runs.",
+        "description": "One row of ``listAgents``.\n\n``created_by`` and ``unpublished_changes`` (oaf-api#125) and ``avatar_file_id`` (oaf-ui#231)\nare ``getAgent``'s own values for the same agent, so a list need not open each agent to show\nwho made it, that its draft has moved on from what runs, or its picture.",
         "properties": {
+          "avatar_file_id": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar File Id"
+          },
           "created_by": {
             "title": "Created By",
             "type": "string"

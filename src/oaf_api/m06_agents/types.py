@@ -338,15 +338,18 @@ class RollbackAgentRequest(BaseModel):
 class AgentSummary(BaseModel):
     """One row of ``listAgents``.
 
-    ``created_by`` and ``unpublished_changes`` are ``getAgent``'s own values for the same agent
-    (oaf-api#125), so a list need not open each agent to show who made it or that its draft has
-    moved on from what runs.
+    ``created_by`` and ``unpublished_changes`` (oaf-api#125) and ``avatar_file_id`` (oaf-ui#231)
+    are ``getAgent``'s own values for the same agent, so a list need not open each agent to show
+    who made it, that its draft has moved on from what runs, or its picture.
     """
 
     id: str = AgentId
     name: str
     state: AgentState
     current_version: int | None = Field(default=None, ge=1)
+    #: The agent's picture: an M18 file (``fil_``) the reader can fetch through ``getFile`` and
+    #: ``downloadFileContent``. The id and nothing else -- M6 stores no image and serves no bytes.
+    avatar_file_id: str | None = AvatarFileId
     #: Who made the agent: the actor ``createAgent`` recorded (a ``usr_…`` or ``key_…`` id).
     created_by: str
     #: A published agent whose draft differs from its live version, by ``getAgent``'s rule;
