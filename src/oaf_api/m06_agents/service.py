@@ -403,17 +403,21 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "revoke_host_grant": _PUBLIC,
 }
 
-#: ``allowed_actions``: each answer, the method whose credential kinds (``KINDS``) admit it and the
-#: action M1 is asked on the agent, as that operation asks them. ``run`` is M09's ``startRun``,
-#: whose kinds are M09's own, so only M1 decides it here. ``draft`` and ``copy`` are decided by
-#: ``draft_readers``' rule and ``may_copy``.
-_ALLOWED: tuple[tuple[AgentAction, str | None, str], ...] = (
-    ("edit", "update_agent_draft", EDIT),
-    ("test", "freeze_draft_for_test", TEST),
-    ("run", None, RUN),
-    ("publish", "publish_agent", PUBLISH),
-    ("stop", "stop_agent", STOP),
-    ("delete", "delete_agent", DELETE),
+#: ``startRun``'s credential kinds (contract M09, section 3), the operation M1's ``agent.run`` is
+#: asked for. Its ``run`` kind is a run starting one of its own pinned children, never a caller
+#: starting this agent, so it is not one here.
+_START_RUN_KINDS: frozenset[CredentialKind] = frozenset({"session", "api_key", "delegation"})
+
+#: ``allowed_actions``: each answer, the credential kinds its operation admits (``KINDS``) and the
+#: action M1 is asked on the agent, as that operation asks them. ``draft`` and ``copy`` are
+#: decided by ``draft_readers``' rule and ``may_copy``.
+_ALLOWED: tuple[tuple[AgentAction, frozenset[CredentialKind], str], ...] = (
+    ("edit", KINDS["update_agent_draft"], EDIT),
+    ("test", KINDS["freeze_draft_for_test"], TEST),
+    ("run", _START_RUN_KINDS, RUN),
+    ("publish", KINDS["publish_agent"], PUBLISH),
+    ("stop", KINDS["stop_agent"], STOP),
+    ("delete", KINDS["delete_agent"], DELETE),
 )
 
 #: M2's owner action the export is checked with (contract M02, ``tenancy.export``).
@@ -2732,11 +2736,11 @@ class PostgresAgents:
         empty list: such a caller sees the published view, as any reader does."""
         granted: set[AgentAction] = set()
         raw: set[str] = set()
-        for name, method, action in _ALLOWED:
+        for name, kinds, action in _ALLOWED:
             if not await permitted(self._authorizer, ctx, action, [agent_id]):
                 continue
             raw.add(action)
-            if method is None or ctx.credential in KINDS[method]:
+            if ctx.credential in kinds:
                 granted.add(name)
         if any(action in raw for action in DRAFT_ACTIONS):
             granted.add("draft")
