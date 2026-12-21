@@ -184,6 +184,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
 from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
+from oaf_api.m06_agents.draft_access import draft_readers
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.host_grants import (
     delete_grant,
@@ -962,6 +963,20 @@ def _summary(row: Any) -> AgentSummary:
     )
 
 
+def _published_summary(row: Any) -> AgentSummary:
+    """A listed row for a caller who may not see the draft (``getAgent``'s ``_as_published``):
+    the live version's name when one is live, and never ``unpublished_changes``. A row never
+    published is not listed to such a caller at all (``list_agents``)."""
+    summary = _summary(row).model_copy(update={"unpublished_changes": False})
+    if row.live_definition is None:
+        return summary
+    try:
+        name = FrozenAgent.model_validate(row.live_definition).configuration.name
+    except ValidationError:
+        return summary
+    return summary.model_copy(update={"name": name})
+
+
 def _listed_unpublished(row: Any) -> bool:
     """``getAgent``'s ``unpublished_changes`` for a listed row, by the same rule
     (``_unpublished``). A row whose stored draft or live version cannot be compared answers
@@ -1493,14 +1508,26 @@ class PostgresAgents:
                 ctx, READ, [_target(from_uuid(r.id, "agt")) for r in page]
             )
         }
-        items = [_summary(r) for r in page if from_uuid(r.id, "agt") in allowed]
+        readers = await self.draft_readers(ctx, list(allowed))
+        items = [
+            _summary(r) if from_uuid(r.id, "agt") in readers else _published_summary(r)
+            for r in page
+            if from_uuid(r.id, "agt") in allowed
+            and (from_uuid(r.id, "agt") in readers or _shown_version(r) is not None)
+        ]
         return AgentPage(items=items, next_cursor=cursor)
 
     async def get_agent(self, ctx: TenantContext, agent_id: str) -> Agent:
+        """The draft for a caller who may edit or test the agent. For one who may only read or use
+        it, the same shape filled from its published content (``_as_published``), and
+        ``agent.not_found`` while it has never been published: such a caller sees no draft."""
         self._admit("get_agent", ctx)
         await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        sees_draft = await self.sees_draft(ctx, agent_id)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._load(conn, agent_id)
+            if not sees_draft:
+                return await _as_published(conn, row)
             agent = _agent(row, await self._lock_of(conn, row.id))
             return await _with_unpublished(conn, row, agent)
 
@@ -1635,6 +1662,18 @@ class PostgresAgents:
         await self._authorizer.register_resource(ctx, TargetRef(kind=RESOURCE_KIND, id=agent.id))
         await self._record(ctx, "agents.agent.created", agent.id, None, agent)
         return agent
+
+    async def readable_revision(self, ctx: TenantContext, agent_id: str) -> int:
+        """The agent's draft revision for a caller who may read it (``agent.read``), whether or
+        not it may see the draft: the number ``getAgent`` answers as its ``ETag`` either way, and
+        no draft content. For M15's undo, which compares it before the reversing call is decided
+        for the user's permission now, so a user who lost edit rights is refused by that call
+        rather than told the change was superseded."""
+        self._admit("get_agent", ctx)
+        await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = await self._load(conn, agent_id)
+        return int(row.draft_revision)
 
     async def ever_published_of(self, ctx: TenantContext, agent_id: str) -> bool | None:
         """Whether the agent has ever been published -- any version, so a stopped agent still
@@ -2626,6 +2665,22 @@ class PostgresAgents:
                 await self._visible(ctx, agent_id)
             raise
 
+    async def draft_readers(self, ctx: TenantContext, agent_ids: Sequence[str]) -> set[str]:
+        """The agents among ``agent_ids`` whose draft the caller may see (``draft_access``)."""
+        return await draft_readers(self._authorizer, ctx, agent_ids)
+
+    async def sees_draft(self, ctx: TenantContext, agent_id: str) -> bool:
+        """Whether the caller may see ``agent_id``'s draft (``draft_readers``)."""
+        return agent_id in await self.draft_readers(ctx, [agent_id])
+
+    async def gate_draft(self, ctx: TenantContext, agent_id: str) -> None:
+        """The gate of a read of the draft's own data (its tests, results and knowledge):
+        ``agent.not_found`` for a caller who may not read the agent, ``auth.forbidden`` for one
+        who may read it but neither edit nor test it, as every other permission refusal."""
+        await self._visible(ctx, agent_id)
+        if not await self.sees_draft(ctx, agent_id):
+            raise ApiError("auth.forbidden", status=403)
+
     async def _visible(self, ctx: TenantContext, agent_id: str) -> None:
         """``agent.not_found`` for an agent the caller may not even read (M06AgentsSuite's
         ``test_second_editor_gets_locked_error``): a lock answer must not tell a stranger that the
@@ -2980,10 +3035,13 @@ class PostgresAgents:
         original is untouched. The copy names the same knowledge set, which is not owned by any
         one agent's lifetime (``knowledge_sets`` has no foreign key to ``agents``), so deleting the
         original never reaches it. ``agent.copy`` is not shareable: the copy is the caller's own,
-        so reading the original (``agent.read``) is the only standing it needs there."""
+        so reading the original's draft is the only standing it needs there: ``agent.read`` and
+        edit or test rights on it (``gate_draft``), since the copy is the draft."""
         self._admit("copy_agent", ctx)
         await self._authorizer.authorize(ctx, COPY)
         await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        if not await self.sees_draft(ctx, agent_id):
+            raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             original = await self._load(conn, agent_id)
             row = (
@@ -3615,12 +3673,16 @@ class PostgresAgents:
             if scope.version_ref != f"agent:{agent_id}:{canonical}":
                 raise missing
         else:
+            # A person's credential: the snapshot is the draft, so read access to it is the
+            # draft's (``sees_draft``: edit or test rights), not ``agent.read`` alone.
             try:
                 await self._authorizer.authorize(ctx, READ, _target(agent_id))
             except ApiError as exc:
                 if exc.code in ("auth.forbidden", "agent.not_found"):
                     raise missing from None
                 raise
+            if not await self.sees_draft(ctx, agent_id):
+                raise missing
         return self._served(found)
 
     async def release_test_snapshot(self, ctx: TenantContext, snapshot_id: str) -> None:
@@ -3867,6 +3929,10 @@ class PostgresAgents:
         """
         self._admit("approval_view", ctx)
         await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        # The view is the whole draft: a person's credential needs edit or test rights on it.
+        # The assistant's run is held to its operation by M1, as before.
+        if ctx.credential != "run" and not await self.sees_draft(ctx, agent_id):
+            raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._load(conn, agent_id)
             # Against the last published version (OpenAgenticFramework#597): the live one, or for
@@ -4540,6 +4606,43 @@ async def _with_unpublished(conn: AsyncConnection, row: Any, agent: Agent) -> Ag
     return agent.model_copy(
         update={"unpublished_changes": _unpublished(row, agent, live.definition)}
     )
+
+
+def _shown_version(row: Any) -> int | None:
+    """The version a caller who may not see the draft is shown: the live one, or for a stopped
+    agent the one that was live when it stopped. ``None`` for an agent never published."""
+    if row.state == "published" and row.current_version is not None:
+        return int(row.current_version)
+    return None if row.last_live_version is None else int(row.last_live_version)
+
+
+async def _as_published(conn: AsyncConnection, row: Any) -> Agent:
+    """``getAgent``'s answer for a caller who may not see the draft: the agent in the same shape,
+    its definition fields filled from the version ``_shown_version`` names, no lock and no
+    ``unpublished_changes``. ``agent.not_found`` for an agent never published, the answer of one
+    that is not there, so the reply tells nothing about a draft."""
+    version = _shown_version(row)
+    shown = (
+        None
+        if version is None
+        else (
+            await conn.execute(
+                text(
+                    f"SELECT definition FROM {SCHEMA}.agent_versions "
+                    "WHERE agent_id = :a AND version = :v"
+                ),
+                {"a": row.id, "v": version},
+            )
+        ).first()
+    )
+    if shown is None:
+        raise ApiError("agent.not_found", status=404)
+    draft = _agent(row, None)
+    published = _published_view(FrozenAgent.model_validate(shown.definition), {})
+    values = draft.model_dump(mode="json")
+    values.update(published)
+    values.update(lock=None, unpublished_changes=False)
+    return Agent.model_validate(values)
 
 
 def _unpublished(row: Any, agent: Agent, definition: Any) -> bool:

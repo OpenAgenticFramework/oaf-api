@@ -147,11 +147,23 @@ async def test_a_person_assigns_a_key_to_an_agent_and_a_workflow_over_http(
                 404,
                 "connection.assign_target_not_found",
             )
-        # Shared to read, not to edit (M1's real share): Ana may not assign to it.
+        # Shared to read only (M1's real share): an agent never published is not found to a
+        # person who may not see its draft.
         shared = await bo_call(
             "PUT",
             f"/v1/access/agent/{theirs}",
             {"shares": [{"user_id": ana, "actions": ["agent.read"]}]},
+        )
+        assert shared.status_code == 200, shared.text
+        assert _code(await ana_call("PUT", f"{path}/agent/{theirs}")) == (
+            404,
+            "connection.assign_target_not_found",
+        )
+        # Shared to read and test, not to edit: Ana sees it and may not assign to it.
+        shared = await bo_call(
+            "PUT",
+            f"/v1/access/agent/{theirs}",
+            {"shares": [{"user_id": ana, "actions": ["agent.read", "agent.test"]}]},
         )
         assert shared.status_code == 200, shared.text
         assert _code(await ana_call("PUT", f"{path}/agent/{theirs}")) == (

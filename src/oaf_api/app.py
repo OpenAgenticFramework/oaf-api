@@ -2394,7 +2394,9 @@ class AssistantTargets:
             return None
         try:
             if target_kind == "agent":
-                return int((await self._agents.get_agent(ctx, target_id)).revision)
+                # The revision only, for whoever may read the agent: ``getAgent`` answers an
+                # agent never published as not found to a reader who may not see its draft.
+                return int(await self._agents.readable_revision(ctx, target_id))
             if target_kind == "workflow" and self._workflows is not None:
                 return int((await self._workflows.get_workflow(ctx, target_id)).revision)
         except ApiError as exc:

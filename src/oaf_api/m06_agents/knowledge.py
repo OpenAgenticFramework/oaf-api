@@ -60,6 +60,7 @@ from pydantic.types import AwareDatetime
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from oaf_api.m06_agents.draft_access import draft_readers
 from oaf_api.m06_agents.locks import load_lock
 from oaf_api.m06_agents.search import search_set, vector_literal
 
@@ -281,6 +282,10 @@ class Authorizes(Protocol):
     async def authorize(
         self, ctx: TenantContext, action: str, target: Target | None = None
     ) -> None: ...
+
+    async def filter_authorized(
+        self, ctx: TenantContext, action: str, targets: Sequence[Target]
+    ) -> list[Target]: ...
 
 
 class KnowledgeAudit(Protocol):
@@ -687,6 +692,9 @@ class PostgresKnowledge:
     async def get_agent_knowledge(self, ctx: TenantContext, agent_id: str) -> AgentKnowledge:
         self._admit("get_agent_knowledge", ctx)
         await self._authorizer.authorize(ctx, READ, _agent_target(agent_id))
+        # The draft's knowledge: for a person who may edit or test the agent (``draft_access``).
+        if not await draft_readers(self._authorizer, ctx, [agent_id]):
+            raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._agent(conn, agent_id, for_update=False)
             sources = (
@@ -848,9 +856,12 @@ class PostgresKnowledge:
             await self._authorizer.authorize(ctx, SEARCH, _set_target(knowledge_set_id))
         else:
             await self._authorizer.authorize(ctx, SEARCH)
-            await self._authorizer.authorize(
-                ctx, READ, _agent_target(from_uuid(found.agent_id, "agt"))
-            )
+            owner = from_uuid(found.agent_id, "agt")
+            await self._authorizer.authorize(ctx, READ, _agent_target(owner))
+            # A person searches from the test panel, over the draft's sets: edit or test rights
+            # on the agent (``draft_access``), not ``agent.read`` alone.
+            if not await draft_readers(self._authorizer, ctx, [owner]):
+                raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             return await search_set(
                 conn,

@@ -21111,7 +21111,7 @@
         ]
       },
       "get": {
-        "description": "The draft or the published agent, with the lock holder and the ETag.\n\nA 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3\nseconds for another person's edits (ADR 0008: no event is emitted for a draft save).",
+        "description": "The draft or the published agent, with the lock holder and the ETag.\n\nThe draft is shown to a caller who may edit or test the agent. A caller who may only read\nor use it gets the same shape filled from its published version (the live one, or for a\nstopped agent the one that was live), with no lock and ``unpublished_changes`` false; an\nagent never published is ``agent.not_found`` to them.\n\nA 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3\nseconds for another person's edits (ADR 0008: no event is emitted for a draft save).",
         "operationId": "getAgent",
         "parameters": [
           {
