@@ -2744,14 +2744,22 @@ class PostgresAgents:
                 granted.add(name)
         if any(action in raw for action in DRAFT_ACTIONS):
             granted.add("draft")
-        if ctx.credential in KINDS["copy_agent"] and await self.may_copy(ctx, agent_id):
+        # The draft's sight is already answered above, so ``may_copy`` does not ask M1 again.
+        if ctx.credential in KINDS["copy_agent"] and await self.may_copy(
+            ctx, agent_id, sees_draft="draft" in granted
+        ):
             granted.add("copy")
         return [name for name in AGENT_ACTIONS if name in granted]
 
-    async def may_copy(self, ctx: TenantContext, agent_id: str) -> bool:
+    async def may_copy(
+        self, ctx: TenantContext, agent_id: str, *, sees_draft: bool | None = None
+    ) -> bool:
         """``copyAgent``'s standing: ``agent.copy`` (not shareable, so asked with no target),
         ``agent.read`` on the original and sight of its draft (``sees_draft``), because the copy
-        is the draft."""
+        is the draft. A caller that has just decided the draft's sight by the same rule passes it
+        as ``sees_draft``; a caller without it is never admitted, so M1 is not asked."""
+        if sees_draft is False:
+            return False
         try:
             await self._authorizer.authorize(ctx, COPY)
             await self._authorizer.authorize(ctx, READ, _target(agent_id))
@@ -2759,7 +2767,9 @@ class PostgresAgents:
             if exc.code == "auth.forbidden":
                 return False
             raise
-        return await self.sees_draft(ctx, agent_id)
+        if sees_draft is None:
+            return await self.sees_draft(ctx, agent_id)
+        return sees_draft
 
     async def gate_draft(self, ctx: TenantContext, agent_id: str) -> None:
         """The gate of a read of the draft's own data (its tests, results and knowledge):
