@@ -3572,7 +3572,8 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
     (oaf-orchestrator#135) no definer: ``operation_ledger.proposed_call``, the arguments an
     approval was granted for, so a resumed box makes that call instead of asking the model again,
     with the ``CHECK`` that keeps them only while the row is ``intended``, and 0004f
-    (OpenAgenticFramework#55) the purge and A15 replaced in place for web access.
+    (OpenAgenticFramework#55) the purge and A15 replaced in place for web access, and 0004g
+    (OpenAgenticFramework#176) no definer: a listed_only row for every workspace M9 already knows.
 
     **What this test does not establish.** It reads the checked-in artefact and nothing else, so it
     cannot say the artefact still matches the source it names: ``generated_from`` is asserted to be
@@ -3618,7 +3619,13 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
         "0004d_change_risk",
         "0004e_run_release_generation",
         "0004f_web_access",
+        "0004g_web_access_backfill",
     ], sorted(chain.revisions)
+    # 0004g (OpenAgenticFramework#176): an explicit listed_only row for every workspace M9
+    # already knows, so a missing mode can read ask; no definer.
+    parents, backfill = chain.revisions["0004g_web_access_backfill"]
+    assert parents == ("0004f_web_access",), parents
+    assert backfill == {}, backfill
     # 0004f (OpenAgenticFramework#55): web_access_settings, the runs' host columns and the
     # host_access card; the purge and A15 replaced in place.
     parents, web = chain.revisions["0004f_web_access"]
