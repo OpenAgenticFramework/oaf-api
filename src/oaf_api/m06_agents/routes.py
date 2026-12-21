@@ -222,6 +222,11 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
     ) -> Agent | Response:
         """The draft or the published agent, with the lock holder and the ETag.
 
+        The draft is shown to a caller who may edit or test the agent. A caller who may only read
+        or use it gets the same shape filled from its published version (the live one, or for a
+        stopped agent the one that was live), with no lock and ``unpublished_changes`` false; an
+        agent never published is ``agent.not_found`` to them.
+
         A 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3
         seconds for another person's edits (ADR 0008: no event is emitted for a draft save).
         """

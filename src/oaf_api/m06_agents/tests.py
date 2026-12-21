@@ -192,6 +192,14 @@ class PostgresAgentTests:
             await self._agents._load(conn, agent_id)
         await self._agents.gate(ctx, action, agent_id)
 
+    async def _authorize_draft(self, ctx: TenantContext, agent_id: str) -> None:
+        """``_authorize`` for a read of the tests and their results, which belong to the draft:
+        ``agent.not_found`` for a caller who cannot see the agent, ``auth.forbidden`` for one who
+        may read or use it but may neither edit nor test it (``draft_access``)."""
+        async with scoped_transaction(self._engine, ctx) as conn:
+            await self._agents._load(conn, agent_id)
+        await self._agents.gate_draft(ctx, agent_id)
+
     async def _pin_reviewers(self, ctx: TenantContext, case: TestCase) -> TestCase:
         """Every reviewer assertion re-pinned to its reviewer's current published version."""
         pinned = []
@@ -264,8 +272,9 @@ class PostgresAgentTests:
     ) -> Page[AgentTest]:
         self._admit(ctx)
         # The same gate as every other test route: an agent the caller cannot see is
-        # ``agent.not_found``, before any test data is read.
-        await self._authorize(ctx, READ, agent_id)
+        # ``agent.not_found``, before any test data is read; the tests are the draft's, so a
+        # caller who may neither edit nor test the agent is refused.
+        await self._authorize_draft(ctx, agent_id)
         after = _keyset(params, ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._agents._load(conn, agent_id)
@@ -649,8 +658,9 @@ class PostgresAgentTests:
         """The agent's outcomes, newest first; only one test snapshot's with ``snapshot_id``."""
         self._admit(ctx)
         # The same gate as every other test route: an agent the caller cannot see is
-        # ``agent.not_found``, before any test data is read.
-        await self._authorize(ctx, READ, agent_id)
+        # ``agent.not_found``, before any test data is read; the tests are the draft's, so a
+        # caller who may neither edit nor test the agent is refused.
+        await self._authorize_draft(ctx, agent_id)
         after = _keyset(params, ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = await self._agents._load(conn, agent_id)

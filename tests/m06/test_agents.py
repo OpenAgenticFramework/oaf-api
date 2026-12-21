@@ -299,6 +299,9 @@ async def test_the_created_by_filter_shows_no_agent_the_list_would_not(
     nothing is empty -- each the unfiltered list's answer cut down, never more."""
     owner = await harness.context("t1", "session", "owner")
     shared = await harness.service.create_agent(owner, "Shared", None)
+    # Published: a viewer, who may not see a draft, is listed only agents that have a version.
+    shared = await harness.service.update_agent_draft(owner, shared.id, shared.revision, _ready())
+    await harness.service.publish_agent(owner, shared.id, shared.revision)
     await harness.service.create_agent(owner, "Private", None)
     viewer = await harness.context("t1", "session", "viewer")
     harness.share_agent(viewer, shared.id)

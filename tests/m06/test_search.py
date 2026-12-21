@@ -9,6 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
+from oaf_kernel.context import TenantContext
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from sqlalchemy import text
@@ -217,19 +218,31 @@ async def test_run_credential_search_limited_to_its_pinned_knowledge_set(
     assert theirs
 
 
-async def test_session_search_needs_read_access_to_the_sets_agent(kit: KnowledgeKit) -> None:
+async def test_session_search_needs_draft_access_to_the_sets_agent(kit: KnowledgeKit) -> None:
+    """A person searches from the test panel, over the draft's sets: reading the agent is not
+    enough, the person must be able to edit or test it."""
     owner = await kit.owner()
     agent, kset, _ = await kit.ready_set(owner, ["shared knowledge"])
     viewer = await kit.h.context("t1", "session", "viewer")
+    builder = await kit.h.context("t1", "session", "builder")
+    for person in (viewer, builder):
+        assert await _code(kit.knowledge.search(person, kset, "knowledge", None, 8, 4000)) == (
+            "auth.forbidden"
+        )
+
+    def share(person: TenantContext, actions: str) -> None:
+        kit.h.su.execute(
+            "INSERT INTO m01_identity.shares (tenant_id, target_kind, target_id, user_id, "
+            f"actions) VALUES (%s, 'agent', %s, %s, ARRAY[{actions}])",
+            (to_uuid(person.tenant_id, "ten"), agent, to_uuid(person.actor.id, "usr")),
+        )
+
+    share(viewer, "'agent.read'")
     assert await _code(kit.knowledge.search(viewer, kset, "knowledge", None, 8, 4000)) == (
         "auth.forbidden"
     )
-    kit.h.su.execute(
-        "INSERT INTO m01_identity.shares (tenant_id, target_kind, target_id, user_id, actions) "
-        "VALUES (%s, 'agent', %s, %s, ARRAY['agent.read'])",
-        (to_uuid(viewer.tenant_id, "ten"), agent, to_uuid(viewer.actor.id, "usr")),
-    )
-    found = await kit.knowledge.search(viewer, kset, "knowledge", None, 8, 4000)
+    share(builder, "'agent.read', 'agent.test'")
+    found = await kit.knowledge.search(builder, kset, "knowledge", None, 8, 4000)
     assert [c.text for c in found.chunks] == ["shared knowledge"]
     api_key = await kit.h.context("t1", "api_key", "admin")
     assert await _code(kit.knowledge.search(api_key, kset, "knowledge", None, 8, 4000)) == (
