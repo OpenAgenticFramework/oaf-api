@@ -306,11 +306,24 @@ async def test_get_connection_names_what_uses_it_that_the_caller_may_read_over_h
         # Bo's agent is only counted: no id, no name.
         assert idle not in read.text and theirs not in read.text and "Bo's agent" not in read.text
 
-        # Bo's agent names it too; shared to read, Ana sees it.
+        # Bo's agent names it too, in its draft only (never published). Shared to read only,
+        # Ana may not see the draft: the agent is neither listed nor counted, as its draft
+        # tells her nothing.
         shared = await bo_call(
             "PUT",
             f"/v1/access/agent/{theirs}",
             {"shares": [{"user_id": ana, "actions": ["agent.read"]}]},
+        )
+        assert shared.status_code == 200, shared.text
+        read = await ana_call("GET", path)
+        assert [a["id"] for a in read.json()["used_by"]["agents"]] == [agent]
+        assert read.json()["used_by"]["hidden"] == 0
+        assert theirs not in read.text and "Bo's agent" not in read.text
+        # Shared to read and test, Ana may see the draft, and so sees it.
+        shared = await bo_call(
+            "PUT",
+            f"/v1/access/agent/{theirs}",
+            {"shares": [{"user_id": ana, "actions": ["agent.read", "agent.test"]}]},
         )
         assert shared.status_code == 200, shared.text
         used_by = (await ana_call("GET", path)).json()["used_by"]

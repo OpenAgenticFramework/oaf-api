@@ -4983,7 +4983,7 @@
         "type": "object"
       },
       "ConnectionUsage": {
-        "description": "What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version\nnames it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller\nmay read are listed; the others in the caller's workspace are only counted in ``hidden``, with\nno id and no name, so removing it can say \"and N more you cannot see\".",
+        "description": "What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version\nnames it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller\nmay read are listed; the others in the caller's workspace are only counted in ``hidden``, with\nno id and no name, so removing it can say \"and N more you cannot see\". An agent whose draft\nthe caller may not see (neither edit nor test rights) is listed only when its published\nversion names the connection, under that version's name, as ``getAgent`` shows it.",
         "properties": {
           "agents": {
             "items": {

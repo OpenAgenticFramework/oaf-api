@@ -8,6 +8,7 @@ A person who may only use it (``agent.read`` and ``agent.run``, neither ``agent.
 agent that has not been published, and is refused every read of what the draft holds: its saved
 tests and their results, its knowledge, a test snapshot, a copy and the approval view."""
 
+import json
 import uuid
 from collections.abc import Sequence
 
@@ -17,6 +18,7 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
+from oaf_api.m06_agents.service import _NAMING_CONNECTION
 from oaf_api.m06_agents.types import AgentDraftChange, StartAgentTestRunRequest
 from tests.m06.harness import RealAgentsHarness
 from tests.m06.knowledge_support import KnowledgeKit
@@ -294,3 +296,81 @@ async def test_the_assistants_run_shows_the_approval_view_only_to_a_user_who_may
 
     assert await view(user) == "auth.forbidden"
     assert await view(builder) is None  # the control
+
+
+def _draft_connections(harness: RealAgentsHarness, agent: str, *connections: str) -> None:
+    """The draft's connections, written straight to its row: which connections a draft may name
+    is M5's subject (``check_bindable``); what is read back here is M6's."""
+    harness.su.execute(
+        "UPDATE m06_agents.agents SET bound_connection_ids = %s::jsonb WHERE id = %s",
+        (json.dumps(list(connections)), to_uuid(agent, "agt")),
+    )
+
+
+async def _published_naming(harness: RealAgentsHarness, ctx: TenantContext) -> tuple[str, str, str]:
+    """``_published``'s agent, its published version binding ``live`` and its draft then naming
+    ``draft`` as well: ``(agent, draft, live)``."""
+    live, draft = harness.connections.add(), harness.connections.add()
+    agent = await _draft(harness, ctx, "Live")
+    _draft_connections(harness, agent, live)
+    revision = (await harness.service.get_agent(ctx, agent)).revision
+    await harness.service.publish_agent(ctx, agent, revision)
+    await _edit(harness, ctx, agent, prompt=DRAFT, name="Live (draft)")
+    _draft_connections(harness, agent, draft, live)
+    return agent, draft, live
+
+
+async def test_use_only_used_by_follows_the_shown_version(harness: RealAgentsHarness) -> None:
+    """``getConnection``'s ``used_by`` (``agents_naming_connection``): a person who may only use
+    the agent sees it only where its shown version names the connection, under that version's
+    name; its draft's connections and name are not told, not even as a count."""
+    builder = await harness.context("t1", "session", "builder")
+    agent, draft_conn, live_conn = await _published_naming(harness, builder)
+    user = await _person(harness, [agent], USE)
+    editor = await _person(harness, [agent], EDIT, role="builder")
+    tester = await _person(harness, [agent], TEST, role="builder")
+    users = harness.service.agents_naming_connection
+
+    assert await users(user, draft_conn) == ([], 0)
+    assert await users(user, live_conn) == ([(agent, "Live")], 0)
+    # The controls: whoever may edit or test it sees the draft's connections and name.
+    for person in (editor, tester, builder):
+        for conn in (draft_conn, live_conn):
+            assert await users(person, conn) == ([(agent, "Live (draft)")], 0)
+    # Another workspace sees nothing, not even a count.
+    other = await harness.context("t2", "session", "owner")
+    for conn in (draft_conn, live_conn):
+        assert await users(other, conn) == ([], 0)
+
+    # Stopped: the version that was live is still the one shown.
+    await harness.service.stop_agent(builder, agent)
+    assert await users(user, live_conn) == ([(agent, "Live")], 0)
+    assert await users(user, draft_conn) == ([], 0)
+    assert await users(editor, draft_conn) == ([(agent, "Live (draft)")], 0)
+
+
+async def test_used_by_counts_an_unreadable_agent_by_its_draft_or_live_use(
+    harness: RealAgentsHarness,
+) -> None:
+    """The count for a person who may not read the agent at all is today's: draft or live."""
+    builder = await harness.context("t1", "session", "builder")
+    _, draft_conn, live_conn = await _published_naming(harness, builder)
+    stranger = await harness.context("t1", "session", "builder")
+    for conn in (draft_conn, live_conn):
+        assert await harness.service.agents_naming_connection(stranger, conn) == ([], 1)
+
+
+async def test_used_by_reads_the_shown_version_once_per_agent(harness: RealAgentsHarness) -> None:
+    """``agents_naming_connection``'s statement reads ``agent_versions`` once per agent row: the
+    planner must not copy the shown version's lookup into each expression that reads it."""
+    builder = await harness.context("t1", "session", "builder")
+    _, _, live_conn = await _published_naming(harness, builder)
+    statement = _NAMING_CONNECTION.text.replace(":c", "%(c)s")
+    plan = [
+        r[0]
+        for r in harness.su.execute(
+            "EXPLAIN (COSTS OFF) " + statement,
+            {"c": live_conn},
+        ).fetchall()
+    ]
+    assert sum("agent_versions" in line for line in plan) == 1, plan

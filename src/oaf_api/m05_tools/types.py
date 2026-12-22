@@ -226,7 +226,9 @@ class ConnectionUsage(BaseModel):
     """What uses a connection (oaf-ui#138): the agents and workflows whose draft or live version
     names it, as ``listTargetConnections`` reads a target, oldest first. Only the ones the caller
     may read are listed; the others in the caller's workspace are only counted in ``hidden``, with
-    no id and no name, so removing it can say "and N more you cannot see"."""
+    no id and no name, so removing it can say "and N more you cannot see". An agent whose draft
+    the caller may not see (neither edit nor test rights) is listed only when its published
+    version names the connection, under that version's name, as ``getAgent`` shows it."""
 
     agents: list[ConnectionUser]
     workflows: list[ConnectionUser]
