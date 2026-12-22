@@ -18,6 +18,7 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
+from oaf_api.m06_agents.service import _NAMING_CONNECTION
 from oaf_api.m06_agents.types import AgentDraftChange, StartAgentTestRunRequest
 from tests.m06.harness import RealAgentsHarness
 from tests.m06.knowledge_support import KnowledgeKit
@@ -357,3 +358,19 @@ async def test_used_by_counts_an_unreadable_agent_by_its_draft_or_live_use(
     stranger = await harness.context("t1", "session", "builder")
     for conn in (draft_conn, live_conn):
         assert await harness.service.agents_naming_connection(stranger, conn) == ([], 1)
+
+
+async def test_used_by_reads_the_shown_version_once_per_agent(harness: RealAgentsHarness) -> None:
+    """``agents_naming_connection``'s statement reads ``agent_versions`` once per agent row: the
+    planner must not copy the shown version's lookup into each expression that reads it."""
+    builder = await harness.context("t1", "session", "builder")
+    _, _, live_conn = await _published_naming(harness, builder)
+    statement = _NAMING_CONNECTION.text.replace(":c", "%(c)s")
+    plan = [
+        r[0]
+        for r in harness.su.execute(
+            "EXPLAIN (COSTS OFF) " + statement,
+            {"c": live_conn},
+        ).fetchall()
+    ]
+    assert sum("agent_versions" in line for line in plan) == 1, plan

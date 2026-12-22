@@ -962,6 +962,27 @@ _SHOWN_DEFINITION = (
     f"ELSE {SCHEMA}.agents.last_live_version END)"
 )
 
+#: ``agents_naming_connection``'s one statement: each agent whose draft names connection ``:c``
+#: (``draft_hit``: its connections or its ``git`` setting's) or whose shown version does
+#: (``shown_hit``, read as ``shown_definition``). The live version is that same version while the
+#: agent is published, so ``live_hit`` needs no second read of ``agent_versions``. ``OFFSET 0``
+#: keeps ``named`` from being inlined: inlined, the planner copies ``_SHOWN_DEFINITION`` into each
+#: expression that reads ``shown_definition``, up to seven lookups per row instead of one.
+_NAMING_CONNECTION = text(
+    "SELECT id, name, draft_hit, shown_hit, shown_definition, "
+    "  state = 'published' AND current_version IS NOT NULL AND shown_hit AS live_hit "
+    "FROM (SELECT *, coalesce(shown_definition -> 'bound_connection_ids', '[]'::jsonb) "
+    "    @> jsonb_build_array(CAST(:c AS text)) "
+    f"  OR shown_definition -> 'engine_settings' -> '{GIT_SETTING}' ->> 'connection_id' = :c "
+    "    AS shown_hit "
+    "  FROM (SELECT id, name, state, current_version, created_at, "
+    "    coalesce(bound_connection_ids, '[]'::jsonb) @> jsonb_build_array(CAST(:c AS text)) "
+    f"    OR engine_settings -> '{GIT_SETTING}' ->> 'connection_id' = :c AS draft_hit, "
+    f"    {_SHOWN_DEFINITION} AS shown_definition "
+    f"    FROM {SCHEMA}.agents WHERE state <> 'deleted' OFFSET 0) named"
+    ") hits WHERE draft_hit OR shown_hit ORDER BY created_at, id"
+)
+
 #: ``listAgents``'s ``created_by`` value for the caller's own agents (oaf-api#125).
 CREATED_BY_ME = "me"
 
@@ -4130,32 +4151,8 @@ class PostgresAgents:
         second value; the tenant wall keeps the count to the caller's own workspace). A deleted
         agent is never listed or counted."""
         self._admit("agents_naming_connection", ctx)
-        # ``shown_hit``: the version a caller who may not see the draft is shown names it. The
-        # live version is that same version while the agent is published, so ``live_hit`` needs
-        # no second read of ``agent_versions``.
         async with scoped_transaction(self._engine, ctx) as conn:
-            rows = (
-                await conn.execute(
-                    text(
-                        "SELECT id, name, draft_hit, shown_hit, shown_definition, "
-                        "  state = 'published' AND current_version IS NOT NULL AND shown_hit "
-                        "    AS live_hit "
-                        "FROM (SELECT *, coalesce(shown_definition -> 'bound_connection_ids', "
-                        "    '[]'::jsonb) @> jsonb_build_array(CAST(:c AS text)) "
-                        f"  OR shown_definition -> 'engine_settings' -> '{GIT_SETTING}' "
-                        "    ->> 'connection_id' = :c AS shown_hit "
-                        "  FROM (SELECT id, name, state, current_version, created_at, "
-                        "    coalesce(bound_connection_ids, '[]'::jsonb) "
-                        "      @> jsonb_build_array(CAST(:c AS text)) "
-                        f"    OR engine_settings -> '{GIT_SETTING}' ->> 'connection_id' = :c "
-                        "      AS draft_hit, "
-                        f"    {_SHOWN_DEFINITION} AS shown_definition "
-                        f"    FROM {SCHEMA}.agents WHERE state <> 'deleted') named"
-                        ") hits WHERE draft_hit OR shown_hit ORDER BY created_at, id"
-                    ),
-                    {"c": connection_id},
-                )
-            ).all()
+            rows = (await conn.execute(_NAMING_CONNECTION, {"c": connection_id})).all()
         if not rows:
             return [], 0
         allowed = {
