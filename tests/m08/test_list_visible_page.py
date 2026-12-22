@@ -8,12 +8,15 @@ a page cut by ``LIMIT`` before the per-workflow decision would come back short o
 cursor, while the caller's workflows sat further down.
 """
 
+import random
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
-from oaf_kernel.pagination import PageParams
+from oaf_kernel.ids import from_uuid
+from oaf_kernel.pagination import MAX_LIMIT, PageParams
 
-from oaf_api.m08_workflows.service import _LIST_ROUNDS
+from oaf_api.m08_workflows import service
 from tests.dbsupport import Install
 from tests.m08.harness import RealWorkflowsHarness
 
@@ -63,20 +66,91 @@ async def test_a_full_page_of_readable_workflows_carries_a_cursor_to_the_rest(
     assert len(whole.items) == 6
 
 
-async def test_past_the_round_bound_a_short_page_carries_a_cursor_that_reaches_the_rest(
-    harness: RealWorkflowsHarness,
+def test_one_page_reads_at_most_one_maximum_page_of_rows() -> None:
+    """M1 decides each row on its own, so the rows one page reads bound what it costs: no more
+    than the single ``LIMIT`` read of a ``MAX_LIMIT`` page before the rounds."""
+    assert service._LIST_SCAN == MAX_LIMIT + 1
+
+
+async def test_past_the_scan_bound_a_short_page_carries_a_cursor_that_reaches_the_rest(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``_LIST_ROUNDS`` rounds of ``limit + 1`` rows: past them the page is answered short and its
-    cursor, the last row read, still leads to the caller's workflow without skipping it."""
+    """``_LIST_SCAN`` rows read: past them the page is answered short and its cursor, the last row
+    read, still leads to the caller's workflow without skipping it."""
+    monkeypatch.setattr(service, "_LIST_SCAN", 5)
     ana = await harness.context("t1", "session", "builder")
     bea = await harness.context("t1", "session", "builder")
-    for i in range(2 * _LIST_ROUNDS + 3):
+    for i in range(7):
         await harness.service.create_workflow(ana, f"ana {i}")
     mine = (await harness.service.create_workflow(bea, "bea")).id
+    decided: list[int] = []
+    filter_authorized = harness.service._authorizer.filter_authorized
+
+    async def counting(ctx: Any, action: str, targets: Any) -> Any:
+        decided.append(len(targets))
+        return await filter_authorized(ctx, action, targets)
+
+    monkeypatch.setattr(harness.service._authorizer, "filter_authorized", counting)
 
     first = await harness.service.list_workflows(bea, None, None, PageParams(limit=1))
     assert first.items == [] and first.next_cursor is not None
+    assert decided == [2, 2, 1]
     rest = await harness.service.list_workflows(
         bea, None, None, PageParams(limit=1, cursor=first.next_cursor)
     )
     assert [w.id for w in rest.items] == [mine] and rest.next_cursor is None
+
+
+@pytest.mark.parametrize("seed", range(4))
+async def test_paging_over_random_visibility_shows_every_readable_workflow_once_in_order(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    """Random owners, ties on ``created_at``, a random page size and scan bound: following the
+    cursors yields exactly the caller's workflows, in ``(created_at, id)`` order, each once."""
+    rng = random.Random(seed)
+    monkeypatch.setattr(service, "_LIST_SCAN", rng.randint(1, 8))
+    tenant = f"t{seed}"
+    ana = await harness.context(tenant, "session", "builder")
+    bea = await harness.context(tenant, "session", "builder")
+    mine: set[str] = set()
+    created: list[str] = []
+    for i in range(rng.randint(8, 16)):
+        if rng.random() < 0.3:
+            wf = (await harness.service.create_workflow(bea, f"bea {i}")).id
+            mine.add(wf)
+        else:
+            wf = (await harness.service.create_workflow(ana, f"ana {i}")).id
+        created.append(wf)
+    # Ties: give a few runs of neighbours one shared created_at, so the id decides their order.
+    for start in range(0, len(created) - 2, 4):
+        group = [harness.row_id(wf) for wf in created[start : start + rng.randint(2, 3)]]
+        with harness.su.transaction():
+            harness.su.execute("SET LOCAL session_replication_role = replica")
+            harness.su.execute(
+                "UPDATE m08_workflows.workflows SET created_at = "
+                "(SELECT min(created_at) FROM m08_workflows.workflows WHERE id = ANY(%s)) "
+                "WHERE id = ANY(%s)",
+                (group, group),
+            )
+    ordered = [
+        from_uuid(row[0], "wf")
+        for row in harness.su.execute(
+            "SELECT id FROM m08_workflows.workflows WHERE id = ANY(%s) ORDER BY created_at, id",
+            ([harness.row_id(wf) for wf in created],),
+        ).fetchall()
+    ]
+    limit = rng.randint(1, 4)
+
+    seen: list[str] = []
+    cursor: str | None = None
+    for _ in range(len(created) + 2):
+        page = await harness.service.list_workflows(
+            bea, None, None, PageParams(limit=limit, cursor=cursor)
+        )
+        assert len(page.items) <= limit
+        seen.extend(w.id for w in page.items)
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    assert cursor is None
+    assert seen == [wf for wf in ordered if wf in mine]

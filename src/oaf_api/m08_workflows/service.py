@@ -140,7 +140,7 @@ from oaf_kernel.editlock import (
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import from_uuid, new_id, to_uuid
 from oaf_kernel.internal import current_connection
-from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
+from oaf_kernel.pagination import MAX_LIMIT, PageParams, decode_cursor, encode_cursor
 from oaf_kernel.workflows.graph import publish_refusal, validate
 from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, NodeKindCatalogue, expression_settings
 from oaf_kernel.workflows.recipes import DEFAULT_LIMIT as DEFAULT_RECIPE_LIMIT
@@ -578,10 +578,10 @@ def _settings(row: Any) -> WorkflowSettings:
     return WorkflowSettings.model_validate(row.settings)
 
 
-#: How many rounds of ``limit + 1`` rows one ``listWorkflows`` page reads while looking for the
-#: workflows its caller may read (``list_workflows``): enough for a caller who reaches few of a
-#: workspace's workflows, and a bound on what one request scans.
-_LIST_ROUNDS = 10
+#: How many rows one ``listWorkflows`` page reads, at most, while looking for the workflows its
+#: caller may read (``list_workflows``). M1 decides each row on its own, so this bounds what one
+#: request costs: one page of ``MAX_LIMIT``, the most a single ``LIMIT`` read before the rounds.
+_LIST_SCAN = MAX_LIMIT + 1
 
 
 #: ``listWorkflows``' rows: the page of workflows first (``{page}`` is its whole query, keyset and
@@ -1056,14 +1056,14 @@ class PostgresWorkflows:
         caller's workflows sat further down (a builder with five workflows behind sixty of a
         colleague's saw none). The rows are read in rounds of ``limit + 1`` until ``limit + 1``
         readable ones are found or the rows run out; the cursor is then the last workflow shown.
-        At most ``_LIST_ROUNDS`` rounds are read: past that the page is answered short and its
+        At most ``_LIST_SCAN`` rows are read: past that the page is answered short and its
         cursor is the last row read, so the next page starts after every row already decided
         and nothing is skipped or repeated."""
         self._admit("list_workflows", ctx)
         await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
         clauses = ["state <> 'deleted'"]
-        values: dict[str, Any] = {"limit": params.limit + 1}
+        values: dict[str, Any] = {}
         if state is not None:
             clauses.append("state = :state")
             values["state"] = state
@@ -1075,7 +1075,11 @@ class PostgresWorkflows:
         shown: list[Any] = []
         last_read: Any = None
         more = False
-        for _ in range(_LIST_ROUNDS):
+        budget = max(_LIST_SCAN, params.limit + 1)
+        read = 0
+        while read < budget:
+            # The last round reads only what is left of the budget.
+            values["limit"] = min(params.limit + 1, budget - read)
             where = list(clauses)
             if after is not None:
                 where.append("(created_at, id) > (:at, :id)")
@@ -1099,7 +1103,8 @@ class PostgresWorkflows:
             }
             shown.extend(r for r in rows if from_uuid(r.id, "wf") in allowed)
             last_read = rows[-1]
-            more = len(rows) > params.limit
+            read += len(rows)
+            more = len(rows) == values["limit"]
             after = (last_read.created_at.isoformat(), str(last_read.id))
             if len(shown) > params.limit or not more:
                 break
