@@ -982,7 +982,9 @@ def _listing(where: str, search: bool) -> str:
     while the agent is published it is the live version, so ``live_definition`` needs no second
     read of ``agent_versions``. ``OFFSET 0`` keeps ``listed`` from being inlined: inlined, the
     planner copies ``_SHOWN_DEFINITION`` into each expression that reads ``shown_definition``,
-    up to three lookups per row when searching instead of one."""
+    up to three lookups per row when searching instead of one. The inner ``ORDER BY`` lets the
+    ``(tenant_id, created_at, id)`` index hand rows over in page order, so ``LIMIT`` still ends
+    the scan early instead of reading every agent before a sort."""
     shown_name = "(shown_definition -> 'configuration' ->> 'name')"
     matches = "TRUE AS q_draft, TRUE AS q_shown"
     hits = ""
