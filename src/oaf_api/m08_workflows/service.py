@@ -188,6 +188,7 @@ from oaf_api.m08_workflows.publish import (
     trigger_specs,
     unavailable,
 )
+from oaf_api.m08_workflows.trio import Trio, parse_stored, trio_of, trio_of_document
 from oaf_api.m08_workflows.types import (
     Lock,
     NodeKind,
@@ -577,6 +578,33 @@ def _settings(row: Any) -> WorkflowSettings:
     return WorkflowSettings.model_validate(row.settings)
 
 
+#: ``listWorkflows``' rows: the page of workflows first (``{page}`` is its whole query, keyset and
+#: limit included), then each row's live version joined by its key -- one statement, no query per
+#: row. The stored trio comes along; a version stored before it (``NULL``) brings its frozen nodes
+#: and edges instead, to compute it from.
+_LIST = (
+    "SELECT w.*, v.trio AS version_trio, "
+    "CASE WHEN v.trio IS NULL THEN v.frozen -> 'nodes' END AS version_nodes, "
+    "CASE WHEN v.trio IS NULL THEN v.frozen -> 'edges' END AS version_edges "
+    "FROM ({page}) AS w "
+    f"LEFT JOIN {SCHEMA}.workflow_versions AS v ON v.tenant_id = w.tenant_id "
+    "AND v.workflow_id = w.id AND v.version = w.current_version "
+    "ORDER BY w.created_at, w.id"
+)
+
+
+def _row_trio(row: Any) -> Trio | None:
+    """A ``listWorkflows`` row's trio (``m08_workflows.trio``): the live version's while published,
+    draft changes or not; the draft's otherwise, computed now."""
+    if row.current_version is None:
+        return trio_of_document(row.graph["nodes"], row.graph["edges"])
+    if row.version_trio is not None:
+        return parse_stored(row.version_trio)
+    if row.version_nodes is None:
+        return None
+    return trio_of_document(row.version_nodes, row.version_edges)
+
+
 def _summary(row: Any, lock: Lock | None) -> WorkflowSummary:
     return WorkflowSummary(
         id=from_uuid(row.id, "wf"),
@@ -591,6 +619,7 @@ def _summary(row: Any, lock: Lock | None) -> WorkflowSummary:
         team_id=None if row.team_id is None else from_uuid(row.team_id, "team"),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        trio=_row_trio(row),
     )
 
 
@@ -1036,9 +1065,11 @@ class PostgresWorkflows:
             rows = (
                 await conn.execute(
                     text(
-                        f"SELECT {_COLUMNS} FROM {SCHEMA}.workflows WHERE "
-                        + " AND ".join(clauses)
-                        + " ORDER BY created_at, id LIMIT :limit"
+                        _LIST.format(
+                            page=f"SELECT {_COLUMNS}, tenant_id FROM {SCHEMA}.workflows WHERE "
+                            + " AND ".join(clauses)
+                            + " ORDER BY created_at, id LIMIT :limit"
+                        )
                     ),
                     values,
                 )
@@ -2249,11 +2280,13 @@ class PostgresWorkflows:
                     text(
                         f"INSERT INTO {SCHEMA}.workflow_versions (tenant_id, workflow_id, "
                         "version, frozen, tests_overridden, published_by, content_hash, "
-                        "override_reason, release_generation) "
-                        "VALUES (:t, :w, :v, CAST(:f AS jsonb), :o, :by, :h, :reason, :g) "
-                        "RETURNING published_at"
+                        "override_reason, release_generation, trio) "
+                        "VALUES (:t, :w, :v, CAST(:f AS jsonb), :o, :by, :h, :reason, :g, "
+                        "CAST(:trio AS jsonb)) RETURNING published_at"
                     ),
                     {
+                        # The version's trio, from the graph it freezes (m08_workflows.trio).
+                        "trio": _json(trio_of(frozen.nodes, frozen.edges).model_dump(mode="json")),
                         "g": frozen.release_generation,
                         "t": _ten(ctx),
                         "w": current.id,

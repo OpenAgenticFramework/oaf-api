@@ -293,6 +293,21 @@ async def test_migrate_workflow_makes_a_new_version_and_leaves_the_old_one_start
     assert (audited["source_generation"], audited["target_generation"]) == (world.g1, world.g2)
 
 
+async def test_a_migrated_version_stores_its_trio_in_its_own_insert(world: World) -> None:
+    """Contract M08 *Amendments (2026-12-22, OpenAgenticFramework#193)* item 3: every version row
+    stores its trio when it is written, the migrated one included (``m08_workflows.trio``)."""
+    h = world.harness
+    ctx = await h.context("t1", "session", "builder")
+    wf = await _quick_and_tool(world, ctx)
+    made = await world.migrations.migrate(ctx, wf, 1, h.revision(wf))
+    found = h.su.execute(
+        "SELECT trio FROM m08_workflows.workflow_versions WHERE workflow_id = %s AND version = %s",
+        (h.row_id(wf), made.version),
+    ).fetchone()
+    assert found is not None
+    assert found[0] == {"input": "api", "process": "agent", "output": "unclassified"}
+
+
 async def test_a_migrated_workflows_child_run_of_a_pinned_agent_takes_the_agents_generation(
     world: World,
 ) -> None:

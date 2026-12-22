@@ -19680,7 +19680,7 @@
         "type": "object"
       },
       "WorkflowSummary": {
-        "description": "One row of ``listWorkflows``: ``Workflow`` without ``graph`` and ``problems``.",
+        "description": "One row of ``listWorkflows``: ``Workflow`` without ``graph`` and ``problems``, plus the\nworkflow's trio (``m08_workflows.trio``).",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -19753,6 +19753,17 @@
               }
             ],
             "title": "Team Id"
+          },
+          "trio": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowTrio"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the workflow starts, what it does and what it produces, one slug each: its published version's while it has one, its draft's otherwise. Derived from the graph by a fixed rule, never by a model. A client treats null as absent."
           },
           "updated_at": {
             "format": "date-time",
@@ -20306,6 +20317,63 @@
           "on"
         ],
         "title": "WorkflowTriggersState",
+        "type": "object"
+      },
+      "WorkflowTrio": {
+        "additionalProperties": false,
+        "description": "How the workflow starts (``input``), what it does (``process``) and what it produces\n(``output``): one slug each from a closed set, ``unclassified`` when nothing matched. Derived\nfrom the graph by a fixed rule, never by a model.",
+        "properties": {
+          "input": {
+            "enum": [
+              "manual",
+              "schedule",
+              "api",
+              "email",
+              "feed",
+              "event",
+              "form",
+              "chat",
+              "file",
+              "unclassified"
+            ],
+            "title": "Input",
+            "type": "string"
+          },
+          "output": {
+            "enum": [
+              "notify",
+              "document",
+              "api",
+              "record",
+              "external",
+              "handoff",
+              "report",
+              "unclassified"
+            ],
+            "title": "Output",
+            "type": "string"
+          },
+          "process": {
+            "enum": [
+              "approval",
+              "agent",
+              "tool",
+              "decision",
+              "loop",
+              "wait",
+              "transform",
+              "unclassified"
+            ],
+            "title": "Process",
+            "type": "string"
+          }
+        },
+        "required": [
+          "input",
+          "process",
+          "output"
+        ],
+        "title": "WorkflowTrio",
         "type": "object"
       },
       "WorkflowVersion": {
