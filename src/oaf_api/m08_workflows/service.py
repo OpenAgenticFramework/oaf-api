@@ -110,6 +110,7 @@ from oaf_kernel.contracts.m08_workflows import (
     LastTest,
     NewerNodeKind,
     NewerWorkflow,
+    Node,
     Referrer,
     TriggerNodeSpec,
     WorkflowDefinitionDoc,
@@ -148,6 +149,7 @@ from oaf_kernel.workflows.recipes import MAX_LIMIT as MAX_RECIPE_LIMIT
 from oaf_kernel.workflows.recipes import MAX_QUERY_LENGTH as MAX_RECIPE_QUERY
 from oaf_kernel.workflows.recipes import RecipeSearch, search_recipes
 from oaf_kernel.workflows.shapes import draft_scope_shapes, tested_digest
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -169,6 +171,7 @@ from oaf_api.m08_workflows.publish import (
     AgentPins,
     ApprovedActions,
     ConnectionChecks,
+    EffectRefs,
     Engines,
     ModelLookup,
     Resolved,
@@ -179,9 +182,12 @@ from oaf_api.m08_workflows.publish import (
     connection_ids,
     content_hash,
     diff,
+    draft_effect_refs,
+    effects_of,
     engine_not_found,
     hold_lifecycle,
     other_package,
+    pinned_effect_refs,
     quick_engine,
     quick_engine_at,
     tool_refs,
@@ -586,12 +592,13 @@ _LIST_SCAN = MAX_LIMIT + 1
 
 #: ``listWorkflows``' rows: the page of workflows first (``{page}`` is its whole query, keyset and
 #: limit included), then each row's live version joined by its key -- one statement, no query per
-#: row. The stored trio comes along; a version stored before it (``NULL``) brings its frozen nodes
-#: and edges instead, to compute it from.
+#: row. The stored trio comes along; a version stored before it (``NULL``) brings its frozen nodes,
+#: edges and tool pins instead, to compute it from.
 _LIST = (
     "SELECT w.*, v.trio AS version_trio, "
     "CASE WHEN v.trio IS NULL THEN v.frozen -> 'nodes' END AS version_nodes, "
-    "CASE WHEN v.trio IS NULL THEN v.frozen -> 'edges' END AS version_edges "
+    "CASE WHEN v.trio IS NULL THEN v.frozen -> 'edges' END AS version_edges, "
+    "CASE WHEN v.trio IS NULL THEN v.frozen -> 'tool_pins' END AS version_tool_pins "
     "FROM ({page}) AS w "
     f"LEFT JOIN {SCHEMA}.workflow_versions AS v ON v.tenant_id = w.tenant_id "
     "AND v.workflow_id = w.id AND v.version = w.current_version "
@@ -599,19 +606,41 @@ _LIST = (
 )
 
 
-def _row_trio(row: Any) -> Trio | None:
+def _row_effect_refs(row: Any) -> EffectRefs:
+    """What a ``listWorkflows`` row's trio needs M5 to describe (contract M08
+    OpenAgenticFramework#199 item 3): its draft's tools when it shows its draft's trio, its
+    pinned tools when its live version has no stored trio, nothing for a stored trio or a graph
+    that no longer parses."""
+    try:
+        if row.current_version is None:
+            return draft_effect_refs([Node.model_validate(n) for n in row.graph["nodes"]])
+        if row.version_trio is None and row.version_nodes is not None:
+            nodes = [Node.model_validate(n) for n in row.version_nodes]
+            pins = {
+                k: PinnedTool.model_validate(v) for k, v in (row.version_tool_pins or {}).items()
+            }
+            return pinned_effect_refs(nodes, pins)
+    except (ValidationError, TypeError, KeyError, AttributeError):
+        pass
+    return {}
+
+
+def _row_trio(row: Any, effects: Mapping[str, str]) -> Trio | None:
     """A ``listWorkflows`` row's trio (``m08_workflows.trio``): the live version's while published,
-    draft changes or not; the draft's otherwise, computed now."""
+    draft changes or not; the draft's otherwise. One computed now (a draft, or a version with no
+    stored trio) takes ``effects``, its tools' effects from the page's one lookup."""
     if row.current_version is None:
-        return trio_of_document(row.graph["nodes"], row.graph["edges"])
+        return trio_of_document(row.graph["nodes"], row.graph["edges"], effects)
     if row.version_trio is not None:
         return parse_stored(row.version_trio)
     if row.version_nodes is None:
         return None
-    return trio_of_document(row.version_nodes, row.version_edges)
+    return trio_of_document(row.version_nodes, row.version_edges, effects)
 
 
-def _summary(row: Any, lock: Lock | None) -> WorkflowSummary:
+def _summary(
+    row: Any, lock: Lock | None, effects: Mapping[str, str] | None = None
+) -> WorkflowSummary:
     return WorkflowSummary(
         id=from_uuid(row.id, "wf"),
         name=row.name,
@@ -625,7 +654,7 @@ def _summary(row: Any, lock: Lock | None) -> WorkflowSummary:
         team_id=None if row.team_id is None else from_uuid(row.team_id, "team"),
         created_at=row.created_at,
         updated_at=row.updated_at,
-        trio=_row_trio(row),
+        trio=_row_trio(row, effects or {}),
     )
 
 
@@ -1119,7 +1148,36 @@ class PostgresWorkflows:
             )
         async with scoped_transaction(self._engine, ctx) as conn:
             locks = {r.id: await self._lock_of(conn, r.id) for r in page}
-        return WorkflowPage(items=[_summary(r, locks[r.id]) for r in page], next_cursor=cursor)
+        # The tools' effects the page's computed trios need, drafts and versions with no stored
+        # trio, in one lookup for the page (m08_workflows.trio). A listing never fails for them:
+        # unread, a tool's effect counts as ``read``.
+        wanted = [_row_effect_refs(r) for r in page]
+        try:
+            effects = await self._tool_effects(ctx, wanted)
+        except Exception:
+            logger.warning("listWorkflows: tool effects unread; the trios count them as read")
+            effects = [{} for _ in page]
+        return WorkflowPage(
+            items=[_summary(r, locks[r.id], e) for r, e in zip(page, effects, strict=True)],
+            next_cursor=cursor,
+        )
+
+    async def _tool_effects(
+        self, ctx: TenantContext, wanted: Sequence[EffectRefs]
+    ) -> list[dict[str, str]]:
+        """Each graph's tools' M05 effects (``m08_workflows.trio``), every graph's in one
+        ``describe_tools_or_current`` call, asked as the person (``_as_person``); none without M5
+        or with nothing to ask."""
+        refs = [ref for one in wanted for ref, _ in one.values()]
+        if not refs or self._tools is None:
+            return [{} for _ in wanted]
+        answers = await self._tools.describe_tools_or_current(_as_person(ctx), refs)
+        found: list[dict[str, str]] = []
+        start = 0
+        for one in wanted:
+            found.append(effects_of(one, answers[start : start + len(one)]))
+            start += len(one)
+        return found
 
     async def get_workflow(self, ctx: TenantContext, workflow_id: str) -> Workflow:
         self._admit("get_workflow", ctx)
@@ -2074,6 +2132,10 @@ class PostgresWorkflows:
                     raise ApiError(
                         "tool.version_not_found", status=404, details={"node_id": node_id}
                     ) from None
+            # The pinned tools' effects, frozen into the trio step 11 stores (m08_workflows.trio).
+            (resolved.tool_effects,) = await self._tool_effects(
+                ctx, [pinned_effect_refs(graph.nodes, resolved.tool_pins)]
+            )
         # 8. connections.
         resolved.bound_connections = connection_ids(graph)
         if resolved.bound_connections:
@@ -2317,8 +2379,13 @@ class PostgresWorkflows:
                         "CAST(:trio AS jsonb)) RETURNING published_at"
                     ),
                     {
-                        # The version's trio, from the graph it freezes (m08_workflows.trio).
-                        "trio": _json(trio_of(frozen.nodes, frozen.edges).model_dump(mode="json")),
+                        # The version's trio, from the graph it freezes and its tools' effects
+                        # read in step 7 (m08_workflows.trio).
+                        "trio": _json(
+                            trio_of(frozen.nodes, frozen.edges, resolved.tool_effects).model_dump(
+                                mode="json"
+                            )
+                        ),
                         "g": frozen.release_generation,
                         "t": _ten(ctx),
                         "w": current.id,

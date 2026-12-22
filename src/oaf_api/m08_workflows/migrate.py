@@ -26,7 +26,7 @@ never automatic, audited (``workflow.generation_migrated`` and
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from oaf_kernel.audit import AuditEntry
@@ -50,7 +50,12 @@ from oaf_api.m06_agents.migrate import (
     newest_engine,
     repin_platform_tools,
 )
-from oaf_api.m08_workflows.publish import check_quick_agent, hold_lifecycle, unavailable
+from oaf_api.m08_workflows.publish import (
+    check_quick_agent,
+    hold_lifecycle,
+    pinned_effect_refs,
+    unavailable,
+)
 from oaf_api.m08_workflows.service import (
     _COLUMNS,
     EVENT_PUBLISHED,
@@ -166,7 +171,11 @@ class WorkflowMigrations:
                 raise ApiError("workflow.tests_failed", status=409, details=failing)
             overridden = list(failing.get("failing_tests", [])) if failing else []
 
-        # 5. the version, under publish's lock and If-Match.
+        # 5. the version, under publish's lock and If-Match; its trio with the effects of the
+        #    tools the candidate pins, read now with nothing held, as publish reads them.
+        (effects,) = await flows._tool_effects(
+            ctx, [pinned_effect_refs(candidate.nodes, candidate.tool_pins)]
+        )
         made, before, after = await self._write(
             ctx,
             workflow_id,
@@ -174,6 +183,7 @@ class WorkflowMigrations:
             candidate,
             target.generation,
             override_reason=override_reason if overridden else None,
+            effects=effects,
         )
         if overridden:
             await flows._record(
@@ -446,6 +456,7 @@ class WorkflowMigrations:
         generation: str,
         *,
         override_reason: str | None,
+        effects: Mapping[str, str],
     ) -> tuple[WorkflowVersion, Any, Any]:
         """``publishWorkflow``'s step 11 for a graph already frozen: the lifecycle lock, the row
         ``FOR UPDATE`` (children ``FOR SHARE``), ``If-Match`` again, the generation lock shared
@@ -490,8 +501,11 @@ class WorkflowMigrations:
                         "CAST(:trio AS jsonb)) RETURNING published_at"
                     ),
                     {
-                        # The version's trio, from the graph it freezes (m08_workflows.trio).
-                        "trio": _json(trio_of(frozen.nodes, frozen.edges).model_dump(mode="json")),
+                        # The version's trio, from the graph it freezes and its tools' effects
+                        # (m08_workflows.trio).
+                        "trio": _json(
+                            trio_of(frozen.nodes, frozen.edges, effects).model_dump(mode="json")
+                        ),
                         "t": _ten(ctx),
                         "w": current.id,
                         "v": version,

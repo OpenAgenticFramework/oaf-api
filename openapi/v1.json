@@ -20321,7 +20321,7 @@
       },
       "WorkflowTrio": {
         "additionalProperties": false,
-        "description": "How the workflow starts (``input``), what it does (``process``) and what it produces\n(``output``): one slug each from a closed set, ``unclassified`` when nothing matched. Derived\nfrom the graph by a fixed rule, never by a model.",
+        "description": "How the workflow starts (``input``), what it does (``process``) and what it produces\n(``output``): one slug each from a closed set. Derived from the graph by a fixed rule, never by\na model. ``unclassified`` stays in each set for compatibility; the rule no longer gives it.",
         "properties": {
           "input": {
             "enum": [

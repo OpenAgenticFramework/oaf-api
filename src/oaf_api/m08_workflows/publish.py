@@ -30,7 +30,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -75,6 +75,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from oaf_api.m06_agents.types import WorkflowMemoryEntry
+from oaf_api.m08_workflows.trio import needs_effect
 
 __all__ = [
     "DEFAULT_WORKFLOW_IMAGE_VERSION",
@@ -193,6 +194,10 @@ class ToolPins(Protocol):
 
     async def describe_tool(self, ctx: TenantContext, ref: ToolRef) -> ToolDescriptor: ...
 
+    async def describe_tools_or_current(
+        self, ctx: TenantContext, wanted: Sequence[tuple[str, int | None]]
+    ) -> list[ToolDescriptor | ApiError]: ...
+
     async def newer_versions(
         self, ctx: TenantContext, pins: list[PinnedTool]
     ) -> list[NewerTool]: ...
@@ -275,6 +280,10 @@ class Resolved:
     subworkflows: dict[str, str] = field(default_factory=dict)  # node id -> wf_ id
     error_workflow_id: str | None = None
     tool_pins: dict[str, PinnedTool] = field(default_factory=dict)
+    #: node id -> the M05 effect of the tool a ``tool.call`` node pinned, for the nodes whose effect
+    #: the trio reads (``m08_workflows.trio``). Read once here, so the trio stored with the version
+    #: keeps it whatever the tool's definition becomes.
+    tool_effects: dict[str, str] = field(default_factory=dict)
     #: node id -> the minimal-engine version this freeze pinned for that ``agent.quick`` node
     #: (P4S-39). One entry per quick node, filled in step 6 and never changed afterwards.
     quick_agent_engines: dict[str, str] = field(default_factory=dict)
@@ -311,6 +320,64 @@ def tool_refs(graph: WorkflowGraph) -> dict[str, ToolRef]:
                 "tool.version_not_found", status=404, details={"node_id": node.id}
             ) from None
     return refs
+
+
+#: What the trio asks M5 about one node's tool: ``((tool_id, schema_version), package)``, the
+#: schema version ``None`` for the tool's current one, and the package the answer must be of
+#: (``None``: any).
+EffectRefs = dict[str, tuple[tuple[str, int | None], str | None]]
+
+#: The names a built-in tool's package goes by: none, or the platform's own package.
+_BUILTIN_PACKAGES = (None, "oaf/builtin")
+
+
+def draft_effect_refs(nodes: Sequence[Node]) -> EffectRefs:
+    """The tools of a draft's ``tool.call`` nodes whose effect the trio reads (``needs_effect``),
+    at the schema version each node names, or the tool's current one when it names none
+    (contract M08 OpenAgenticFramework#199 item 3). A node with no tool chosen, or one whose
+    setting names no valid tool, is left out: the trio reads it as a tool of unknown effect."""
+    found: EffectRefs = {}
+    for node in nodes:
+        tool = node.settings.get("tool")
+        if not needs_effect(node) or not isinstance(tool, dict):
+            continue
+        tool_id, version, named = (
+            tool.get("tool_id"),
+            tool.get("schema_version"),
+            tool.get("package"),
+        )
+        if not isinstance(tool_id, str) or not tool_id:
+            continue
+        if version is not None and (type(version) is not int or version < 1):
+            continue
+        found[node.id] = ((tool_id, version), named if isinstance(named, str) else None)
+    return found
+
+
+def pinned_effect_refs(nodes: Sequence[Node], pins: Mapping[str, PinnedTool]) -> EffectRefs:
+    """The same for a frozen graph: each such node's pinned tool version, of the pin's package."""
+    return {
+        node.id: ((pin.tool_id, pin.schema_version), pin.package)
+        for node in nodes
+        if needs_effect(node) and (pin := pins.get(node.id)) is not None
+    }
+
+
+def effects_of(refs: EffectRefs, answers: Sequence[ToolDescriptor | ApiError]) -> dict[str, str]:
+    """Each node's effect from M5's answers to ``refs``' values, in order: a refusal, or a tool of
+    another package than the one asked, gives none (read as ``read``). A built-in answers to
+    either of its package names."""
+
+    def same(package: str | None, answer: ToolDescriptor) -> bool:
+        if package is None or package == answer.package:
+            return True
+        return package in _BUILTIN_PACKAGES and answer.package in _BUILTIN_PACKAGES
+
+    return {
+        node_id: answer.effect
+        for (node_id, (_, package)), answer in zip(refs.items(), answers, strict=True)
+        if isinstance(answer, ToolDescriptor) and same(package, answer)
+    }
 
 
 def other_package(graph: WorkflowGraph, node_id: str, pin: PinnedTool) -> bool:
