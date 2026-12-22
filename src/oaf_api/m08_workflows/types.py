@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.types import AwareDatetime
 
 from oaf_api.m06_agents.types import Lock
+from oaf_api.m08_workflows.trio import Trio, TrioField
 
 __all__ = [
     "CopyWorkflowRequest",
@@ -111,7 +112,11 @@ class Workflow(BaseModel):
 
 
 class WorkflowSummary(BaseModel):
-    """One row of ``listWorkflows``: ``Workflow`` without ``graph`` and ``problems``."""
+    """One row of ``listWorkflows``: ``Workflow`` without ``graph`` and ``problems``, plus the
+    workflow's trio (``m08_workflows.trio``)."""
+
+    # The trio's document name is ``trio.FIELD``; the attribute keeps its own name.
+    model_config = ConfigDict(populate_by_name=True)
 
     id: str = WorkflowId
     name: str
@@ -125,6 +130,7 @@ class WorkflowSummary(BaseModel):
     team_id: str | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
+    trio: Trio | None = TrioField
 
 
 class WorkflowPage(BaseModel):

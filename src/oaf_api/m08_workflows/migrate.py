@@ -63,6 +63,7 @@ from oaf_api.m08_workflows.service import (
     _json,
     _ten,
 )
+from oaf_api.m08_workflows.trio import trio_of
 from oaf_api.m08_workflows.types import WorkflowVersion
 
 __all__ = ["WorkflowMigrations"]
@@ -484,11 +485,13 @@ class WorkflowMigrations:
                     text(
                         f"INSERT INTO {SCHEMA}.workflow_versions (tenant_id, workflow_id, "
                         "version, frozen, tests_overridden, published_by, content_hash, "
-                        "override_reason, release_generation) "
-                        "VALUES (:t, :w, :v, CAST(:f AS jsonb), :o, :by, :h, :reason, :g) "
-                        "RETURNING published_at"
+                        "override_reason, release_generation, trio) "
+                        "VALUES (:t, :w, :v, CAST(:f AS jsonb), :o, :by, :h, :reason, :g, "
+                        "CAST(:trio AS jsonb)) RETURNING published_at"
                     ),
                     {
+                        # The version's trio, from the graph it freezes (m08_workflows.trio).
+                        "trio": _json(trio_of(frozen.nodes, frozen.edges).model_dump(mode="json")),
                         "t": _ten(ctx),
                         "w": current.id,
                         "v": version,
