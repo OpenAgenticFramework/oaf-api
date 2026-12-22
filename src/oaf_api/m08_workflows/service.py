@@ -578,6 +578,12 @@ def _settings(row: Any) -> WorkflowSettings:
     return WorkflowSettings.model_validate(row.settings)
 
 
+#: How many rounds of ``limit + 1`` rows one ``listWorkflows`` page reads while looking for the
+#: workflows its caller may read (``list_workflows``): enough for a caller who reaches few of a
+#: workspace's workflows, and a bound on what one request scans.
+_LIST_ROUNDS = 10
+
+
 #: ``listWorkflows``' rows: the page of workflows first (``{page}`` is its whole query, keyset and
 #: limit included), then each row's live version joined by its key -- one statement, no query per
 #: row. The stored trio comes along; a version stored before it (``NULL``) brings its frozen nodes
@@ -1044,7 +1050,15 @@ class PostgresWorkflows:
         self, ctx: TenantContext, state: str | None, q: str | None, params: PageParams
     ) -> WorkflowPage:
         """``listWorkflows``: the rows the caller may read, oldest first by ``(created_at, id)``.
-        The cursor is the **row** cursor, so paging advances past rows filtered out by M1."""
+
+        Who may read a workflow is M1's decision (``filter_authorized``), taken on rows already
+        read, so one ``LIMIT`` would answer a short or empty page, with a cursor, while the
+        caller's workflows sat further down (a builder with five workflows behind sixty of a
+        colleague's saw none). The rows are read in rounds of ``limit + 1`` until ``limit + 1``
+        readable ones are found or the rows run out; the cursor is then the last workflow shown.
+        At most ``_LIST_ROUNDS`` rounds are read: past that the page is answered short and its
+        cursor is the last row read, so the next page starts after every row already decided
+        and nothing is skipped or repeated."""
         self._admit("list_workflows", ctx)
         await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
@@ -1058,36 +1072,49 @@ class PostgresWorkflows:
             values["q"] = (
                 "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             )
-        if after is not None:
-            clauses.append("(created_at, id) > (:at, :id)")
-            values["at"], values["id"] = after
-        async with scoped_transaction(self._engine, ctx) as conn:
-            rows = (
-                await conn.execute(
-                    text(
-                        _LIST.format(
-                            page=f"SELECT {_COLUMNS}, tenant_id FROM {SCHEMA}.workflows WHERE "
-                            + " AND ".join(clauses)
-                            + " ORDER BY created_at, id LIMIT :limit"
-                        )
-                    ),
-                    values,
+        shown: list[Any] = []
+        last_read: Any = None
+        more = False
+        for _ in range(_LIST_ROUNDS):
+            where = list(clauses)
+            if after is not None:
+                where.append("(created_at, id) > (:at, :id)")
+                values["at"], values["id"] = after
+            statement = _LIST.format(
+                page=f"SELECT {_COLUMNS}, tenant_id FROM {SCHEMA}.workflows WHERE "
+                + " AND ".join(where)
+                + " ORDER BY created_at, id LIMIT :limit"
+            )
+            async with scoped_transaction(self._engine, ctx) as conn:
+                rows = (await conn.execute(text(statement), values)).all()
+            if not rows:
+                more = False
+                break
+            # M1 is asked with no connection of ours held, as before the rounds.
+            allowed = {
+                t.ref.id
+                for t in await self._authorizer.filter_authorized(
+                    ctx, READ, [_target(from_uuid(r.id, "wf")) for r in rows]
                 )
-            ).all()
-            page = rows[: params.limit]
-            locks = {r.id: await self._lock_of(conn, r.id) for r in page}
+            }
+            shown.extend(r for r in rows if from_uuid(r.id, "wf") in allowed)
+            last_read = rows[-1]
+            more = len(rows) > params.limit
+            after = (last_read.created_at.isoformat(), str(last_read.id))
+            if len(shown) > params.limit or not more:
+                break
+        page = shown[: params.limit]
         cursor = None
-        if len(rows) > params.limit and page:
+        if len(shown) > params.limit:
             last = page[-1]
             cursor = encode_cursor({"at": last.created_at.isoformat(), "id": str(last.id)}, ctx)
-        allowed = {
-            t.ref.id
-            for t in await self._authorizer.filter_authorized(
-                ctx, READ, [_target(from_uuid(r.id, "wf")) for r in page]
+        elif more:
+            cursor = encode_cursor(
+                {"at": last_read.created_at.isoformat(), "id": str(last_read.id)}, ctx
             )
-        }
-        items = [_summary(r, locks[r.id]) for r in page if from_uuid(r.id, "wf") in allowed]
-        return WorkflowPage(items=items, next_cursor=cursor)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            locks = {r.id: await self._lock_of(conn, r.id) for r in page}
+        return WorkflowPage(items=[_summary(r, locks[r.id]) for r in page], next_cursor=cursor)
 
     async def get_workflow(self, ctx: TenantContext, workflow_id: str) -> Workflow:
         self._admit("get_workflow", ctx)
