@@ -278,8 +278,8 @@ async def test_list_reads_the_shown_version_once_per_agent(
     harness: RealAgentsHarness, q: str | None
 ) -> None:
     """``listAgents``'s statement, with and without ``q``, reads ``agent_versions`` once per agent
-    row: the planner must not copy the shown version's lookup into the search, the match columns
-    and the listed columns, and the live version is that same read."""
+    row: the planner must not push the search filter, with its own copy of the shown version's
+    lookup, into the listed rows, and the live version is that same read."""
     builder = await harness.context("t1", "session", "builder")
     await _published(harness, builder)
     statement = _listing(" WHERE state <> 'deleted'", q is not None)

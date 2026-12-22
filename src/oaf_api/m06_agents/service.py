@@ -980,11 +980,11 @@ def _listing(where: str, search: bool) -> str:
     and ``live_definition``, and with ``search`` only those whose draft name (``q_draft``) or
     shown version's name (``q_shown``) matches ``:q``. The shown version is read once per row:
     while the agent is published it is the live version, so ``live_definition`` needs no second
-    read of ``agent_versions``. ``OFFSET 0`` keeps ``listed`` from being inlined: inlined, the
-    planner copies ``_SHOWN_DEFINITION`` into each expression that reads ``shown_definition``,
-    up to three lookups per row when searching instead of one. The inner ``ORDER BY`` lets the
-    ``(tenant_id, created_at, id)`` index hand rows over in page order, so ``LIMIT`` still ends
-    the scan early instead of reading every agent before a sort."""
+    read of ``agent_versions``. ``OFFSET 0`` keeps the search filter out of ``listed``: pushed
+    down into it, the filter would read ``_SHOWN_DEFINITION`` again, two lookups per row when
+    searching instead of one. The inner ``ORDER BY`` lets the ``(tenant_id, created_at, id)``
+    index hand rows over in page order, so ``LIMIT`` still ends the scan early instead of
+    reading every agent before a sort."""
     shown_name = "(shown_definition -> 'configuration' ->> 'name')"
     matches = "TRUE AS q_draft, TRUE AS q_shown"
     hits = ""
