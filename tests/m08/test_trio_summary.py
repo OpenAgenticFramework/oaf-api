@@ -10,6 +10,7 @@ rows, and one call to M5 for the drafts' tools, however many there are."""
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from typing import Any
 
 import psycopg
@@ -18,6 +19,7 @@ from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import CURRENT_OPERATION
 from oaf_kernel.contracts.m08_workflows import WorkflowGraph
 from oaf_kernel.errors import ApiError
+from oaf_kernel.ids import new_id, to_uuid
 from oaf_kernel.pagination import PageParams
 from oaf_kernel.testing.m08_workflows import graph, node
 from sqlalchemy import event
@@ -217,6 +219,52 @@ async def test_a_listing_never_fails_for_its_tools_effects(
     monkeypatch.setattr(harness.tools, "describe_tools_or_current", unavailable)
     listed = await _listed(harness, ana)
     assert listed[draft] == listed[old] == _trio("api", "tool", "record")
+
+
+async def test_the_callers_credential_reads_the_effects_and_a_delegation_counts_them_as_read(
+    harness: RealWorkflowsHarness,
+) -> None:
+    """Contract M08 OpenAgenticFramework#199 item 3, *Which credential reads them*: the page's
+    lookup goes to M5 with the caller's credential. A session reads the real effect; a delegation,
+    which ``listWorkflows`` admits and M5 does not admit for reads, has every effect counted as
+    ``read`` for a draft and a version with no stored trio. A stored trio is the same for both."""
+    harness.tools.add("payments.refund", 1)  # write_act
+    ana = await harness.context("t1", "session", "builder")
+    delegated = await _delegation(harness, "workflow.read")
+    draft = await _create(harness, ana, _hook(_refund()))
+    old = await _create(harness, ana, _hook(_refund()))
+    _plant_pinning_refund(harness, ana, old)
+    stored = await _create(harness, ana, _hook(_refund()))
+    await _publish(harness, ana, stored)
+
+    harness.tools.described_many.clear()
+    session = await _listed(harness, ana)
+    assert session[draft] == session[old] == _trio("api", "transform", "external")
+    assert session[stored] == _trio("api", "transform", "external")
+
+    delegation = await _listed(harness, delegated)
+    assert delegation[draft] == delegation[old] == _trio("api", "tool", "record")
+    assert delegation[stored] == session[stored]
+    assert [kind for kind, _ in harness.tools.described_many] == ["session", "delegation"]
+
+
+async def _delegation(h: RealWorkflowsHarness, *actions: str) -> TenantContext:
+    """A publisher's installation delegation on ``t1``, minted through M1, whose installation M2
+    grants ``actions``."""
+    m01 = h.m01
+    email = f"{new_id('usr')}@example.com"
+    await m01.member(email, "P", "admin")
+    publisher = await m01.member_context(email, "P")
+    m01.su.execute(
+        "UPDATE oaf.tenant_links SET parent_id = %s WHERE tenant_id = %s",
+        (to_uuid(m01.tenant("P"), "ten"), to_uuid(m01.tenant("t1"), "ten")),
+    )
+    installation = await m01.installation("t1", "P")
+    await m01.delegation_actions(installation, actions)
+    value = await m01.mint_delegation(
+        publisher, installation_id=installation, expires_at=m01.now() + timedelta(minutes=5)
+    )
+    return await m01.resolve_bearer(value)
 
 
 def _plant_pinning_refund(h: RealWorkflowsHarness, ctx: TenantContext, wf: str) -> None:

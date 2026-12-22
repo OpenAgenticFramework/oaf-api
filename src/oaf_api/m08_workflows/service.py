@@ -638,9 +638,7 @@ def _row_trio(row: Any, effects: Mapping[str, str]) -> Trio | None:
     return trio_of_document(row.version_nodes, row.version_edges, effects)
 
 
-def _summary(
-    row: Any, lock: Lock | None, effects: Mapping[str, str] | None = None
-) -> WorkflowSummary:
+def _summary(row: Any, lock: Lock | None, effects: Mapping[str, str]) -> WorkflowSummary:
     return WorkflowSummary(
         id=from_uuid(row.id, "wf"),
         name=row.name,
@@ -654,7 +652,7 @@ def _summary(
         team_id=None if row.team_id is None else from_uuid(row.team_id, "team"),
         created_at=row.created_at,
         updated_at=row.updated_at,
-        trio=_row_trio(row, effects or {}),
+        trio=_row_trio(row, effects),
     )
 
 
@@ -1155,7 +1153,9 @@ class PostgresWorkflows:
         try:
             effects = await self._tool_effects(ctx, wanted)
         except Exception:
-            logger.warning("listWorkflows: tool effects unread; the trios count them as read")
+            logger.warning(
+                "listWorkflows: tool effects unread; the trios count them as read", exc_info=True
+            )
             effects = [{} for _ in page]
         return WorkflowPage(
             items=[_summary(r, locks[r.id], e) for r, e in zip(page, effects, strict=True)],
