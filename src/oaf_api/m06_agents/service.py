@@ -943,15 +943,6 @@ def _changed_fields(
     )
 
 
-#: A listed agent's live definition, read in the list's own statement (one primary-key lookup
-#: per row) so ``unpublished_changes`` costs no further round trip; ``NULL`` for a draft.
-_LIVE_DEFINITION = (
-    f"(SELECT v.definition FROM {SCHEMA}.agent_versions v "
-    f"WHERE v.tenant_id = {SCHEMA}.agents.tenant_id AND v.agent_id = {SCHEMA}.agents.id "
-    f"AND v.version = {SCHEMA}.agents.current_version "
-    f"AND {SCHEMA}.agents.state = 'published') AS live_definition"
-)
-
 #: The definition of the version a caller who may not see the draft is shown (``_shown_version``):
 #: the live one, or for a stopped agent the one that was live.
 _SHOWN_DEFINITION = (
@@ -982,6 +973,30 @@ _NAMING_CONNECTION = text(
     f"    FROM {SCHEMA}.agents WHERE state <> 'deleted' OFFSET 0) named"
     ") hits WHERE draft_hit OR shown_hit ORDER BY created_at, id"
 )
+
+
+def _listing(where: str, search: bool) -> str:
+    """``listAgents``'s one statement: the agents ``where`` keeps, each with ``shown_definition``
+    and ``live_definition``, and with ``search`` only those whose draft name (``q_draft``) or
+    shown version's name (``q_shown``) matches ``:q``. The shown version is read once per row:
+    while the agent is published it is the live version, so ``live_definition`` needs no second
+    read of ``agent_versions``. ``OFFSET 0`` keeps ``listed`` from being inlined: inlined, the
+    planner copies ``_SHOWN_DEFINITION`` into each expression that reads ``shown_definition``,
+    up to three lookups per row when searching instead of one."""
+    shown_name = "(shown_definition -> 'configuration' ->> 'name')"
+    matches = "TRUE AS q_draft, TRUE AS q_shown"
+    hits = ""
+    if search:
+        matches = f"name ILIKE :q AS q_draft, COALESCE({shown_name} ILIKE :q, FALSE) AS q_shown"
+        hits = f" WHERE name ILIKE :q OR {shown_name} ILIKE :q"
+    return (
+        "SELECT *, CASE WHEN state = 'published' AND current_version IS NOT NULL "
+        f"THEN shown_definition END AS live_definition, {matches} "
+        f"FROM (SELECT {_AGENT_COLUMNS}, {_SHOWN_DEFINITION} AS shown_definition "
+        f"FROM {SCHEMA}.agents{where} ORDER BY created_at, id OFFSET 0) listed{hits} "
+        "ORDER BY created_at, id LIMIT :limit"
+    )
+
 
 #: ``listAgents``'s ``created_by`` value for the caller's own agents (oaf-api#125).
 CREATED_BY_ME = "me"
@@ -1574,28 +1589,14 @@ class PostgresAgents:
         # ``q`` matches the name the caller is shown: the draft's for a caller who may see it,
         # the shown version's for one who may not (decided per row below), so a search never
         # tells the latter anything about a draft's name.
-        matches = "TRUE AS q_draft, TRUE AS q_shown"
         if q:
-            shown_name = f"({_SHOWN_DEFINITION} -> 'configuration' ->> 'name')"
-            clauses.append(f"(name ILIKE :q OR {shown_name} ILIKE :q)")
-            matches = f"name ILIKE :q AS q_draft, COALESCE({shown_name} ILIKE :q, FALSE) AS q_shown"
             values["q"] = f"%{q}%"
         if after is not None:
             clauses.append("(created_at, id) > (:at, :id)")
             values["at"], values["id"] = after
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         async with scoped_transaction(self._engine, ctx) as conn:
-            rows = (
-                await conn.execute(
-                    text(
-                        f"SELECT {_AGENT_COLUMNS}, {_LIVE_DEFINITION}, "
-                        f"{_SHOWN_DEFINITION} AS shown_definition, {matches} "
-                        f"FROM {SCHEMA}.agents{where} "
-                        "ORDER BY created_at, id LIMIT :limit"
-                    ),
-                    values,
-                )
-            ).all()
+            rows = (await conn.execute(text(_listing(where, bool(q))), values)).all()
         more = len(rows) > params.limit
         page = rows[: params.limit]
         cursor = None
