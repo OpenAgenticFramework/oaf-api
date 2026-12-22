@@ -1000,11 +1000,8 @@ def _published_summary(row: Any) -> AgentSummary | None:
     the name and avatar of the version ``_shown_version`` names, and never
     ``unpublished_changes``. ``None``, not listed, for a row never published or whose shown
     version cannot be read: the draft's own values are never the fallback."""
-    if row.shown_definition is None:
-        return None
-    try:
-        config = FrozenAgent.model_validate(row.shown_definition).configuration
-    except ValidationError:
+    config = _shown_configuration(row.shown_definition)
+    if config is None:
         return None
     return _summary(row).model_copy(
         update={
@@ -1013,6 +1010,49 @@ def _published_summary(row: Any) -> AgentSummary | None:
             "unpublished_changes": False,
         }
     )
+
+
+def _shown_configuration(definition: Any) -> AgentConfiguration | None:
+    """The configuration (name, avatar) of the version ``_SHOWN_DEFINITION`` read, for a caller
+    who may not see the draft. ``None`` when there is no such version or it cannot be read back:
+    the draft's own values are never the fallback."""
+    if definition is None:
+        return None
+    try:
+        return FrozenAgent.model_validate(definition).configuration
+    except ValidationError:
+        return None
+
+
+def _naming_users(
+    rows: Sequence[Any], allowed: set[str], readers: set[str]
+) -> tuple[list[tuple[str, str]], int]:
+    """``agents_naming_connection``'s answer from its rows, each with ``draft_hit`` (the draft
+    names the connection), ``live_hit`` (the live version does) and ``shown_hit`` (the version a
+    caller who may not see the draft is shown does, read as ``shown_definition``).
+
+    An agent the caller may not read is only counted, by today's rule (draft or live). One whose
+    draft the caller may see (``readers``) is listed by the same rule, under the draft's name. Any
+    other is listed only when its shown version names the connection, under that version's name,
+    as ``getAgent`` and ``listAgents`` show it; a use by its draft alone is neither listed nor
+    counted, so the answer tells such a caller nothing about the draft. A shown version that
+    cannot be read back is only counted."""
+    listed: list[tuple[str, str]] = []
+    hidden = 0
+    for row in rows:
+        agent_id = from_uuid(row.id, "agt")
+        if agent_id not in allowed:
+            hidden += bool(row.draft_hit or row.live_hit)
+        elif agent_id in readers:
+            if row.draft_hit or row.live_hit:
+                listed.append((agent_id, row.name))
+        elif row.shown_hit:
+            config = _shown_configuration(row.shown_definition)
+            if config is None:
+                hidden += 1
+            else:
+                listed.append((agent_id, config.name))
+    return listed, hidden
 
 
 def _listed_unpublished(row: Any) -> bool:
@@ -4083,40 +4123,49 @@ class PostgresAgents:
     ) -> tuple[list[tuple[str, str]], int]:
         """The agents, as ``(id, name)`` oldest first, whose draft or live version names
         ``connection_id`` (oaf-ui#138): the draft's connections or its ``git`` setting's, or what
-        the live version binds; ``listTargetConnections``' reading, the other way round. One
-        statement, then one ``filter_authorized``: an agent the caller may not read is left out
-        and only counted (the second value; the tenant wall keeps the count to the caller's own
-        workspace). A deleted agent is never listed or counted."""
+        the live version binds; ``listTargetConnections``' reading, the other way round. A caller
+        who may not see an agent's draft is answered from the version it is shown instead
+        (``_naming_users``). One statement, then one ``filter_authorized`` and one
+        ``draft_readers``: an agent the caller may not read is left out and only counted (the
+        second value; the tenant wall keeps the count to the caller's own workspace). A deleted
+        agent is never listed or counted."""
         self._admit("agents_naming_connection", ctx)
+        # ``shown_hit``: the version a caller who may not see the draft is shown names it. The
+        # live version is that same version while the agent is published, so ``live_hit`` needs
+        # no second read of ``agent_versions``.
         async with scoped_transaction(self._engine, ctx) as conn:
             rows = (
                 await conn.execute(
                     text(
-                        f"SELECT a.id, a.name FROM {SCHEMA}.agents a "
-                        f"LEFT JOIN {SCHEMA}.agent_versions v ON v.agent_id = a.id "
-                        "  AND v.version = a.current_version AND a.state = 'published' "
-                        "WHERE a.state <> 'deleted' AND ("
-                        "  coalesce(a.bound_connection_ids, '[]'::jsonb) "
-                        "    @> jsonb_build_array(CAST(:c AS text)) "
-                        f"  OR a.engine_settings -> '{GIT_SETTING}' ->> 'connection_id' = :c "
-                        "  OR coalesce(v.definition -> 'bound_connection_ids', '[]'::jsonb) "
-                        "    @> jsonb_build_array(CAST(:c AS text))"
-                        ") ORDER BY a.created_at, a.id"
+                        "SELECT id, name, draft_hit, shown_hit, shown_definition, "
+                        "  state = 'published' AND current_version IS NOT NULL AND shown_hit "
+                        "    AS live_hit "
+                        "FROM (SELECT *, coalesce(shown_definition -> 'bound_connection_ids', "
+                        "    '[]'::jsonb) @> jsonb_build_array(CAST(:c AS text)) "
+                        f"  OR shown_definition -> 'engine_settings' -> '{GIT_SETTING}' "
+                        "    ->> 'connection_id' = :c AS shown_hit "
+                        "  FROM (SELECT id, name, state, current_version, created_at, "
+                        "    coalesce(bound_connection_ids, '[]'::jsonb) "
+                        "      @> jsonb_build_array(CAST(:c AS text)) "
+                        f"    OR engine_settings -> '{GIT_SETTING}' ->> 'connection_id' = :c "
+                        "      AS draft_hit, "
+                        f"    {_SHOWN_DEFINITION} AS shown_definition "
+                        f"    FROM {SCHEMA}.agents WHERE state <> 'deleted') named"
+                        ") hits WHERE draft_hit OR shown_hit ORDER BY created_at, id"
                     ),
                     {"c": connection_id},
                 )
             ).all()
         if not rows:
             return [], 0
-        named = [(from_uuid(r.id, "agt"), r.name) for r in rows]
         allowed = {
             t.ref.id
             for t in await self._authorizer.filter_authorized(
-                ctx, READ, [_target(agent_id) for agent_id, _ in named]
+                ctx, READ, [_target(from_uuid(r.id, "agt")) for r in rows]
             )
         }
-        shown = [(agent_id, name) for agent_id, name in named if agent_id in allowed]
-        return shown, len(named) - len(shown)
+        readers = await self.draft_readers(ctx, list(allowed))
+        return _naming_users(rows, allowed, readers)
 
     async def count_versions_using_provider(self, ctx: TenantContext, provider_id: str) -> int:
         """How many published versions of ctx's tenant use ``provider_id`` (section 2, phase 3):
