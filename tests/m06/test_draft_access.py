@@ -12,13 +12,14 @@ import json
 import uuid
 from collections.abc import Sequence
 
+import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m01_identity import TargetRef
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
-from oaf_api.m06_agents.service import _NAMING_CONNECTION
+from oaf_api.m06_agents.service import _NAMING_CONNECTION, _listing
 from oaf_api.m06_agents.types import AgentDraftChange, StartAgentTestRunRequest
 from tests.m06.harness import RealAgentsHarness
 from tests.m06.knowledge_support import KnowledgeKit
@@ -270,6 +271,27 @@ async def test_use_only_lists_and_searches_by_the_published_name_and_avatar(
         "Halted (draft)",
     ]
     assert await listed(editor, "halt") == await listed(editor, "Halted (draft)")
+
+
+@pytest.mark.parametrize("q", [None, "live"])
+async def test_list_reads_the_shown_version_once_per_agent(
+    harness: RealAgentsHarness, q: str | None
+) -> None:
+    """``listAgents``'s statement, with and without ``q``, reads ``agent_versions`` once per agent
+    row: the planner must not push the search filter, with its own copy of the shown version's
+    lookup, into the listed rows, and the live version is that same read."""
+    builder = await harness.context("t1", "session", "builder")
+    await _published(harness, builder)
+    statement = _listing(" WHERE state <> 'deleted'", q is not None)
+    plan = [
+        r[0]
+        for r in harness.su.execute(
+            "EXPLAIN (COSTS OFF) "
+            + statement.replace(":q", "%(q)s").replace(":limit", "%(limit)s"),
+            {"q": f"%{q}%", "limit": 51},
+        ).fetchall()
+    ]
+    assert sum("agent_versions" in line for line in plan) == 1, plan
 
 
 async def test_the_assistants_run_shows_the_approval_view_only_to_a_user_who_may_see_it(
