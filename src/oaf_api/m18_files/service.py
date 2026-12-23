@@ -979,8 +979,60 @@ class PostgresFiles:
 
     async def get_file(self, ctx: TenantContext, file_id: str) -> FileMeta:
         self._admit(ctx, "get_file")
+        handed = await self._handed_to_run(ctx, file_id)
         async with scoped_transaction(self._engine, ctx) as conn:
+            if handed:
+                return _meta(await self._row(conn, to_uuid(file_id, _FILE_PREFIX)))
             return _meta(await self._visible_row(ctx, conn, file_id, READ))
+
+    async def grant_run_files(
+        self, ctx: TenantContext, run_id: str, file_ids: tuple[str, ...]
+    ) -> None:
+        """Run ``run_id`` may read these files as its own (oaf-box#16): all or none, under a
+        person's credential, only files it may read now and that are ``stored``."""
+        if ctx.credential not in ("session", "api_key"):
+            raise ApiError("auth.credential_kind_not_accepted", status=403)
+        run = _parse_id(run_id, "run")
+        if run is None:
+            raise ApiError("request.validation", status=400, details={"field": "run_id"})
+        files: list[uuid.UUID] = []
+        for file_id in file_ids:
+            try:
+                meta = await self.get_file(ctx, file_id)
+            except ApiError as exc:
+                if exc.code in ("file.not_found", "auth.forbidden"):
+                    raise _error("file.not_found") from None
+                raise
+            if meta.state == "tombstoned":
+                raise _error("file.not_found")
+            if meta.state != "stored":
+                raise _error("file.not_uploaded")
+            files.append(to_uuid(meta.id, _FILE_PREFIX))
+        async with scoped_transaction(self._engine, ctx) as conn:
+            for file in files:
+                await conn.execute(
+                    text(
+                        "INSERT INTO m18_files.run_file_grants (tenant_id, run_id, file_id) "
+                        "VALUES (:t, :r, :f) ON CONFLICT DO NOTHING"
+                    ),
+                    {"t": to_uuid(ctx.tenant_id, "ten"), "r": run, "f": file},
+                )
+
+    async def run_may_read(self, ctx: TenantContext, run_id: str, file_id: str) -> bool:
+        """Whether a person's start handed ``file_id`` to run ``run_id`` (``grant_run_files``)."""
+        run, file = _parse_id(run_id, "run"), _parse_id(file_id, _FILE_PREFIX)
+        if run is None or file is None:
+            return False
+        async with scoped_transaction(self._engine, ctx) as conn:
+            row = (
+                await conn.execute(
+                    text(
+                        "SELECT 1 FROM m18_files.run_file_grants WHERE run_id = :r AND file_id = :f"
+                    ),
+                    {"r": run, "f": file},
+                )
+            ).first()
+        return row is not None
 
     async def list_files(
         self, ctx: TenantContext, owner: OwnerRef, page: PageParams
@@ -1196,9 +1248,20 @@ class PostgresFiles:
         run_id = await self.credential_run(ctx)
         return run_id is not None and await self._knowledge.ingestion_reads(ctx, run_id, file_id)
 
+    async def _handed_to_run(self, ctx: TenantContext, file_id: str) -> bool:
+        """A file a person's start handed to the caller's run (``grant_run_files``,
+        oaf-box#16): it keeps its owner, so the owner check would refuse it, as it would a
+        knowledge file."""
+        if ctx.credential != "run" or _parse_id(file_id, _FILE_PREFIX) is None:
+            return False
+        run_id = await self.credential_run(ctx)
+        return run_id is not None and await self.run_may_read(ctx, run_id, file_id)
+
     async def issue_download_link(self, ctx: TenantContext, file_id: str) -> Link:
         self._admit(ctx, "issue_download_link")
-        source = await self._is_ingestion_source(ctx, file_id)
+        source = await self._is_ingestion_source(ctx, file_id) or await self._handed_to_run(
+            ctx, file_id
+        )
         async with scoped_transaction(self._engine, ctx) as conn:
             if source:
                 row = await self._row(conn, to_uuid(file_id, _FILE_PREFIX))

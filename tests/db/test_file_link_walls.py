@@ -185,6 +185,7 @@ def test_every_wall_this_repository_migrates_refuses_a_file_link_but_m18s() -> N
     listed = {"m03_vault.file_keys", "m06_agents.threads", "m06_agents.thread_messages"}
     listed |= {"m03_vault.minted_tokens", "m03_vault.minting_closed"}  # file_keys' clause (#40)
     listed |= {"m18_files.file_links"}
+    listed |= {"m18_files.run_file_grants"}  # file_links' clause (oaf-box#16)
     # M5's secret assignments from release 2 (OpenAgenticFramework#671 slice 1c): a person writes,
     # a session, a key and a run read, a run sets the first use.
     person_writes = {"m05_tools.connection_assignments"}

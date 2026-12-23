@@ -486,6 +486,11 @@ PLANTS: dict[str, str] = {
         "issuing_credential_id, secret_hash) VALUES (%(u9)s, %(t)s, %(u8)s, 'GET', NULL, "
         "%(issuer)s, repeat('c', 64))"
     ),
+    # oaf-box#16: the planted file handed to the planted run, as a person's start does.
+    "m18_files.run_file_grants": (
+        "INSERT INTO m18_files.run_file_grants (tenant_id, run_id, file_id) "
+        "VALUES (%(t)s, %(u1)s, %(u8)s)"
+    ),
     "m03_vault.file_keys": (
         "INSERT INTO m03_vault.file_keys (tenant_id, file_id, key_version, nonce, wrapped_key) "
         "SELECT %(t)s, %(u8)s, max(key_version), '\\x00'::bytea, '\\x00'::bytea "
