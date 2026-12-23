@@ -205,6 +205,9 @@ def test_the_release_s_pgvector_database_is_the_database_service() -> None:
         "pgvector/pgvector:pg16",
         PGVECTOR,
         "registry.local:5000/pgvector/pgvector:0.8.0-pg16",
+        # The pin since OpenAgenticFramework#197: our own build, by digest.
+        "ghcr.io/openagenticframework/oaf-postgres@sha256:"
+        "c1c5fc7691c9135132a841080b8bc109b008293ee3f3af343e6b12f10b776c29",
     ],
 )
 def test_postgres_and_its_pgvector_build_are_database_images(image: str) -> None:
@@ -221,6 +224,8 @@ def test_postgres_and_its_pgvector_build_are_database_images(image: str) -> None
         "notpostgres:16",
         "registry.local:5000/oaf-api",
         "pgvector/pgvector-tools:1",
+        "ghcr.io/openagenticframework/oaf-postgres-exporter:1",
+        "ghcr.io/other/oaf-postgres:16",
     ],
 )
 def test_an_image_merely_named_like_postgres_is_not_the_database(image: str) -> None:

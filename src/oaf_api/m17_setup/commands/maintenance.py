@@ -815,10 +815,13 @@ def networks_to_move(
     return moved
 
 
-#: The images a database service runs, by repository: Postgres itself, and pgvector's build of it,
-#: which the release pins (glue#346). Matched on the whole repository path after any registry, never
-#: a prefix, so ``postgres-exporter`` or ``pgvector/pgvector-tools`` is not the database.
-DATABASE_IMAGES = frozenset({"postgres", "library/postgres", "pgvector/pgvector"})
+#: The images a database service runs, by repository: Postgres itself, pgvector's build of it, and
+#: our own build of that, which the release pins since OpenAgenticFramework#197. Matched on the whole
+#: repository path after any registry, never a prefix, so ``postgres-exporter`` or
+#: ``pgvector/pgvector-tools`` is not the database.
+DATABASE_IMAGES = frozenset(
+    {"postgres", "library/postgres", "pgvector/pgvector", "openagenticframework/oaf-postgres"}
+)
 
 
 def image_repository(image: str) -> str:
