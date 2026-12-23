@@ -473,6 +473,33 @@ class PostgresToolCatalogue:
                 answers.append(refused)
         return answers
 
+    async def describe_tools_or_current(
+        self, ctx: TenantContext, wanted: Sequence[tuple[str, int | None]]
+    ) -> list[ToolDescriptor | ApiError]:
+        """``describe_tools`` where a schema version may be ``None``: that entry is the tool's
+        current descriptor, as ``latest_tool`` answers it. One read of the catalogue for all of
+        them (M08's trio reads a ``listWorkflows`` page's tool effects with it)."""
+        try:
+            _admit(ctx, FIND_KINDS)
+        except ApiError as refused:
+            return [refused for _ in wanted]
+        versions = await self._versions_of(ctx, frozenset(t for t, _ in wanted), withdrawn=True)
+        answers: list[ToolDescriptor | ApiError] = []
+        for tool_id, schema_version in wanted:
+            found = versions.get(tool_id)
+            try:
+                if schema_version is None and found:
+                    answers.append(found[max(found)])
+                else:
+                    answers.append(
+                        self._resolve(
+                            versions, ToolRef(tool_id=tool_id, schema_version=schema_version or 1)
+                        )
+                    )
+            except ApiError as refused:
+                answers.append(refused)
+        return answers
+
     async def tool_versions(self, ctx: TenantContext, tool_id: str) -> tuple[int, ...]:
         """Every schema version of one tool, oldest first; ``tool.not_found`` for none."""
         _admit(ctx, FIND_KINDS)

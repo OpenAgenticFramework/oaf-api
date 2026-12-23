@@ -699,6 +699,38 @@ async def test_describe_tools_answers_each_ref_as_describe_tool_does(
     assert elsewhere[0] == "tool.not_found"
 
 
+async def test_describe_tools_or_current_answers_a_version_or_the_newest_in_one_read(
+    tools: RealToolsHarness,
+) -> None:
+    """M08's trio lookup (OpenAgenticFramework#199 item 3): a named version answers as
+    ``describe_tools`` does, no version as ``latest_tool`` does, an unknown tool as a refusal in
+    its own entry, in the order asked; another tenant is told its import is not there."""
+    run = await tools.context("t1", "run")
+    ctx = await tools.context("t1", "session", "builder")
+    await tools.serve_mcp(URL, [tool("lookup")])
+    server = await tools.mcp.register(ctx, RegisterMcpServerRequest(name="S", url=URL))
+    lookup = mcp_tool_id(server.id, "lookup")
+    wanted: list[tuple[str, int | None]] = [
+        (lookup, 1),
+        (lookup, None),
+        ("files.read", None),
+        ("no.such_tool", None),
+        (lookup, 9),
+    ]
+    found = _batch(await tools.tools.describe_tools_or_current(run, wanted))
+    assert (
+        found[0]
+        == (await tools.tools.describe_tools(run, [ToolRef(tool_id=lookup, schema_version=1)]))[0]
+    )
+    assert found[1] == await tools.tools.latest_tool(run, lookup)
+    assert found[2] == await tools.tools.latest_tool(run, "files.read")
+    assert found[3:] == ["tool.not_found", "tool.version_not_found"]
+    other = await tools.context("t2", "run")
+    elsewhere = _batch(await tools.tools.describe_tools_or_current(other, wanted))
+    assert elsewhere[:2] == ["tool.not_found", "tool.not_found"]
+    assert elsewhere[2] == await tools.tools.latest_tool(other, "files.read")
+
+
 async def test_mcp_servers_are_a_builders_and_a_people_or_keys(tools: RealToolsHarness) -> None:
     viewer = await tools.context("t1", "session", "viewer")
     run = await tools.context("t1", "run")

@@ -40,7 +40,7 @@ database clock's and cannot be set.
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -129,6 +129,12 @@ class StubTools:
         self.imported: set[tuple[str, int]] = set()
         #: Every ``describe_tool`` call: the credential kind M8 sent M5, and the tool.
         self.described: list[tuple[CredentialKind, str]] = []
+        #: Every ``describe_tools_or_current`` call: the credential kind M8 sent M5, and the tools
+        #: asked, in order.
+        self.described_many: list[tuple[CredentialKind, list[tuple[str, int | None]]]] = []
+        #: A tool's declared effect, by ``(tool id, schema version)`` first, then by tool id;
+        #: ``write_act`` for a tool named in neither.
+        self.effects: dict[str | tuple[str, int], str] = {}
 
     def add(
         self,
@@ -146,6 +152,9 @@ class StubTools:
     async def describe_tool(self, ctx: TenantContext, ref: ToolRef) -> ToolDescriptor:
         self.described.append((ctx.credential, ref.tool_id))
         _admit(ctx, FIND_KINDS)
+        return self._descriptor(ref)
+
+    def _descriptor(self, ref: ToolRef) -> ToolDescriptor:
         key = (ref.tool_id, ref.schema_version)
         if key not in self.known:
             raise ApiError("tool.version_not_found", status=404)
@@ -156,7 +165,9 @@ class StubTools:
             schema_version=ref.schema_version,
             input_schema={"type": "object"},
             output_schema={"type": "object"},
-            effect="write_act",
+            effect=self.effects.get(  # type: ignore[arg-type]
+                (ref.tool_id, ref.schema_version), self.effects.get(ref.tool_id, "write_act")
+            ),
             connection_kind=self.kinds[key],
             # The platform's own package, where ``http.get`` and ``http.request`` live.
             source="extension" if shipped else "openapi",
@@ -164,6 +175,26 @@ class StubTools:
             package_version="1.0.0" if shipped else None,
             identity_digest="sha256:" + "a" * 64 if shipped else None,
         )
+
+    async def describe_tools_or_current(
+        self, ctx: TenantContext, wanted: Sequence[tuple[str, int | None]]
+    ) -> list[ToolDescriptor | ApiError]:
+        """M5's batched ``describe_tool``, a ``None`` version being the tool's newest: each
+        entry's descriptor or its refusal, never raising."""
+        self.described_many.append((ctx.credential, list(wanted)))
+        answers: list[ToolDescriptor | ApiError] = []
+        for tool_id, version in wanted:
+            try:
+                _admit(ctx, FIND_KINDS)
+                if version is None:
+                    known = [v for t, v in self.known if t == tool_id]
+                    if not known:
+                        raise ApiError("tool.not_found", status=404)
+                    version = max(known)
+                answers.append(self._descriptor(ToolRef(tool_id=tool_id, schema_version=version)))
+            except ApiError as refused:
+                answers.append(refused)
+        return answers
 
     def _pin(self, tool_id: str, schema_version: int) -> PinnedTool:
         package = self.packages.get(tool_id)

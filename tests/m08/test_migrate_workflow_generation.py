@@ -299,13 +299,16 @@ async def test_a_migrated_version_stores_its_trio_in_its_own_insert(world: World
     h = world.harness
     ctx = await h.context("t1", "session", "builder")
     wf = await _quick_and_tool(world, ctx)
+    # The migrated version reads the effect of the tool it pins, as publish does: a tool that
+    # writes is an external output.
+    h.tools.effects[TOOL] = "write_act"
     made = await world.migrations.migrate(ctx, wf, 1, h.revision(wf))
     found = h.su.execute(
         "SELECT trio FROM m08_workflows.workflow_versions WHERE workflow_id = %s AND version = %s",
         (h.row_id(wf), made.version),
     ).fetchone()
     assert found is not None
-    assert found[0] == {"input": "api", "process": "agent", "output": "unclassified"}
+    assert found[0] == {"input": "api", "process": "agent", "output": "external"}
 
 
 async def test_a_migrated_workflows_child_run_of_a_pinned_agent_takes_the_agents_generation(
