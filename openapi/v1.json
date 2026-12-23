@@ -4289,6 +4289,14 @@
             "title": "Ok",
             "type": "boolean"
           },
+          "pages_without_text": {
+            "items": {
+              "$ref": "#/components/schemas/SourcePagesWithoutText"
+            },
+            "maxItems": 1000,
+            "title": "Pages Without Text",
+            "type": "array"
+          },
           "reason_code": {
             "anyOf": [
               {
@@ -8634,6 +8642,13 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "pages_without_text": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Pages Without Text",
+            "type": "array"
           },
           "status": {
             "enum": [
@@ -15761,6 +15776,33 @@
           "password"
         ],
         "title": "SmtpCredential",
+        "type": "object"
+      },
+      "SourcePagesWithoutText": {
+        "additionalProperties": false,
+        "description": "One source's PDF pages that gave no text: 1-based, each once, in order.",
+        "properties": {
+          "pages": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 100000,
+            "minItems": 1,
+            "title": "Pages",
+            "type": "array"
+          },
+          "source_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "pages"
+        ],
+        "title": "SourcePagesWithoutText",
         "type": "object"
       },
       "Specialisation": {

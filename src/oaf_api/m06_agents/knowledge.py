@@ -164,6 +164,9 @@ class KnowledgeSource(BaseModel):
     url: str | None = None
     token_count: int | None = None
     status: Literal["pending", "ready", "failed"]
+    #: A PDF source's pages that gave no text when its current set was built, by 1-based page
+    #: number (oaf-box#32): the set holds the other pages only.
+    pages_without_text: list[int] = Field(default_factory=list)
     created_at: AwareDatetime
 
 
@@ -233,6 +236,21 @@ class WriteKnowledgeChunksRequest(BaseModel):
     chunks: list[KnowledgeChunkIn] = Field(min_length=1, max_length=MAX_CHUNKS_PER_CALL)
 
 
+class SourcePagesWithoutText(BaseModel):
+    """One source's PDF pages that gave no text: 1-based, each once, in order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str = Field(min_length=1, max_length=80)
+    pages: list[int] = Field(min_length=1, max_length=100_000)
+
+    @model_validator(mode="after")
+    def _pages_are_page_numbers(self) -> "SourcePagesWithoutText":
+        if any(page < 1 for page in self.pages) or self.pages != sorted(set(self.pages)):
+            raise ValueError("pages are 1-based page numbers, each once, in order")
+        return self
+
+
 class CompleteKnowledgeSetRequest(BaseModel):
     """``completeKnowledgeSet``: the kernel's ``IngestionOutcome`` as a request body."""
 
@@ -243,11 +261,19 @@ class CompleteKnowledgeSetRequest(BaseModel):
     embedding_model: str | None = Field(default=None, min_length=1, max_length=200)
     embedding_dimension: int | None = Field(default=None, ge=1, le=MAX_DIMENSION)
     reason_code: str | None = Field(default=None, pattern=REASON_CODE.pattern)
+    #: The kernel's ``SourcePagesWithoutText`` (oaf-box#32): per source, the PDF pages that gave
+    #: no text. Additive: an ingestion that sends none sends what it sent before.
+    pages_without_text: list[SourcePagesWithoutText] = Field(default_factory=list, max_length=1000)
 
     @model_validator(mode="after")
     def _consistent(self) -> "CompleteKnowledgeSetRequest":
         if self.ok == (self.reason_code is not None):
             raise ValueError("a failed ingestion names its reason code, and only a failed one")
+        if not self.ok and self.pages_without_text:
+            raise ValueError("a failed ingestion names no pages: the set was not built")
+        sources = [entry.source_id for entry in self.pages_without_text]
+        if len(sources) != len(set(sources)):
+            raise ValueError("each source is named once")
         if (self.embedding_model is None) != (self.embedding_dimension is None):
             raise ValueError("an embedding model names its dimension")
         return self
@@ -362,6 +388,7 @@ def _source(row: Any) -> KnowledgeSource:
         url=row.url,
         token_count=row.token_count,
         status=row.status,
+        pages_without_text=list(row.pages_without_text or ()),
         created_at=row.created_at,
     )
 
@@ -381,7 +408,10 @@ def _set(row: Any) -> KnowledgeSet:
     )
 
 
-_SOURCE_COLUMNS = "id, kind, name, language, body, file_id, url, token_count, status, created_at"
+_SOURCE_COLUMNS = (
+    "id, kind, name, language, body, file_id, url, token_count, status, pages_without_text, "
+    "created_at"
+)
 _SET_COLUMNS = (
     "id, agent_id, status, mode, token_count, embedding_model, embedding_dimension, "
     "reason_code, ingestion_run_id, created_at, finished_at"
@@ -628,16 +658,56 @@ class PostgresKnowledge:
         )
 
     @staticmethod
-    async def _mark_sources(conn: AsyncConnection, set_id: uuid.UUID, status: str) -> None:
+    async def _pages_by_source(
+        conn: AsyncConnection, set_id: uuid.UUID, named: list[SourcePagesWithoutText]
+    ) -> dict[str, list[int]]:
+        """The pages each named source could not read, keyed by the source's uuid. A source the
+        set was not built from is refused: ingestion reports only on what it read."""
+        if not named:
+            return {}
+        pages: dict[str, list[int]] = {}
+        for entry in named:
+            try:
+                key = str(to_uuid(entry.source_id, "ksrc"))
+            except ApiError:
+                raise ApiError(
+                    "request.validation", status=400, details={"field": "pages_without_text"}
+                ) from None
+            pages[key] = list(entry.pages)
+        built = (
+            await conn.execute(
+                text(
+                    f"SELECT count(*) FROM {SCHEMA}.knowledge_set_sources "
+                    "WHERE knowledge_set_id = :k AND source_id = ANY(CAST(:s AS uuid[]))"
+                ),
+                {"k": set_id, "s": list(pages)},
+            )
+        ).scalar_one()
+        if built != len(pages):
+            raise ApiError(
+                "request.validation", status=400, details={"field": "pages_without_text"}
+            )
+        return pages
+
+    @staticmethod
+    async def _mark_sources(
+        conn: AsyncConnection,
+        set_id: uuid.UUID,
+        status: str,
+        pages: dict[str, list[int]] | None = None,
+    ) -> None:
         """The draft's sources a set was built from take its outcome, each ready one its own
-        token count -- only while the set is the draft's current set. A source removed since is
-        gone and is not brought back."""
+        token count and the pages it could not read (none unless named) -- only while the set is
+        the draft's current set. A source removed since is gone and is not brought back."""
         await conn.execute(
             text(
                 f"UPDATE {SCHEMA}.knowledge_sources s SET status = :st, token_count = CASE "
                 "WHEN :st = 'ready' THEN (SELECT COALESCE(sum(c.tokens), 0) "
                 f"FROM {SCHEMA}.knowledge_chunks c "
-                "WHERE c.knowledge_set_id = :k AND c.source_id = s.id) ELSE s.token_count END "
+                "WHERE c.knowledge_set_id = :k AND c.source_id = s.id) ELSE s.token_count END, "
+                "pages_without_text = CASE WHEN :st = 'ready' THEN COALESCE(ARRAY("
+                "SELECT jsonb_array_elements_text(CAST(:pages AS jsonb) -> s.id::text)::int"
+                "), '{}') ELSE s.pages_without_text END "
                 f"WHERE s.id IN (SELECT ss.source_id FROM {SCHEMA}.knowledge_set_sources ss "
                 "WHERE ss.knowledge_set_id = :k) "
                 # Only while this set is the draft's current one: an older set finishing says
@@ -645,7 +715,7 @@ class PostgresKnowledge:
                 f"AND EXISTS (SELECT 1 FROM {SCHEMA}.agents a "
                 "WHERE a.id = s.agent_id AND a.knowledge_set_id = :k)"
             ),
-            {"st": status, "k": set_id},
+            {"st": status, "k": set_id, "pages": json.dumps(pages or {})},
         )
 
     @staticmethod
@@ -1037,7 +1107,8 @@ class PostgresKnowledge:
                         "k": found.id,
                     },
                 )
-                await self._mark_sources(conn, found.id, "ready")
+                pages = await self._pages_by_source(conn, found.id, outcome.pages_without_text)
+                await self._mark_sources(conn, found.id, "ready", pages)
                 await self._emit(
                     conn,
                     ctx,
