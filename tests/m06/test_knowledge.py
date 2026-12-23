@@ -31,6 +31,7 @@ from oaf_api.m06_agents.knowledge import (
     CompleteKnowledgeSetRequest,
     KnowledgeChunkIn,
     PostgresKnowledge,
+    SourcePagesWithoutText,
 )
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER, RealAgentsHarness
@@ -972,3 +973,85 @@ async def test_small_knowledge_goes_into_the_prompt_with_no_extra_service(
                 roots.add((node.module or "").split(".")[0])
         foreign = {r for r in roots if r not in sys.stdlib_module_names} - _KNOWLEDGE_IMPORTS
         assert foreign == set(), (module.__name__, foreign)
+
+
+async def test_a_source_shows_the_pdf_pages_its_set_could_not_read(kit: KnowledgeKit) -> None:
+    """oaf-box#32: the pages ingestion names are kept on their source and shown with it; a source
+    named nowhere shows none, and the next ready set replaces what an earlier one said."""
+    owner = await kit.owner()
+    agent = await kit.agent(owner)
+    scanned = await kit.add_text(owner, agent, "typed page")
+    plain = await kit.add_text(owner, agent, "all typed")
+    kset = kit.set_of(agent)
+    assert kset is not None
+    run = kit.ingestion.runs[kset]
+    await kit.knowledge.write_chunks(run, kset, [_chunk(scanned, 0), _chunk(plain, 1)])
+    await kit.knowledge.complete_set(
+        run,
+        kset,
+        CompleteKnowledgeSetRequest(
+            ok=True,
+            token_count=6,
+            pages_without_text=[SourcePagesWithoutText(source_id=scanned, pages=[2, 5])],
+        ),
+    )
+    shown = await kit.knowledge.get_agent_knowledge(owner, agent)
+    assert {s.id: s.pages_without_text for s in shown.sources} == {scanned: [2, 5], plain: []}
+    dumped = shown.model_dump(mode="json")
+    assert [s["pages_without_text"] for s in dumped["sources"]] == [[2, 5], []]
+
+    await kit.knowledge.remove_knowledge_source(owner, agent, plain)
+    newer = kit.set_of(agent)
+    assert newer is not None and newer != kset
+    await kit.ingest(newer, [(scanned, "typed page", 2)])
+    again = await kit.knowledge.get_agent_knowledge(owner, agent)
+    assert [s.pages_without_text for s in again.sources] == [[]]
+
+
+async def test_pages_are_refused_for_a_source_the_set_was_not_built_from(
+    kit: KnowledgeKit,
+) -> None:
+    owner = await kit.owner()
+    await kit.ready_set(owner, ["a"], tokens=1)
+    other = await kit.agent(owner, "Other")
+    stranger = await kit.add_text(owner, other, "not this set")
+    building = kit.set_of(other)
+    assert building is not None
+    run = kit.ingestion.runs[building]
+    await kit.knowledge.write_chunks(run, building, [_chunk(stranger)])
+    for source_id in (new_id("ksrc"), "not-an-id"):
+        outcome = CompleteKnowledgeSetRequest(
+            ok=True,
+            token_count=3,
+            pages_without_text=[SourcePagesWithoutText(source_id=source_id, pages=[1])],
+        )
+        assert await _code(kit.knowledge.complete_set(run, building, outcome)) == (
+            "request.validation"
+        )
+    assert kit.set_row(building).status == "building"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": [2, 1]}]},
+        {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": []}]},
+        {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": [0]}]},
+        {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": [2**31]}]},
+        {
+            "ok": False,
+            "reason_code": "no_text",
+            "pages_without_text": [{"source_id": "ksrc_1", "pages": [1]}],
+        },
+        {
+            "ok": True,
+            "pages_without_text": [
+                {"source_id": "ksrc_1", "pages": [1]},
+                {"source_id": "ksrc_1", "pages": [2]},
+            ],
+        },
+    ],
+)
+def test_the_pages_a_completion_names_must_be_page_numbers(body: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        CompleteKnowledgeSetRequest.model_validate(body)
