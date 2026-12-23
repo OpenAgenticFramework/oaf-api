@@ -15784,6 +15784,8 @@
         "properties": {
           "pages": {
             "items": {
+              "maximum": 1000000.0,
+              "minimum": 1.0,
               "type": "integer"
             },
             "maxItems": 100000,

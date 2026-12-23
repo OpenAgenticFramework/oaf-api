@@ -236,13 +236,19 @@ class WriteKnowledgeChunksRequest(BaseModel):
     chunks: list[KnowledgeChunkIn] = Field(min_length=1, max_length=MAX_CHUNKS_PER_CALL)
 
 
+#: The largest page number a source may name: far past any PDF, and inside a Postgres integer.
+MAX_PAGE_NUMBER = 1_000_000
+
+
 class SourcePagesWithoutText(BaseModel):
     """One source's PDF pages that gave no text: 1-based, each once, in order."""
 
     model_config = ConfigDict(extra="forbid")
 
     source_id: str = Field(min_length=1, max_length=80)
-    pages: list[int] = Field(min_length=1, max_length=100_000)
+    pages: list[Annotated[int, Field(ge=1, le=MAX_PAGE_NUMBER)]] = Field(
+        min_length=1, max_length=100_000
+    )
 
     @model_validator(mode="after")
     def _pages_are_page_numbers(self) -> "SourcePagesWithoutText":
@@ -706,7 +712,8 @@ class PostgresKnowledge:
                 f"FROM {SCHEMA}.knowledge_chunks c "
                 "WHERE c.knowledge_set_id = :k AND c.source_id = s.id) ELSE s.token_count END, "
                 "pages_without_text = CASE WHEN :st = 'ready' THEN COALESCE(ARRAY("
-                "SELECT jsonb_array_elements_text(CAST(:pages AS jsonb) -> s.id::text)::int"
+                "SELECT p.page::int FROM jsonb_array_elements_text("
+                "CAST(:pages AS jsonb) -> s.id::text) WITH ORDINALITY AS p(page, n) ORDER BY p.n"
                 "), '{}') ELSE s.pages_without_text END "
                 f"WHERE s.id IN (SELECT ss.source_id FROM {SCHEMA}.knowledge_set_sources ss "
                 "WHERE ss.knowledge_set_id = :k) "

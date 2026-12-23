@@ -1037,6 +1037,7 @@ async def test_pages_are_refused_for_a_source_the_set_was_not_built_from(
         {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": [2, 1]}]},
         {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": []}]},
         {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": [0]}]},
+        {"ok": True, "pages_without_text": [{"source_id": "ksrc_1", "pages": [2**31]}]},
         {
             "ok": False,
             "reason_code": "no_text",
