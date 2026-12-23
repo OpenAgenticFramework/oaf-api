@@ -125,6 +125,8 @@ READABLE_BY_THE_APP = frozenset(
         # Phase 2 (oaf-api#38): M18's files and links (the links by column grants), M3's keys.
         "m18_files.file_links",
         "m18_files.files",
+        # oaf-box#16: the files a person's start handed to a run, read under the run's credential.
+        "m18_files.run_file_grants",
         "m13_observability.audit_entries",
         # oaf-api#37: alert rules (the admin routes) and alerts (listAlerts), behind the wall that
         # refuses a delegation and a file_link. Their third table, ``alert_events``, is the event
@@ -163,7 +165,7 @@ def test_the_wall_column_of_every_tenant_table_is_read_from_its_pinned_policy() 
     walled some other way rather than leaving that table out of the sweep.
     """
     walls = tenant_tables()
-    assert len(walls) == 89, sorted(walls)
+    assert len(walls) == 90, sorted(walls)
     assert {
         "m18_files.files",
         "m18_files.file_links",
