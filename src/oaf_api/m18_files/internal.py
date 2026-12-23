@@ -71,12 +71,14 @@ from oaf_kernel.contracts.m18_files import (
     FilesInternalV1,
     GetFile,
     GetInstallationObjectForRun,
+    GrantRunFiles,
     InstallationObjectChunk,
     InstallationObjectKind,
     IssueDownloadLink,
     Link,
     OwnerRef,
     RunFileCreated,
+    RunFilesGranted,
     StoreIntakeFile,
 )
 from oaf_kernel.db.scope import current_tenant_context
@@ -204,10 +206,19 @@ class FilesInternal:
                 raise ApiError("auth.forbidden", status=403) from None
             raise
 
+    async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
+        """M9's start of a person's run hands the files of its input to that run (oaf-box#16),
+        under the person's own credential: all or none, readable by them now, ``stored``."""
+        ctx = _calling_context()
+        await self._files.grant_run_files(ctx, request.run_id, request.file_ids)
+        return RunFilesGranted(run_id=request.run_id, file_ids=request.file_ids)
+
     async def _own_file(self, ctx: TenantContext, file_id: str) -> FileMeta:
+        """A file of the caller's own run, or one a person's start handed to it
+        (``grant_run_files``); ``file.not_found`` for any other."""
         owner = await self._own_run(ctx)
         meta = await self._files.get_file(ctx, file_id)
-        if meta.owner != owner:
+        if meta.owner != owner and not await self._files.run_may_read(ctx, owner.id, file_id):
             raise ApiError("file.not_found", status=404)
         return meta
 

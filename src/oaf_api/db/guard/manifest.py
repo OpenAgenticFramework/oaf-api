@@ -2739,6 +2739,12 @@ TABLES["m18_files.files"] = TablePin(
 )
 TABLES["m18_files.file_links"] = TablePin(policy=M18_LINKS_WALL, migration=M18_FILES, phase=2)
 TABLES["m18_files.outbox"] = TablePin(policy=M18_OUTBOX_WALL, migration=M18_FILES, phase=2)
+# oaf-box#16: the files a person's start hands to its run, behind the ``file_links`` wall. Its rows
+# go with their file (``ON DELETE CASCADE``), so M18's purge empties it unchanged.
+M18_RUN_FILE_GRANTS = "m18_files/0011_run_file_grants"
+TABLES["m18_files.run_file_grants"] = TablePin(
+    policy=M18_LINKS_WALL, migration=M18_RUN_FILE_GRANTS, phase=2
+)
 
 # oaf-runner's own revisions, which this release does not ship (EXTERNAL_MODULES). 0002 is
 # oaf-runner#18's: it moves the schema's USAGE from oaf_app to oaf_worker, adds the writer
