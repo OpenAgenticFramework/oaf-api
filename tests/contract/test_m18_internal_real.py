@@ -35,7 +35,8 @@ BUILT = frozenset(
         # oaf-box#16: a person's start hands the files of a run's input to that run.
         "test_a_person_hands_a_file_of_the_run_input_to_that_run",
         "test_a_grant_of_a_file_the_person_cannot_read_grants_nothing",
-        "test_only_a_person_hands_files_to_a_run",
+        # oaf-orchestrator#40: and a parent run hands a child only what it may read itself.
+        "test_a_run_hands_on_only_a_file_it_may_read",
     }
 )
 
