@@ -22,7 +22,7 @@ release 1 of secret assignments (OpenAgenticFramework#671), ``assignConnection``
 ``unassignConnection`` with release 2.
 """
 
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, Path, Query, Response
 from oaf_kernel.context import TenantContext, current_context
@@ -52,6 +52,7 @@ from oaf_api.m05_tools.types import (
     ReplaceConnectionSecretRequest,
     TargetConnectionPage,
     Tool,
+    ToolSummary,
     ToolSummaryPage,
     UpdateConnectionRequest,
 )
@@ -91,7 +92,13 @@ def tools_router(connections: PostgresConnections, catalogue: PostgresToolCatalo
             with_general=with_general,
         )
         page = await catalogue.find_tools(ctx, query, params)
-        return ToolSummaryPage(items=page.items, next_cursor=page.next_cursor, general=page.general)
+        # The catalogue builds each row as this document's ``ToolSummary``; the type of its
+        # ``ToolList`` can only say the kernel's.
+        return ToolSummaryPage(
+            items=cast(list[ToolSummary], page.items),
+            next_cursor=page.next_cursor,
+            general=cast(list[ToolSummary], page.general),
+        )
 
     @router.get("/tools/{tool_id}", operation_id="getTool", response_model=Tool)
     async def get_tool(ctx: Ctx, tool_id: ToolId) -> Tool:

@@ -313,6 +313,26 @@ async def test_a_tool_left_out_of_a_test_snapshot_is_not_compared(
     assert await _answer(_freeze(harness, ana, wf)) == ("workflow.graph_invalid", ["call"])
 
 
+async def test_publish_says_which_step_holds_the_assistants_own_tool(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M5 pins no tool of ``oaf/assistant`` (oaf-api#175). Publish answers its reason beside the
+    step, so the refusal is not read as a version that went missing."""
+    ana = await harness.context("t1", "session", "builder")
+    wf = await _create(harness, ana, _call("agents.list"))
+
+    async def pin_tools(ctx: TenantContext, refs: Any) -> Any:
+        details = {"tool_id": refs[0].tool_id, "reason": "assistant_only"}
+        raise ApiError("tool.not_found", status=404, details=details)
+
+    monkeypatch.setattr(harness.tools, "pin_tools", pin_tools)
+    refused = await _refused(_publish(harness, ana, wf))
+    assert (refused.code, refused.details) == (
+        "tool.version_not_found",
+        {"tool_id": "agents.list", "reason": "assistant_only", "node_id": "call"},
+    )
+
+
 async def test_a_node_that_names_its_tools_package_is_pinned_to_that_package_or_not_at_all(
     harness: RealWorkflowsHarness,
 ) -> None:
