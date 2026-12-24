@@ -909,6 +909,7 @@ class PostgresProviders:
             base_url=chat_base_url(provider.kind, provider.base_url, provider.region),
             protocol=provider.protocol,
             injection=injection(provider.kind, provider.region),
+            kind=provider.kind,
         )
 
     async def get_provider_secret_handle(self, ctx: TenantContext, provider_id: str) -> str | None:
