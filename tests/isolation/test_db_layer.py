@@ -125,7 +125,7 @@ READABLE_BY_THE_APP = frozenset(
         # Phase 2 (oaf-api#38): M18's files and links (the links by column grants), M3's keys.
         "m18_files.file_links",
         "m18_files.files",
-        # oaf-box#16: the files a person's start handed to a run, read under the run's credential.
+        # oaf-box#16: the files a start handed to its run, read under the run's credential.
         "m18_files.run_file_grants",
         "m13_observability.audit_entries",
         # oaf-api#37: alert rules (the admin routes) and alerts (listAlerts), behind the wall that

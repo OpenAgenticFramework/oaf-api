@@ -988,9 +988,11 @@ class PostgresFiles:
     async def grant_run_files(
         self, ctx: TenantContext, run_id: str, file_ids: tuple[str, ...]
     ) -> None:
-        """Run ``run_id`` may read these files as its own (oaf-box#16): all or none, under a
-        person's credential, only files it may read now and that are ``stored``."""
-        if ctx.credential not in ("session", "api_key"):
+        """Run ``run_id`` may read these files as its own: all or none, only files the caller may
+        read now and that are ``stored``. The caller is the person who starts the run (oaf-box#16)
+        or the parent run that starts it as a child (oaf-orchestrator#40), which ``get_file``
+        limits to its own files, those of a child it awaits and those handed to it."""
+        if ctx.credential not in ("session", "api_key", "run"):
             raise ApiError("auth.credential_kind_not_accepted", status=403)
         run = _parse_id(run_id, "run")
         if run is None:
@@ -1019,7 +1021,7 @@ class PostgresFiles:
                 )
 
     async def run_may_read(self, ctx: TenantContext, run_id: str, file_id: str) -> bool:
-        """Whether a person's start handed ``file_id`` to run ``run_id`` (``grant_run_files``)."""
+        """Whether a start handed ``file_id`` to run ``run_id`` (``grant_run_files``)."""
         run, file = _parse_id(run_id, "run"), _parse_id(file_id, _FILE_PREFIX)
         if run is None or file is None:
             return False
@@ -1249,7 +1251,7 @@ class PostgresFiles:
         return run_id is not None and await self._knowledge.ingestion_reads(ctx, run_id, file_id)
 
     async def _handed_to_run(self, ctx: TenantContext, file_id: str) -> bool:
-        """A file a person's start handed to the caller's run (``grant_run_files``,
+        """A file the start of the caller's run handed to it (``grant_run_files``,
         oaf-box#16): it keeps its owner, so the owner check would refuse it, as it would a
         knowledge file."""
         if ctx.credential != "run" or _parse_id(file_id, _FILE_PREFIX) is None:

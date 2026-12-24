@@ -68,6 +68,28 @@ async def test_a_run_reads_the_files_of_its_awaited_child(
     assert [f.id for f in listed.items] == [answer]
 
 
+async def test_a_run_hands_its_awaited_childs_file_to_another_child(
+    harness: RealFilesInternalHarness,
+) -> None:
+    """oaf-orchestrator#40: one agent step's file goes on to the next. A child the run did not wait
+    for is not its to hand on."""
+    files = harness.files
+    parent = await harness.run(TENANT_A)
+    first = await harness.run(TENANT_A, parent=parent)
+    second = await harness.run(TENANT_A, parent=parent)
+    answer = await _child_file(harness, TENANT_A, first)
+    detached = await _child_file(
+        harness, TENANT_A, await harness.run(TENANT_A, parent=parent, awaited=False)
+    )
+    ctx = await harness._run_context(TENANT_A, parent)
+    second_ctx = await harness._run_context(TENANT_A, second)
+    assert await _code(files.get_file(second_ctx, answer)) == "file.not_found"
+    assert await _code(files.grant_run_files(ctx, second, (detached,))) == "file.not_found"
+    await files.grant_run_files(ctx, second, (answer,))
+    assert (await files.get_file(second_ctx, answer)).id == answer
+    assert await _code(files.get_file(second_ctx, detached)) == "file.not_found"
+
+
 async def test_a_run_reads_no_other_runs_files(harness: RealFilesInternalHarness) -> None:
     files = harness.files
     parent = await harness.run(TENANT_A)

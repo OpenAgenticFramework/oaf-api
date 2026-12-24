@@ -207,14 +207,15 @@ class FilesInternal:
             raise
 
     async def grant_run_files(self, request: GrantRunFiles) -> RunFilesGranted:
-        """M9's start of a person's run hands the files of its input to that run (oaf-box#16),
-        under the person's own credential: all or none, readable by them now, ``stored``."""
+        """M9's start of a run hands the files of its input to it, under the credential of the
+        person (oaf-box#16) or the parent run (oaf-orchestrator#40) that starts it: all or none,
+        readable by the caller now, ``stored``."""
         ctx = _calling_context()
         await self._files.grant_run_files(ctx, request.run_id, request.file_ids)
         return RunFilesGranted(run_id=request.run_id, file_ids=request.file_ids)
 
     async def _own_file(self, ctx: TenantContext, file_id: str) -> FileMeta:
-        """A file of the caller's own run, or one a person's start handed to it
+        """A file of the caller's own run, or one its start handed to it
         (``grant_run_files``); ``file.not_found`` for any other."""
         owner = await self._own_run(ctx)
         meta = await self._files.get_file(ctx, file_id)
