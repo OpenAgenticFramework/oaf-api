@@ -17909,7 +17909,6 @@
         "description": "The kernel's ``ToolSummary``, and whether only the assistant can use the tool.",
         "properties": {
           "assistant_only": {
-            "default": false,
             "title": "Assistant Only",
             "type": "boolean"
           },

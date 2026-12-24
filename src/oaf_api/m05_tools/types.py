@@ -20,7 +20,7 @@ response is split into ``-Input`` and ``-Output`` schemas, names the kernel's sc
 refuses (the same measurement M4's ``SpendLimitChange`` and M6's ``AgentModelChoice`` record).
 """
 
-from typing import Literal
+from typing import Any, Literal
 
 from oaf_kernel.contracts.m05_tools import (
     MAX_ASSIGN_TO,
@@ -336,13 +336,23 @@ class ConnectionKindPage(Page[ConnectionKind]):
     model_config = ConfigDict(title="ConnectionKindPage")
 
 
+def _no_default(schema: dict[str, Any]) -> None:
+    """A field left out of the answer at its default: the document must not promise the value."""
+    schema.pop("default", None)
+
+
 class ToolSummary(CatalogueToolSummary):
     """The kernel's ``ToolSummary``, and whether only the assistant can use the tool."""
 
     #: A tool of ``oaf/assistant``: listed, because an approval card and a run's page read
     #: its name here, and refused in an agent or a workflow, so nothing should offer it for one
     #: (oaf-api#175).
-    assistant_only: bool = Field(default=False, exclude_if=lambda v: v is False)
+    #: Left out of the answer when false, so the document shows it as optional, with no default.
+    assistant_only: bool = Field(
+        default=False,
+        exclude_if=lambda v: v is False,
+        json_schema_extra=_no_default,
+    )
 
 
 class ToolSummaryPage(Page[ToolSummary]):
