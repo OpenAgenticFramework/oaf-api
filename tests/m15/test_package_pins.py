@@ -257,10 +257,11 @@ async def test_the_assistants_tools_are_listed_as_its_own_and_never_pinned(
     ``oaf/assistant`` and no other, so a page can leave them out of its picker and still name them;
     ``pin_tools`` refuses each, saying why, while a built-in still pins."""
     ana = await harness.person("ana", "t1")
+    await harness.install_assistant_package("9.0.0")
     catalogue = PostgresToolCatalogue(harness.engine)
     found = await catalogue.find_tools(ana, ToolQuery(), PageParams(limit=200))
     assert found.next_cursor is None
-    page = ToolSummaryPage.model_validate(found.model_dump())
+    page = ToolSummaryPage(items=found.items)  # type: ignore[arg-type]  # as the route does
     marked = {t.tool_id for t in page.items if t.assistant_only}
     assert marked == package_tools()
     others = [t for t in page.model_dump(mode="json")["items"] if t["tool_id"] not in marked]

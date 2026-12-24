@@ -674,7 +674,7 @@ async def test_publish_refuses_the_assistants_own_tool_a_draft_already_holds(
     ctx, agent_id, revision = await _draft(
         harness,
         tools=[AgentToolChoice(tool_id="files.list"), AgentToolChoice(tool_id="agents.list")],
-        settings=None,
+        settings=_git(harness.connections.add()),  # what ``files.list`` needs
     )
 
     harness.service = _service_over(harness, _with_assistant_tool(harness))
