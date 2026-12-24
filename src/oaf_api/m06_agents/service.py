@@ -183,6 +183,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
+from oaf_api.m05_tools.catalogue import ASSISTANT_ONLY, assistant_only
 from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
 from oaf_api.m06_agents.draft_access import DRAFT_ACTIONS, draft_readers, permitted
 from oaf_api.m06_agents.export import export_agents
@@ -2208,6 +2209,7 @@ class PostgresAgents:
                         "tool.version_not_found", status=404, details={"field": f"tools[{n}]"}
                     ) from None
                 raise
+            _refuse_assistant_only(n, tool)
             resolved.append(
                 AgentTool(
                     tool_id=tool.tool_id,
@@ -2605,6 +2607,7 @@ class PostgresAgents:
         git = _git_setting(settings)
         described = [await self._describe(outside, n, tool) for n, tool in enumerate(tools)]
         for n, described_tool in enumerate(described):
+            _refuse_assistant_only(n, described_tool)
             if _needs_checkout(described_tool) and git is None:
                 raise _unsupported(f"tools[{n}]")
             # A write/act tool publishes with approval on or off (oaf-api#547). Slice 2 refused it
@@ -4303,6 +4306,23 @@ def _frozen(
 
 def _unsupported(setting: str) -> ApiError:
     return ApiError("agent.setting_unsupported", status=400, details={"setting": setting})
+
+
+def _refuse_assistant_only(n: int, tool: ToolDescriptor) -> None:
+    """``agent.setting_unsupported`` naming the tool when it is the assistant's own: every run of
+    the agent would fail as it starts (oaf-api#175). Asked when the draft is written and again at
+    publish, for a draft written before this check."""
+    if assistant_only(tool):
+        raise ApiError(
+            "agent.setting_unsupported",
+            status=400,
+            details={
+                "setting": f"tools[{n}]",
+                "reason": ASSISTANT_ONLY,
+                "tool_id": tool.tool_id,
+                "tool_name": tool.name,
+            },
+        )
 
 
 def _setting_off(setting: str, flag: str) -> ApiError:

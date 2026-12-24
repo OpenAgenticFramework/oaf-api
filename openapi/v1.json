@@ -17906,8 +17906,12 @@
       },
       "ToolSummary": {
         "additionalProperties": false,
-        "description": "One row of ``find_tools``: the latest schema version of a tool.",
+        "description": "The kernel's ``ToolSummary``, and whether only the assistant can use the tool.",
         "properties": {
+          "assistant_only": {
+            "title": "Assistant Only",
+            "type": "boolean"
+          },
           "connection_kind": {
             "anyOf": [
               {
