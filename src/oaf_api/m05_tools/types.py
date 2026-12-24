@@ -28,8 +28,8 @@ from oaf_kernel.contracts.m05_tools import (
     ConnectionAssignment,
     ConnectionStatus,
     ToolDescriptor,
-    ToolSummary,
 )
+from oaf_kernel.contracts.m05_tools import ToolSummary as CatalogueToolSummary
 from oaf_kernel.pagination import Page
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, field_validator
 
@@ -55,6 +55,7 @@ __all__ = [
     "StartConnectionOAuthRequest",
     "StartConnectionOAuthResponse",
     "Tool",
+    "ToolSummary",
     "ToolSummaryPage",
 ]
 
@@ -333,6 +334,15 @@ class ConnectionKind(BaseModel):
 
 class ConnectionKindPage(Page[ConnectionKind]):
     model_config = ConfigDict(title="ConnectionKindPage")
+
+
+class ToolSummary(CatalogueToolSummary):
+    """The kernel's ``ToolSummary``, and whether only the assistant can use the tool."""
+
+    #: A tool of ``oaf/assistant``: listed, because an approval card and a run's page read
+    #: its name here, and refused in an agent or a workflow, so nothing should offer it for one
+    #: (oaf-api#175).
+    assistant_only: bool = Field(default=False, exclude_if=lambda v: v is False)
 
 
 class ToolSummaryPage(Page[ToolSummary]):

@@ -600,3 +600,89 @@ async def test_a_public_catalogue_tool_freezes_its_server_host_as_an_allowed_hos
     )
     frozen = (await harness.service.publish_agent(ctx, agent_id, revision)).definition
     assert frozen.allowed_hosts == ()
+
+
+def _with_assistant_tool(harness: RealAgentsHarness) -> StaticToolCatalogue:
+    """The harness over a catalogue that also holds one ``oaf/assistant`` tool."""
+    own = BUILTIN_TOOLS[0].model_copy(
+        update={
+            "tool_id": "agents.list",
+            "name": "List agents",
+            "source": "extension",
+            "package": "oaf/assistant",
+            "package_version": "1.0.0",
+            "identity_digest": "sha256:" + "a" * 64,
+        }
+    )
+    return StaticToolCatalogue((*BUILTIN_TOOLS, own))
+
+
+def _service_over(harness: RealAgentsHarness, catalogue: StaticToolCatalogue) -> PostgresAgents:
+    return PostgresAgents(
+        harness.engine,
+        harness.audit,
+        harness.m01.authorizer,
+        harness.models,
+        harness.engines,
+        tools=catalogue,
+        connections=harness.connections,
+        pins=harness.pins,
+        clock=harness.now,
+    )
+
+
+_ASSISTANT_ONLY = {
+    "setting": "tools[1]",
+    "reason": "assistant_only",
+    "tool_id": "agents.list",
+    "tool_name": "List agents",
+}
+
+
+async def test_a_draft_refuses_the_assistants_own_tool(harness: RealAgentsHarness) -> None:
+    """oaf-api#175: a tool of ``oaf/assistant`` runs only in an assistant conversation, so an agent
+    cannot be given one, at a named version or at the newest; the other tools still save."""
+    harness.service = _service_over(harness, _with_assistant_tool(harness))
+    ctx, agent_id, revision = await _draft(harness, tools=None, settings=None)
+    for version in (None, 1):
+        with pytest.raises(ApiError) as caught:
+            await _redraft(
+                harness,
+                ctx,
+                agent_id,
+                revision,
+                tools=[
+                    AgentToolChoice(tool_id="files.list"),
+                    AgentToolChoice(tool_id="agents.list", schema_version=version),
+                ],
+            )
+        assert (caught.value.code, caught.value.status) == ("agent.setting_unsupported", 400)
+        assert caught.value.details == _ASSISTANT_ONLY
+    assert (await harness.service.get_agent(ctx, agent_id)).revision == revision
+
+    await _redraft(harness, ctx, agent_id, revision, tools=[AgentToolChoice(tool_id="files.list")])
+
+
+async def test_publish_refuses_the_assistants_own_tool_a_draft_already_holds(
+    harness: RealAgentsHarness,
+) -> None:
+    """A draft written before the check holds the tool: publish refuses it by name, and the same
+    draft publishes once the tool is taken out. The older draft is made by saving the tool while
+    the catalogue calls it a built-in."""
+    before = BUILTIN_TOOLS[0].model_copy(update={"tool_id": "agents.list", "name": "List agents"})
+    harness.service = _service_over(harness, StaticToolCatalogue((*BUILTIN_TOOLS, before)))
+    ctx, agent_id, revision = await _draft(
+        harness,
+        tools=[AgentToolChoice(tool_id="files.list"), AgentToolChoice(tool_id="agents.list")],
+        settings=None,
+    )
+
+    harness.service = _service_over(harness, _with_assistant_tool(harness))
+    refused = await _refusal(harness, ctx, agent_id, revision)
+    assert (refused.code, refused.details) == ("agent.setting_unsupported", _ASSISTANT_ONLY)
+
+    revision = await _redraft(
+        harness, ctx, agent_id, revision, tools=[AgentToolChoice(tool_id="files.list")]
+    )
+    published = await harness.service.publish_agent(ctx, agent_id, revision)
+    assert [t.pin.tool_id for t in published.definition.tools] == ["files.list"]

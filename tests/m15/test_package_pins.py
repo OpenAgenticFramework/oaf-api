@@ -23,15 +23,19 @@ from typing import Any
 
 import pytest
 from oaf_kernel.context import TenantContext
+from oaf_kernel.contracts.m05_tools import ToolQuery, ToolRef
 from oaf_kernel.contracts.m09_orchestrator import PackagePin
 from oaf_kernel.contracts.m18_files import FilesInternalV1, GetInstallationObjectForRun
 from oaf_kernel.db import bind_credential
 from oaf_kernel.db.scope import current_tenant_context
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
+from oaf_kernel.pagination import PageParams
 
 from oaf_api.m05_tools.catalogue import PostgresToolCatalogue
 from oaf_api.m05_tools.run_packages import RunPackageMounts
+from oaf_api.m05_tools.types import ToolSummaryPage
+from oaf_api.m15_assistant.definition import package_tools
 from oaf_api.m15_assistant.service import AssistantRunPackagePins, read_definition
 from oaf_api.m18_files import internal as m18_internal
 from oaf_api.m18_files.installation import PostgresInstallationObjects
@@ -244,3 +248,33 @@ async def mounts_of(harness: RealAssistantHarness, run: TenantContext) -> list[s
     """The identity digests of the run's own fixed ``tool_pins``, as M15 reads them."""
     reader = AssistantRunPackagePins(harness.engine, harness.m01.authorizer)
     return [p.identity_digest or "" for p in await reader.packages(run)]
+
+
+async def test_the_assistants_tools_are_listed_as_its_own_and_never_pinned(
+    harness: RealAssistantHarness,
+) -> None:
+    """oaf-api#175, over the real signed package: ``listTools`` marks every tool of
+    ``oaf/assistant`` and no other, so a page can leave them out of its picker and still name them;
+    ``pin_tools`` refuses each, saying why, while a built-in still pins."""
+    ana = await harness.person("ana", "t1")
+    catalogue = PostgresToolCatalogue(harness.engine)
+    found = await catalogue.find_tools(ana, ToolQuery(), PageParams(limit=200))
+    assert found.next_cursor is None
+    page = ToolSummaryPage.model_validate(found.model_dump())
+    marked = {t.tool_id for t in page.items if t.assistant_only}
+    assert marked == package_tools()
+    others = [t for t in page.model_dump(mode="json")["items"] if t["tool_id"] not in marked]
+    assert others and all("assistant_only" not in t for t in others)
+
+    builtin = ToolRef(tool_id="files.read", schema_version=1)
+    for tool_id in sorted(marked):
+        ref = ToolRef(tool_id=tool_id, schema_version=1)
+        with pytest.raises(ApiError) as refused:
+            await catalogue.pin_tools(ana, [builtin, ref])
+        assert (refused.value.code, refused.value.details) == (
+            "tool.not_found",
+            {"tool_id": tool_id, "reason": "assistant_only"},
+        )
+        # A run's page still reads what the tool is.
+        assert (await catalogue.describe_tool(ana, ref)).tool_id == tool_id
+    assert [p.tool_id for p in await catalogue.pin_tools(ana, [builtin])] == ["files.read"]

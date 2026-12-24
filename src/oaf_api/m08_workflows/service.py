@@ -2129,8 +2129,12 @@ class PostgresWorkflows:
                 except ApiError as exc:
                     if exc.code not in ("tool.not_found", "tool.version_not_found"):
                         raise
+                    # M5's own details say which tool and why, when it is the assistant's
+                    # (oaf-api#175).
                     raise ApiError(
-                        "tool.version_not_found", status=404, details={"node_id": node_id}
+                        "tool.version_not_found",
+                        status=404,
+                        details={**exc.details, "node_id": node_id},
                     ) from None
             # The pinned tools' effects, frozen into the trio step 11 stores (m08_workflows.trio).
             (resolved.tool_effects,) = await self._tool_effects(

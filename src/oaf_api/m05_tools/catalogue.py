@@ -38,11 +38,12 @@ from oaf_kernel.contracts.m05_tools import (
     ToolList,
     ToolQuery,
     ToolRef,
-    ToolSummary,
     query_words,
     search_score,
 )
+from oaf_kernel.contracts.m05_tools import ToolSummary as CatalogueToolSummary
 from oaf_kernel.contracts.m09_orchestrator import PackagePin
+from oaf_kernel.contracts.m15_assistant import ASSISTANT_PACKAGE
 from oaf_kernel.db import scoped_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
@@ -50,7 +51,10 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from oaf_api.m05_tools.types import ToolSummary
+
 __all__ = [
+    "ASSISTANT_ONLY",
     "BUILTIN_TOOLS",
     "PostgresToolCatalogue",
     "StaticToolCatalogue",
@@ -62,6 +66,9 @@ __all__ = [
 FIND_KINDS: frozenset[CredentialKind] = frozenset({"session", "api_key", "run"})
 PIN_KINDS: frozenset[CredentialKind] = frozenset({"session", "api_key", "delegation"})
 
+
+#: ``details.reason`` of a refusal because the tool is the assistant's own (oaf-api#175).
+ASSISTANT_ONLY = "assistant_only"
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +109,27 @@ def load_tools(document: Sequence[Mapping[str, Any]]) -> tuple[ToolDescriptor, .
 BUILTIN_TOOLS: tuple[ToolDescriptor, ...] = load_tools(_read("builtin_tools.json"))
 
 
-def _summary(tool: ToolDescriptor, *, general: bool = False) -> ToolSummary:
+def assistant_only(tool: ToolDescriptor) -> bool:
+    """Whether the tool is the assistant's own. A box runs the tools of ``oaf/assistant`` only in an
+    assistant conversation and refuses to start any other run that pins one, so an agent or a
+    workflow holding one can never run (oaf-api#175)."""
+    return tool.package == ASSISTANT_PACKAGE
+
+
+def _pinnable(tool: ToolDescriptor) -> ToolDescriptor:
+    """``tool``, or ``tool.not_found`` saying why when it is the assistant's own: M15 pins those
+    itself (``pin_package_tools``), so no caller of ``pin_tools`` may hold one."""
+    if assistant_only(tool):
+        raise ApiError(
+            "tool.not_found",
+            status=404,
+            details={"tool_id": tool.tool_id, "reason": ASSISTANT_ONLY},
+        )
+    return tool
+
+
+def _summary(tool: ToolDescriptor, *, general: bool = False) -> CatalogueToolSummary:
+    """The row ``listTools`` answers: always the public ``ToolSummary``, typed as the kernel's."""
     return ToolSummary(
         general=general,
         tool_id=tool.tool_id,
@@ -112,6 +139,7 @@ def _summary(tool: ToolDescriptor, *, general: bool = False) -> ToolSummary:
         effect=tool.effect,
         connection_kind=tool.connection_kind,
         source=tool.source,
+        assistant_only=assistant_only(tool),
     )
 
 
@@ -146,7 +174,7 @@ def ranked(latest: Sequence[ToolDescriptor], query: ToolQuery) -> list[ToolDescr
 
 def general_tools(
     latest: Mapping[str, ToolDescriptor], query: ToolQuery, matched: Iterable[str]
-) -> list[ToolSummary]:
+) -> list[CatalogueToolSummary]:
     """M05 B7: the general web tools (``GENERAL_TOOLS``) a search with ``with_general`` lists
     after its matches, those present that did not match and pass the filters."""
     if not query.with_general:
@@ -233,7 +261,7 @@ class StaticToolCatalogue:
         set of tools. Built-in pins carry no package, version or identity digest (S10-2).
         """
         _admit(ctx, PIN_KINDS)
-        resolved = [self._descriptor(ref) for ref in refs]
+        resolved = [_pinnable(self._descriptor(ref)) for ref in refs]
         return [
             PinnedTool(
                 tool_id=tool.tool_id,
@@ -521,7 +549,7 @@ class PostgresToolCatalogue:
         package, version and identity digest, a built-in's none (S10-2)."""
         _admit(ctx, PIN_KINDS)
         versions = await self._versions(ctx)
-        return [_pin(self._resolve(versions, ref)) for ref in refs]
+        return [_pin(_pinnable(self._resolve(versions, ref))) for ref in refs]
 
     async def newer_versions(self, ctx: TenantContext, pins: list[PinnedTool]) -> list[NewerTool]:
         """For each pin, the newest schema version when it is newer: offered, never applied
