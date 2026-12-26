@@ -1,6 +1,6 @@
 {
   "module": "m10_runner",
-  "generated_from": "4c5f66f47c89e4b4efe555e78175de3439b86dd2",
+  "generated_from": "b70df6e55942dfb6ef61e48733489a7d98d2b925",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_egress_allowlist": {
@@ -122,6 +122,20 @@
           "volatility": "v",
           "proconfig": "search_path=pg_catalog",
           "body_digest": "exact-v1:b0235782a267e1afc70271720087d99a356cff48c3165847243835ad3f9cee01"
+        }
+      }
+    },
+    "0007_sweep_needs_claim": {
+      "parents": [
+        "0006_chat_delivery_route_kind"
+      ],
+      "definers": {
+        "m10_runner.complete_box_sweep(uuid)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "v",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:538b162354aeae7ecadf86f4b98a744f75c106492ba1b906eb8fa0f31fa9c0a3"
         }
       }
     }
