@@ -825,6 +825,26 @@ def _check_tableless_roles(conn: Connection, manifest: Manifest) -> list[str]:
     return out
 
 
+def _check_bypass_roles_declared(manifest: Manifest) -> list[str]:
+    """Every role pinned ``BYPASSRLS`` has a bound, or a stated reason to have none (oaf-api#145).
+
+    Such a role is a hole in the tenant wall, and its grants are what keep the hole narrow.
+    ``_check_bounded_roles`` reads only the roles somebody listed, so one that nobody listed could
+    be granted anything and pass; 31 of 52 were in that state. An empty bound is a declaration too:
+    the role may hold nothing. Whatever its phase, so that a role is bounded when it is pinned and
+    not when it arrives. A live role that bypasses the wall and is not pinned to is
+    ``_check_roles``' finding.
+    """
+    return [
+        f"role {pin.name}: bypasses row-level security and no bound is declared for it "
+        "(BOUNDED_ROLES, or UNBOUNDED_BYPASS_ROLES with the reason)"
+        for pin in sorted(manifest.roles, key=lambda p: p.name)
+        if pin.bypassrls
+        and pin.name not in manifest.bounded_roles
+        and pin.name not in manifest.unbounded_bypass_roles
+    ]
+
+
 def _check_bounded_roles(conn: Connection, manifest: Manifest) -> list[str]:
     """Each bounded owner role (``Manifest.bounded_roles``) holds no table, column or sequence
     privilege beyond its pinned upper bound (oaf-api#25).
@@ -932,7 +952,9 @@ def _check_column_bounded_roles(
     return out
 
 
-def _check_column_bounded_privileges(conn: Connection, manifest: Manifest) -> list[str]:
+def _check_column_bounded_privileges(
+    conn: Connection, manifest: Manifest, delivery: _Delivery
+) -> list[str]:
     """``_check_column_bounded_roles`` for one privilege at a time (oaf-api#405): on each
     relation ``Manifest.column_bounded_privileges`` names for a role, the role holds that
     privilege on no other column and not at table level, whatever else it holds there.
@@ -940,6 +962,10 @@ def _check_column_bounded_privileges(conn: Connection, manifest: Manifest) -> li
     A168's owner reads ``tenant_keys`` whole and needs ``UPDATE`` on one column of it; a
     table-level ``UPDATE`` there would let a body rewrite a wrapped data key, and
     ``_check_bounded_roles``, which reads a column grant and a table grant alike, cannot tell.
+
+    A bound named in ``Manifest.column_bounded_from`` is owed only once its revision has run, as
+    above: the guard runs after each module's pass, so on an upgrade it meets every later module
+    still at the grant its narrowing revision takes away (oaf-api#146).
     """
     out: list[str] = []
     for role, tables in sorted(manifest.column_bounded_privileges.items()):
@@ -950,6 +976,9 @@ def _check_column_bounded_privileges(conn: Connection, manifest: Manifest) -> li
         for name, privileges in sorted(tables.items()):
             if conn.execute(text("SELECT to_regclass(:n)"), {"n": name}).scalar_one() is None:
                 continue  # a table not created yet holds no grant
+            since = manifest.column_bounded_from.get(role, {}).get(name)
+            if since is not None and not delivery.done(since):
+                continue  # the narrowing revision has not run: the earlier grant is owed
             for priv, columns in sorted(privileges.items()):
                 if conn.execute(
                     text("SELECT has_table_privilege(:r, CAST(:n AS regclass), :p)"),
@@ -1607,9 +1636,10 @@ def check(conn: Connection, manifest: Manifest, *, phase: int) -> list[str]:
         *_check_execute_implies_usage(conn, manifest),
         *_check_policy_functions_executable(conn, manifest),
         *_check_tableless_roles(conn, manifest),
+        *_check_bypass_roles_declared(manifest),
         *_check_bounded_roles(conn, manifest),
         *_check_column_bounded_roles(conn, manifest, delivery),
-        *_check_column_bounded_privileges(conn, manifest),
+        *_check_column_bounded_privileges(conn, manifest, delivery),
         *_check_installation_tables(conn, manifest, delivery),
         *_check_triggers(conn, manifest, delivery),
     ]

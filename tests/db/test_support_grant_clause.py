@@ -126,6 +126,8 @@ FIXTURE_MANIFEST: Manifest = Manifest(
         *MANIFEST.schema_usage,
         SchemaUsagePin(schema="m98_support", roles=frozenset({"oaf_app"}), migration=None),
     ),
+    bounded_roles=MANIFEST.bounded_roles,
+    unbounded_bypass_roles=MANIFEST.unbounded_bypass_roles,
 )
 
 _URL: dict[str, str] = {}

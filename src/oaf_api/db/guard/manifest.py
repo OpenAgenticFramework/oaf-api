@@ -412,6 +412,9 @@ class Manifest:
     column_bounded_privileges: dict[str, dict[str, dict[str, frozenset[str]]]] = field(
         default_factory=dict
     )
+    # The roles that bypass the tenant wall and have no ``bounded_roles`` entry, each with the
+    # reason (``UNBOUNDED_BYPASS_ROLES``). Any other one without an entry is a finding.
+    unbounded_bypass_roles: dict[str, str] = field(default_factory=dict)
     # Triggers a table's protection depends on (``TRIGGERS``): owed present, enabled and exactly as
     # pinned once their revision has run, with the function's body as that revision wrote it.
     triggers: tuple[TriggerPin, ...] = ()
@@ -853,8 +856,8 @@ ROLES: tuple[RolePin, ...] = (
     # Phase 1 since oaf-api#290: it is A13's only grantee and A13 lands with the thin slice.
     # BYPASSRLS since it owns A12, A20, A21 and A74 (oaf-api#294): oaf.claim_run() picks the oldest
     # queued run across tenants with no tenant credential, so under the wall it would claim
-    # nothing and report success. Its grants bound it: m09_orchestrator's runs, run_seq,
-    # run_events and event_epoch, and EXECUTE on A13. NOLOGIN.
+    # nothing and report success. Its grants bound it (``BOUNDED_ROLES``, the list to read), and
+    # EXECUTE on A13. NOLOGIN.
     _owner_role(M09_DEFINER, bypassrls=True, phase=1),
     # A101's owner. BYPASSRLS (oaf-orchestrator#48): M11's ``oaf.firing_outcome`` asks it with no
     # tenant credential in scope, so under ``runs``' wall ``oaf.current_tenant()`` is NULL and it
@@ -5900,6 +5903,182 @@ PHASE_HEADS: dict[str, dict[int, str]] = {
     "m08_workflows": {2: M08_WORKFLOWS.partition("/")[2]},
 }
 
+# The revisions that narrow what a role bypassing the wall may read to the columns its bodies name
+# (oaf-api#145, oaf-api#146). ``COLUMN_BOUNDED_FROM`` owes each narrow bound from its revision on:
+# an install that has not run it yet still holds the wider grant, which is its prior state.
+NARROW_BYPASS_READS: dict[str, str] = {
+    "m01_identity": "m01_identity/0054_narrow_bypass_reads",
+    "m02_tenancy": "m02_tenancy/0034_narrow_bypass_reads",
+    "m03_vault": "m03_vault/0027_narrow_bypass_reads",
+    "m04_providers": "m04_providers/0009_narrow_bypass_reads",
+    "m05_tools": "m05_tools/0030_narrow_bypass_reads",
+    "m06_agents": "m06_agents/0023_narrow_bypass_reads",
+    "m08_workflows": "m08_workflows/0014_narrow_bypass_reads",
+    "m12_outside_doors": "m12_outside_doors/0005_narrow_bypass_reads",
+    "m13_observability": "m13_observability/0016_narrow_bypass_reads",
+    "m15_assistant": "m15_assistant/0011_narrow_bypass_reads",
+    "m18_files": "m18_files/0012_narrow_bypass_reads",
+    "oaf": "oaf/0034_narrow_sweep_reads",
+}
+
+# What ``oaf_purge`` empties by ``DELETE ... WHERE tenant_id = ...``: ``DELETE``, and ``SELECT`` on
+# ``tenant_id``.
+_PURGED_BY_TENANT: dict[str, tuple[str, ...]] = {
+    "m01_identity": (
+        "api_keys",
+        "invitations",
+        "outbox",
+        "resources",
+        "run_scopes",
+        "shares",
+        "team_members",
+        "teams",
+        "tenant_auth_policy",
+    ),
+    "m02_tenancy": ("exports",),
+    "m03_vault": (
+        "file_keys",
+        "minted_tokens",
+        "minting_closed",
+        "outbox",
+        "secret_access_log",
+        "secrets",
+        "tenant_key_state",
+        "tenant_keys",
+    ),
+    "m04_providers": (
+        "model_defaults",
+        "models",
+        "outbox",
+        "providers",
+        "spend_limit_notices",
+        "spend_limits",
+        "usage_records",
+    ),
+    "m05_tools": (
+        "api_catalogue_settings",
+        "catalogue_import_claims",
+        "connections",
+        "mcp_servers",
+        "mcp_snapshots",
+        "oauth_apps",
+        "oauth_flows",
+        "openapi_imports",
+        "openapi_snapshots",
+        "outbox",
+        "tenant_packages",
+        "tenant_tool_versions",
+    ),
+    "m06_agents": (
+        "agent_tests",
+        "agent_versions",
+        "agents",
+        "edit_locks",
+        "host_grants",
+        "knowledge_chunks",
+        "knowledge_set_sources",
+        "knowledge_sets",
+        "knowledge_sources",
+        "notes",
+        "outbox",
+        "thread_messages",
+        "threads",
+    ),
+    "m08_workflows": (
+        "edit_locks",
+        "outbox",
+        "pinned_samples",
+        "version_references",
+        "workflow_test_results",
+        "workflow_test_snapshots",
+        "workflow_tests",
+        "workflow_versions",
+        "workflows",
+    ),
+    "m12_outside_doors": ("rate_limit_counters",),
+    "m13_observability": (
+        "alert_events",
+        "alert_rules",
+        "alerts",
+        "audit_entries",
+        "mattermost_settings",
+        "notification_channels",
+        "notification_deliveries",
+        "outbox",
+        "verification_sends",
+    ),
+    "m15_assistant": (
+        "changes",
+        "conversations",
+        "onboarding_profiles",
+        "outbox",
+        "turns",
+        "workspace_settings",
+    ),
+    "m18_files": (
+        "file_links",
+        "files",
+        "run_file_grants",
+    ),
+}
+# The tables whose condition names another column too: M2's completion deletes a publisher's rows
+# in its buyers' tenants, its claim reads the tenant's own row, and M6's
+# ``release_test_snapshot_references`` finds a finished test's references.
+_PURGE_READS: dict[str, frozenset[str]] = {
+    **{
+        f"{schema}.{table}": frozenset({"tenant_id"})
+        for schema, tables in _PURGED_BY_TENANT.items()
+        for table in tables
+    },
+    "m02_tenancy.tenants": frozenset({"id", "parent_id", "state"}),
+    "m02_tenancy.support_grants": frozenset({"tenant_id", "publisher_tenant_id"}),
+    "m02_tenancy.delegations": frozenset({"tenant_id", "publisher_tenant_id"}),
+    "m02_tenancy.outbox": frozenset({"tenant_id"}),
+    "m06_agents.agent_test_snapshots": frozenset({"tenant_id", "id"}),
+    "m06_agents.agent_test_results": frozenset({"tenant_id", "snapshot_id", "passed"}),
+    "m06_agents.version_references": frozenset({"tenant_id", "referrer_kind", "referrer_id"}),
+    "m18_files.outbox": frozenset({"tenant_id"}),
+}
+# The other repositories' tables, at the grant their chains make today: ``SELECT`` on the whole
+# table, where their purge bodies need ``tenant_id`` alone. Narrowing it is a revision of theirs;
+# until then this bounds which tables and which privileges, and not which columns.
+_PURGED_EXTERNAL: dict[str, tuple[str, ...]] = {
+    "m09_orchestrator": (
+        "oaf_internal_idempotency",
+        "operation_ledger",
+        "pending_actions",
+        "run_cap_overrides",
+        "run_events",
+        "run_idempotency",
+        "run_inputs",
+        "run_seq",
+        "run_settings",
+        "run_threads",
+        "runs",
+        "steps",
+        "waits",
+        "web_access_settings",
+    ),
+    "m10_runner": ("boxes",),
+    "m11_triggers": (
+        "email_addresses",
+        "outbox",
+        "schedules",
+        "trigger_firings",
+        "triggers",
+        "watcher_seen",
+        "watchers",
+        "webhook_endpoints",
+    ),
+}
+
+# Every role that bypasses the tenant wall has an entry in ``BOUNDED_ROLES`` or is named here with
+# the reason it cannot have one; the guard refuses one that has neither (oaf-api#145).
+UNBOUNDED_BYPASS_ROLES: dict[str, str] = {
+    MAINT: "a member of every role that owns an object, so that a restore can recreate each one "
+    "(ADR 0010 point 7a), and so it reaches whatever they do; its password is on no volume",
+}
+
 # Owner roles whose table privileges list A bounds from above (oaf-api#25): role -> relation -> the
 # privileges it may hold there, and nothing anywhere else. The application-role checks never see an
 # owner role, and a definer owner that can ``UPDATE`` what it should only read is a body away from
@@ -6007,6 +6186,132 @@ BOUNDED_ROLES: dict[str, dict[str, frozenset[str]]] = {
         "m18_files.installation_objects": frozenset({"SELECT"}),
         **{table: frozenset({"SELECT"}) for table in FILES_MAINTENANCE_ROW_CHECK},
     },
+    # oaf-api#145: the rest of the roles that bypass the wall, each at what its bodies use, measured
+    # from the catalogue of a migrated install.
+    FLEET: {
+        "m04_providers.providers": frozenset({"SELECT"}),
+        "m04_providers.usage_records": frozenset({"SELECT"}),
+        "m09_orchestrator.runs": frozenset({"SELECT"}),
+        "oaf.tenant_links": frozenset({"SELECT"}),
+    },
+    TENANCY: {
+        "m02_tenancy.delegations": frozenset({"INSERT", "SELECT"}),
+        "m02_tenancy.outbox": frozenset({"INSERT", "SELECT"}),
+        "m02_tenancy.purge_schedule": frozenset({"DELETE", "INSERT", "SELECT"}),
+        "m02_tenancy.support_grants": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "m02_tenancy.tenants": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "oaf.installations": frozenset({"SELECT"}),
+        "oaf.lifecycle_ops": frozenset({"INSERT", "SELECT"}),
+        "oaf.memberships": frozenset({"SELECT"}),
+        "oaf.support_grant_links": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "oaf.tenant_links": frozenset({"INSERT", "SELECT", "UPDATE"}),
+    },
+    CROSSMINT: {
+        "m01_identity.api_keys": frozenset({"INSERT"}),
+        "m01_identity.installation_auth_settings": frozenset({"SELECT"}),
+        "m01_identity.run_scopes": frozenset({"SELECT"}),
+        "oaf.broker_tokens": frozenset({"SELECT", "UPDATE"}),
+        "oaf.credentials": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "oaf.lifecycle_ops": frozenset({"SELECT"}),
+    },
+    VAULT_LIFECYCLE: {
+        "m03_vault.file_keys": frozenset({"DELETE", "SELECT"}),
+        "m03_vault.minted_tokens": frozenset({"DELETE", "SELECT"}),
+        "m03_vault.secrets": frozenset({"DELETE", "SELECT"}),
+        "m03_vault.tenant_key_state": frozenset({"DELETE", "INSERT", "SELECT"}),
+        "m03_vault.tenant_keys": frozenset({"DELETE", "INSERT", "SELECT"}),
+        "m03_vault.vault_state": frozenset({"SELECT", "UPDATE"}),
+        "m03_vault.wrap_seq": frozenset({"sequence"}),
+        "oaf.lifecycle_ops": frozenset({"SELECT", "UPDATE"}),
+        "oaf.tenant_links": frozenset({"SELECT"}),
+    },
+    INVITATION_ACCEPT: {
+        "m01_identity.invitations": frozenset({"SELECT", "UPDATE"}),
+        "m01_identity.team_members": frozenset({"INSERT"}),
+        "m01_identity.users": frozenset({"SELECT"}),
+        "oaf.credentials": frozenset({"SELECT"}),
+        "oaf.memberships": frozenset({"INSERT", "SELECT"}),
+        "oaf.tenant_links": frozenset({"SELECT", "UPDATE"}),
+    },
+    MEMBERSHIP_EVENTS: {
+        "m01_identity.invitations": frozenset({"SELECT"}),
+        "m01_identity.outbox": frozenset({"INSERT", "SELECT"}),
+        "oaf.memberships": frozenset({"SELECT"}),
+    },
+    FACTOR_POLICY: {
+        "m01_identity.tenant_auth_policy": frozenset({"SELECT"}),
+        "m01_identity.two_factor": frozenset({"SELECT"}),
+        "oaf.credentials": frozenset({"SELECT"}),
+        "oaf.memberships": frozenset({"SELECT"}),
+        "oaf.tenant_links": frozenset({"SELECT"}),
+    },
+    VAULT_INSTALLATION: {
+        "m03_vault.installation_key_holders": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "m03_vault.installation_keys": frozenset({"DELETE", "INSERT", "SELECT", "UPDATE"}),
+        "m03_vault.installation_secrets": frozenset({"SELECT", "UPDATE"}),
+        "m03_vault.master_keys": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "m03_vault.outbox": frozenset({"INSERT"}),
+        "m03_vault.tenant_keys": frozenset({"SELECT", "UPDATE"}),
+        "m03_vault.vault_state": frozenset({"INSERT", "SELECT", "UPDATE"}),
+    },
+    # Normally disabled, owns nothing and is granted nothing.
+    DATA_MIGRATION: {},
+    INTERNAL_SWEEP: {
+        "oaf.oaf_internal_idempotency": frozenset({"DELETE", "SELECT"}),
+        "oaf.oaf_internal_idempotency_installation": frozenset({"DELETE", "SELECT"}),
+    },
+    "m01_identity_outbox_reader": {"m01_identity.outbox": frozenset({"SELECT"})},
+    "m01_identity_event_jobs": {"m01_identity.outbox": frozenset({"SELECT"})},
+    "m02_tenancy_outbox_reader": {"m02_tenancy.outbox": frozenset({"SELECT"})},
+    "m02_tenancy_event_jobs": {"m02_tenancy.outbox": frozenset({"SELECT"})},
+    "m03_vault_outbox_reader": {"m03_vault.outbox": frozenset({"SELECT"})},
+    "m03_vault_event_jobs": {"m03_vault.outbox": frozenset({"SELECT"})},
+    "m04_providers_outbox_reader": {"m04_providers.outbox": frozenset({"SELECT"})},
+    "m04_providers_event_jobs": {"m04_providers.outbox": frozenset({"SELECT"})},
+    "m13_observability_outbox_reader": {"m13_observability.outbox": frozenset({"SELECT"})},
+    "m13_observability_event_jobs": {"m13_observability.outbox": frozenset({"SELECT"})},
+    # Owners of nothing yet, so of no grant either: the revision that hands one its first definer
+    # declares its bound here.
+    "m09_orchestrator_outbox_reader": {},
+    "m10_runner_outbox_reader": {},
+    "m10_runner_event_jobs": {},
+    "m18_files_event_jobs": {},
+    "m14_templates_outbox_reader": {},
+    "m14_templates_event_jobs": {},
+    "m11_triggers_outbox_reader": {"m11_triggers.outbox": frozenset({"SELECT"})},
+    "m18_files_outbox_reader": {"m18_files.outbox": frozenset({"SELECT"})},
+    # M9's definers' owner (A12, A13's caller, A20, A21, A74 and the approval and wait bodies), at
+    # the grants its chain makes: the run and its events, the two tables a run can wait on, the
+    # run caps and settings a claim reads, and whether a tenant is active.
+    M09_DEFINER: {
+        "m09_orchestrator.event_epoch": frozenset({"SELECT"}),
+        "m09_orchestrator.pending_actions": frozenset({"SELECT", "UPDATE"}),
+        "m09_orchestrator.run_cap_default": frozenset({"SELECT"}),
+        "m09_orchestrator.run_cap_overrides": frozenset({"SELECT"}),
+        "m09_orchestrator.run_events": frozenset({"INSERT", "SELECT"}),
+        "m09_orchestrator.run_seq": frozenset({"INSERT", "SELECT", "UPDATE"}),
+        "m09_orchestrator.run_settings": frozenset({"SELECT"}),
+        "m09_orchestrator.runs": frozenset({"SELECT", "UPDATE"}),
+        "m09_orchestrator.waits": frozenset({"SELECT", "UPDATE"}),
+        "oaf.tenant_links": frozenset({"SELECT"}),
+    },
+    # The purge's owner (ADR 0006 A3). ``DELETE`` wherever a tenant has rows, and what the claim,
+    # the completion and the health check write. Which columns it reads, in this repository's
+    # tables, is in ``COLUMN_BOUNDED_PRIVILEGES``.
+    PURGE: {
+        **{table: frozenset({"SELECT", "DELETE"}) for table in _PURGE_READS},
+        **{
+            f"{schema}.{table}": frozenset({"SELECT", "DELETE"})
+            for schema, tables in _PURGED_EXTERNAL.items()
+            for table in tables
+        },
+        "m02_tenancy.outbox": frozenset({"SELECT", "INSERT", "DELETE"}),
+        "m02_tenancy.purge_schedule": frozenset({"SELECT", "UPDATE", "DELETE"}),
+        "m18_files.outbox": frozenset({"SELECT", "INSERT", "DELETE"}),
+        "m18_files.tenant_tombstones": frozenset({"SELECT", "INSERT", "UPDATE"}),
+        "oaf.lifecycle_ops": frozenset({"SELECT"}),
+        "oaf.tenant_links": frozenset({"SELECT"}),
+    },
 }
 
 # oaf-api#402: and those reads are column grants, never the whole row. The login bypasses the
@@ -6084,12 +6389,146 @@ COLUMN_BOUNDED_ROLES: dict[str, dict[str, frozenset[str]]] = {
     "m06_agents_event_jobs": {"m06_agents.outbox": frozenset({"id", "tenant_id"})},
     "m15_assistant_event_jobs": {"m15_assistant.outbox": frozenset({"id", "tenant_id"})},
     "m08_workflows_event_jobs": {"m08_workflows.outbox": frozenset({"id", "tenant_id"})},
+    # oaf-api#145. The four readers that name ``payload`` take an id from it, by key.
+    FLEET: {
+        "m04_providers.providers": frozenset({"id", "kind", "tenant_id"}),
+        "m04_providers.usage_records": frozenset({"at", "provider_id", "status", "tenant_id"}),
+        "m09_orchestrator.runs": frozenset({"queued_at", "release_generation", "status"}),
+    },
+    TENANCY: {
+        "oaf.installations": frozenset({"installation_id", "publisher_tenant_id", "tenant_id"}),
+        "oaf.memberships": frozenset({"id", "role", "tenant_id", "user_id"}),
+    },
+    CROSSMINT: {
+        "m01_identity.run_scopes": frozenset({"run_id", "tenant_id"}),
+        "oaf.broker_tokens": frozenset({"revoked", "run_id", "tenant_id"}),
+    },
+    INVITATION_ACCEPT: {
+        "m01_identity.invitations": frozenset(
+            {
+                "accepted_at",
+                "code_guesses",
+                "code_hash",
+                "email",
+                "expires_at",
+                "id",
+                "revoked_at",
+                "role",
+                "team_ids",
+                "tenant_id",
+                "token_hash",
+            }
+        ),
+        "m01_identity.team_members": frozenset({"membership_id", "team_id", "tenant_id"}),
+        "m01_identity.users": frozenset({"disabled_at", "email", "email_verified_at", "id"}),
+        "oaf.credentials": frozenset(
+            {"expires_at", "hash", "kind", "revoked", "subject_id", "tenant_id"}
+        ),
+        "oaf.memberships": frozenset({"id", "role", "tenant_id", "user_id"}),
+        "oaf.tenant_links": frozenset({"state", "tenant_id"}),
+    },
+    MEMBERSHIP_EVENTS: {
+        "m01_identity.invitations": frozenset({"accepted_at", "id", "tenant_id"}),
+    },
+    FACTOR_POLICY: {
+        "m01_identity.tenant_auth_policy": frozenset(
+            {"require_two_factor", "require_two_factor_since", "tenant_id"}
+        ),
+        "m01_identity.two_factor": frozenset({"enrolled_at", "user_id"}),
+        "oaf.credentials": frozenset(
+            {
+                "auth_method",
+                "auth_time",
+                "expires_at",
+                "hash",
+                "kind",
+                "revoked",
+                "subject_id",
+                "tenant_id",
+            }
+        ),
+        "oaf.memberships": frozenset({"role", "tenant_id", "user_id"}),
+        "oaf.tenant_links": frozenset({"is_publisher", "state", "tenant_id"}),
+    },
+    "m01_identity_outbox_reader": {
+        "m01_identity.outbox": frozenset(
+            {"event_id", "id", "payload", "tenant_id", "type", "xact"}
+        ),
+    },
+    "m01_identity_event_jobs": {"m01_identity.outbox": frozenset({"event_id", "tenant_id"})},
+    "m02_tenancy_outbox_reader": {
+        "m02_tenancy.outbox": frozenset({"id", "seq", "tenant_id", "type", "xact"})
+    },
+    "m02_tenancy_event_jobs": {"m02_tenancy.outbox": frozenset({"id", "tenant_id"})},
+    "m03_vault_outbox_reader": {
+        "m03_vault.outbox": frozenset({"id", "payload", "seq", "type", "xact"})
+    },
+    "m03_vault_event_jobs": {"m03_vault.outbox": frozenset({"id", "tenant_id"})},
+    "m04_providers_outbox_reader": {
+        "m04_providers.outbox": frozenset({"id", "payload", "seq", "type", "xact"})
+    },
+    "m04_providers_event_jobs": {"m04_providers.outbox": frozenset({"id", "tenant_id"})},
+    "m13_observability_outbox_reader": {
+        "m13_observability.outbox": frozenset({"id", "seq", "type"})
+    },
+    "m13_observability_event_jobs": {"m13_observability.outbox": frozenset({"id", "tenant_id"})},
+    "m18_files_outbox_reader": {"m18_files.outbox": frozenset({"id", "seq", "type", "xact"})},
+    M09_DEFINER: {
+        "oaf.tenant_links": frozenset({"state", "tenant_id"}),
+    },
+    M10_DEFINER: {
+        "oaf.tenant_links": frozenset({"state", "tenant_id"}),
+    },
+    "m05_tools_outbox_reader": {
+        "m05_tools.outbox": frozenset({"id", "payload", "seq", "type", "xact"})
+    },
+    "m06_agents_outbox_reader": {"m06_agents.outbox": frozenset({"id", "seq", "type", "xact"})},
+    "m08_workflows_outbox_reader": {
+        "m08_workflows.outbox": frozenset({"id", "seq", "type", "xact"})
+    },
+    "m15_assistant_outbox_reader": {
+        "m15_assistant.outbox": frozenset({"id", "seq", "type", "xact"})
+    },
 }
 
 # The column bounds above that a later revision introduces by narrowing an earlier table grant:
-# role -> relation -> that revision (``Manifest.column_bounded_from``).
+# role -> relation -> that revision (``Manifest.column_bounded_from``). It holds for a relation's
+# entry in either column table, ``COLUMN_BOUNDED_ROLES`` or ``COLUMN_BOUNDED_PRIVILEGES``.
 COLUMN_BOUNDED_FROM: dict[str, dict[str, str]] = {
     RUN_EVENTS_READER: {"m09_orchestrator.run_events": M09_RUN_EVENTS_READER},
+    # The sign-up revision narrowed A2's owner from the three tables whole to columns.
+    INVITATION_ACCEPT: {
+        "m01_identity.invitations": M01_SIGNUP,
+        "m01_identity.team_members": M01_SIGNUP,
+        "oaf.memberships": M01_SIGNUP,
+    },
+    PURGE: {table: NARROW_BYPASS_READS[table.split(".")[0]] for table in _PURGE_READS},
+    FLEET: {
+        "m04_providers.providers": NARROW_BYPASS_READS["m04_providers"],
+        "m04_providers.usage_records": NARROW_BYPASS_READS["m04_providers"],
+    },
+    INTERNAL_SWEEP: {
+        IDEMPOTENCY_TENANT_TABLE: NARROW_BYPASS_READS["oaf"],
+        IDEMPOTENCY_INSTALLATION_TABLE: NARROW_BYPASS_READS["oaf"],
+    },
+    **{
+        f"{module}_outbox_reader": {f"{module}.outbox": NARROW_BYPASS_READS[module]}
+        for module in (
+            "m01_identity",
+            "m03_vault",
+            "m04_providers",
+            "m05_tools",
+            "m06_agents",
+            "m08_workflows",
+            "m13_observability",
+            "m15_assistant",
+            "m18_files",
+        )
+    },
+    **{
+        f"{module}_event_jobs": {f"{module}.outbox": NARROW_BYPASS_READS[module]}
+        for module in ("m01_identity", "m03_vault", "m04_providers", "m13_observability")
+    },
 }
 
 # oaf-api#405: A168's owner bypasses the wall and reads both key tables whole, so its UPDATEs are
@@ -6116,6 +6555,126 @@ COLUMN_BOUNDED_PRIVILEGES: dict[str, dict[str, dict[str, frozenset[str]]]] = {
             "INSERT": frozenset({"tenant_id", "kind", "connection_id"}),
             "SELECT": frozenset({"connection_id", "kind", "state"}),
         }
+    },
+    # oaf-api#145, oaf-api#146.
+    TENANCY: {
+        "m02_tenancy.outbox": {
+            "SELECT": frozenset({"id", "payload", "tenant_id", "type"}),
+        },
+        "m02_tenancy.support_grants": {
+            "UPDATE": frozenset(
+                {"approved_at", "approved_by", "expires_at", "revoked_at", "revoked_by", "state"}
+            ),
+        },
+        "m02_tenancy.tenants": {
+            "UPDATE": frozenset(
+                {
+                    "deleted_at",
+                    "is_publisher",
+                    "purge_after",
+                    "state",
+                    "suspended_at",
+                    "suspended_by",
+                }
+            ),
+        },
+        "oaf.support_grant_links": {
+            "UPDATE": frozenset({"expires_at", "state"}),
+        },
+        "oaf.tenant_links": {
+            "UPDATE": frozenset(
+                {"deleted_at", "is_publisher", "purge_after", "state", "suspended_by"}
+            ),
+        },
+    },
+    CROSSMINT: {
+        "oaf.broker_tokens": {
+            "SELECT": frozenset({"revoked", "run_id", "tenant_id"}),
+            "UPDATE": frozenset({"revoked"}),
+        },
+        "oaf.credentials": {
+            "SELECT": frozenset({"kind", "revoked", "subject_id", "tenant_id"}),
+            "UPDATE": frozenset({"revoked"}),
+        },
+    },
+    VAULT_LIFECYCLE: {
+        "m03_vault.file_keys": {
+            "SELECT": frozenset({"tenant_id"}),
+        },
+        "m03_vault.minted_tokens": {
+            "SELECT": frozenset({"tenant_id"}),
+        },
+        "m03_vault.secrets": {
+            "SELECT": frozenset({"tenant_id"}),
+        },
+        "oaf.lifecycle_ops": {
+            "UPDATE": frozenset({"key_state"}),
+        },
+    },
+    INVITATION_ACCEPT: {
+        "m01_identity.invitations": {
+            "UPDATE": frozenset({"accepted_at", "code_guesses"}),
+        },
+        "oaf.memberships": {
+            "INSERT": frozenset({"id", "role", "tenant_id", "user_id"}),
+            "SELECT": frozenset({"id", "tenant_id", "user_id"}),
+        },
+        "oaf.tenant_links": {
+            "SELECT": frozenset({"state", "tenant_id"}),
+            "UPDATE": frozenset({"tenant_id"}),
+        },
+    },
+    MEMBERSHIP_EVENTS: {
+        "m01_identity.outbox": {
+            "SELECT": frozenset({"payload", "tenant_id", "type"}),
+        },
+    },
+    VAULT_INSTALLATION: {
+        "m03_vault.installation_keys": {
+            "UPDATE": frozenset(
+                {"encryptions", "master_key_id", "retired_at", "state", "wrapped_dek"}
+            ),
+        },
+        "m03_vault.installation_secrets": {
+            "UPDATE": frozenset({"ciphertext", "key_version", "nonce"}),
+        },
+        "m03_vault.tenant_keys": {
+            "UPDATE": frozenset({"master_key_id", "wrapped_dek"}),
+        },
+    },
+    INTERNAL_SWEEP: {
+        "oaf.oaf_internal_idempotency": {
+            "SELECT": frozenset({"created_at"}),
+        },
+        "oaf.oaf_internal_idempotency_installation": {
+            "SELECT": frozenset({"created_at"}),
+        },
+    },
+    M10_DEFINER: {
+        "m10_runner.boxes": {
+            "UPDATE": frozenset({"exit_reason", "status", "sweep_claimed_at", "updated_at"}),
+        },
+    },
+    PURGE: {
+        **{table: {"SELECT": columns} for table, columns in _PURGE_READS.items()},
+        "m02_tenancy.purge_schedule": {"UPDATE": frozenset({"claimed_at"})},
+        "m18_files.outbox": {
+            "SELECT": frozenset({"tenant_id"}),
+            "INSERT": frozenset({"tenant_id", "file_id", "type", "payload"}),
+        },
+        "m18_files.tenant_tombstones": {
+            "UPDATE": frozenset(
+                {
+                    "attempts",
+                    "claimed_at",
+                    "first_claimed_at",
+                    "last_error",
+                    "purged_at",
+                    "stalled_at",
+                }
+            )
+        },
+        "oaf.tenant_links": {"SELECT": frozenset({"tenant_id"})},
     },
 }
 
@@ -6287,6 +6846,7 @@ MANIFEST = Manifest(
     column_bounded_roles=COLUMN_BOUNDED_ROLES,
     column_bounded_from=COLUMN_BOUNDED_FROM,
     column_bounded_privileges=COLUMN_BOUNDED_PRIVILEGES,
+    unbounded_bypass_roles=UNBOUNDED_BYPASS_ROLES,
     triggers=TRIGGERS,
 )
 
