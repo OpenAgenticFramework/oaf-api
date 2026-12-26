@@ -206,6 +206,18 @@ _SHARED = text(
     "  WHERE t.tenant_id = oaf.current_tenant() AND t.membership_id = CAST(:membership AS uuid))) "
     "LIMIT 1"
 )
+# Every id of one kind that ``_CREATOR`` and ``_SHARED`` admit the caller to, in one read.
+_REACHED = text(
+    "SELECT r.id FROM m01_identity.resources r "
+    "WHERE r.tenant_id = oaf.current_tenant() AND r.kind = :kind AND r.created_by = :me "
+    "UNION "
+    "SELECT s.target_id FROM m01_identity.shares s "
+    "WHERE s.tenant_id = oaf.current_tenant() AND s.target_kind = :kind "
+    "AND :action = ANY (s.actions) "
+    "AND (s.user_id = CAST(:user AS uuid) OR s.team_id IN ("
+    "  SELECT t.team_id FROM m01_identity.team_members t "
+    "  WHERE t.tenant_id = oaf.current_tenant() AND t.membership_id = CAST(:membership AS uuid)))"
+)
 _RUN_SCOPE = text(
     "SELECT r.bound_connection_ids, r.child_refs, r.thread_id, r.agent_id, r.knowledge_set_id, "
     "r.version_ref, r.on_behalf_of_user_id, r.allowed_operations, r.started_by "
@@ -297,6 +309,83 @@ class PostgresAuthorizer:
         self, ctx: TenantContext, action: str, targets: Sequence[Target]
     ) -> list[Target]:
         return [t for t in targets if await self._decide(ctx, action, t)]
+
+    async def reach(self, ctx: TenantContext, action: str, kind: str) -> frozenset[str] | None:
+        """The ids of ``kind`` the caller may take ``action`` on now, or ``None`` when that is
+        every one of them (an admin, an owner, a delegation): steps 2 to 4, read once for the whole
+        kind instead of once per target. For the assistant's run, its user's.
+
+        For a list to choose its rows by before it pages, so that nothing it answers depends on a
+        row the caller may not see. It narrows and never admits: the list still asks
+        ``filter_authorized`` about each row. For a kind whose targets have no ``parents``. A
+        credential that lists nothing (a job, a link, an undo context, a plain run) reaches
+        nothing."""
+        spec = self._registry.get(action)
+        if spec is None or self._undo.governs(ctx):
+            return frozenset()
+        try:
+            async with scoped_transaction(self._engine, ctx) as conn:
+                facts = await credential_facts(conn)
+                held: Standing | None = None
+                if facts is None:
+                    return frozenset()
+                if facts.kind == "run" and facts.subject is not None:
+                    scope = (await conn.execute(_RUN_SCOPE)).first()
+                    if scope is None or not scope.on_behalf_of_user_id:
+                        return frozenset()
+                    try:
+                        user = to_uuid(scope.on_behalf_of_user_id, "usr")
+                    except ApiError:
+                        return frozenset()
+                    row = (await conn.execute(_USER_ROLE, {"user": str(user)})).first()
+                    if row is not None:
+                        held = Standing(cast(Role, row.role), row.membership_id)
+                    facts = CredentialFacts(
+                        kind="session", subject=user, credential_id=facts.credential_id
+                    )
+                elif facts.kind in ("session", "api_key"):
+                    if (
+                        facts.kind == "session"
+                        and not spec.reads_only
+                        and await is_restore_session(conn)
+                    ):
+                        return frozenset()
+                    held = await standing(conn, facts)
+                elif facts.kind != "delegation":
+                    return frozenset()
+                reached: frozenset[str] | None = None
+                if facts.kind != "delegation":
+                    if held is None or not at_least(held.role, spec.min_role):
+                        return frozenset()
+                    if spec.shareable and not at_least(held.role, "admin"):
+                        # As ``_may_use``: a share names a user or a team, never an API key.
+                        person = facts.kind == "session" and facts.subject is not None
+                        rows = await conn.execute(
+                            _REACHED,
+                            {
+                                "kind": kind,
+                                "action": action,
+                                "me": actor_id(facts),
+                                "user": str(facts.subject) if person else None,
+                                "membership": (
+                                    str(held.membership)
+                                    if person and held.membership is not None
+                                    else None
+                                ),
+                            },
+                        )
+                        reached = frozenset(rows.scalars())
+        except ApiError as exc:
+            if exc.code == "auth.unauthenticated":
+                return frozenset()  # the credential is no longer live for this tenant
+            raise
+        if held is None:
+            admitted = action in await self._tenancy.delegation_actions(ctx)
+            return None if admitted else frozenset()
+        state = await self._tenancy.get_tenant_state(ctx)
+        if state.state != "active" and not (spec.reads_only and held.role == "owner"):
+            return frozenset()
+        return reached
 
     async def user_may(self, ctx: TenantContext, user_id: str, action: str, target: Target) -> bool:
         """Whether ``user_id``, a member of ``ctx``'s tenant, may take ``action`` on ``target`` as

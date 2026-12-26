@@ -175,7 +175,7 @@ from oaf_kernel.editlock import (
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import from_uuid, parse_id, to_uuid
 from oaf_kernel.internal import current_connection
-from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
+from oaf_kernel.pagination import MAX_LIMIT, PageParams, decode_cursor, encode_cursor
 from oaf_kernel.providers.structured import check_schema as _runtime_check_schema
 from oaf_kernel.providers.types import ModelInfo, ProviderProtocol
 from pydantic import ValidationError
@@ -625,6 +625,8 @@ class Authorizes(Protocol):
         self, ctx: TenantContext, action: str, targets: Sequence[Target]
     ) -> list[Target]: ...
 
+    async def reach(self, ctx: TenantContext, action: str, kind: str) -> frozenset[str] | None: ...
+
     async def register_resource(self, ctx: TenantContext, ref: TargetRef) -> None: ...
 
 
@@ -983,29 +985,40 @@ _NAMING_CONNECTION = text(
 )
 
 
-def _listing(where: str, search: bool) -> str:
-    """``listAgents``'s one statement: the agents ``where`` keeps, each with ``shown_definition``
-    and ``live_definition``, and with ``search`` only those whose draft name (``q_draft``) or
-    shown version's name (``q_shown``) matches ``:q``. The shown version is read once per row:
-    while the agent is published it is the live version, so ``live_definition`` needs no second
-    read of ``agent_versions``. ``OFFSET 0`` keeps the search filter out of ``listed``: pushed
-    down into it, the filter would read ``_SHOWN_DEFINITION`` again, two lookups per row when
-    searching instead of one. The inner ``ORDER BY`` lets the ``(tenant_id, created_at, id)``
-    index hand rows over in page order, so ``LIMIT`` still ends the scan early instead of
-    reading every agent before a sort."""
-    shown_name = "(shown_definition -> 'configuration' ->> 'name')"
-    matches = "TRUE AS q_draft, TRUE AS q_shown"
-    hits = ""
+def _listing(where: str, search: bool, drafts: str = "TRUE") -> str:
+    """``listAgents``'s one statement: the agents ``where`` keeps that the caller is shown, each
+    with ``shown_definition`` and ``live_definition``. ``drafts`` is the SQL condition for the
+    agents whose draft the caller may see: those are always shown, any other only when it has a
+    shown version. With ``search``, the name the caller is shown must match ``:q``: the draft's
+    (``q_draft``) or the shown version's (``q_shown``). All of it is decided before ``LIMIT``, so a
+    row left out never counts towards a page.
+
+    The shown version is read once per row: while the agent is published it is the live version, so
+    ``live_definition`` needs no second read of ``agent_versions``. ``OFFSET 0`` keeps the outer
+    filter out of ``listed``: pushed down into it, the filter would read ``_SHOWN_DEFINITION``
+    again, two lookups per row instead of one. The inner ``ORDER BY`` lets the ``(tenant_id,
+    created_at, id)`` index hand rows over in page order, so ``LIMIT`` still ends the scan early
+    instead of reading every agent before a sort."""
+    q_draft = q_shown = "TRUE"
     if search:
-        matches = f"name ILIKE :q AS q_draft, COALESCE({shown_name} ILIKE :q, FALSE) AS q_shown"
-        hits = f" WHERE name ILIKE :q OR {shown_name} ILIKE :q"
+        q_draft = "name ILIKE :q"
+        q_shown = "COALESCE(shown_definition -> 'configuration' ->> 'name' ILIKE :q, FALSE)"
     return (
         "SELECT *, CASE WHEN state = 'published' AND current_version IS NOT NULL "
-        f"THEN shown_definition END AS live_definition, {matches} "
-        f"FROM (SELECT {_AGENT_COLUMNS}, {_SHOWN_DEFINITION} AS shown_definition "
-        f"FROM {SCHEMA}.agents{where} ORDER BY created_at, id OFFSET 0) listed{hits} "
+        f"THEN shown_definition END AS live_definition, {q_draft} AS q_draft, "
+        f"{q_shown} AS q_shown "
+        f"FROM (SELECT {_AGENT_COLUMNS}, {_SHOWN_DEFINITION} AS shown_definition, "
+        f"{drafts} AS sees_draft "
+        f"FROM {SCHEMA}.agents{where} ORDER BY created_at, id OFFSET 0) listed "
+        f"WHERE CASE WHEN sees_draft THEN {q_draft} "
+        f"ELSE shown_definition IS NOT NULL AND {q_shown} END "
         "ORDER BY created_at, id LIMIT :limit"
     )
+
+
+#: How many rows one ``listAgents`` page reads at most (``list_agents``), and so what it costs: M1
+#: decides each row on its own.
+_LIST_SCAN = MAX_LIMIT + 1
 
 
 #: ``listAgents``'s ``created_by`` value for the caller's own agents (oaf-api#125).
@@ -1036,7 +1049,11 @@ def _summary(row: Any) -> AgentSummary:
         current_version=row.current_version,
         avatar_file_id=_avatar_of(row),
         created_by=row.created_by,
-        unpublished_changes=_listed_unpublished(row),
+        unpublished_changes=(
+            row.state == "published"
+            and row.live_definition is not None
+            and _unpublished(row, row.live_definition)
+        ),
         updated_at=row.updated_at,
     )
 
@@ -1099,26 +1116,6 @@ def _naming_users(
             else:
                 listed.append((agent_id, config.name))
     return listed, hidden
-
-
-def _listed_unpublished(row: Any) -> bool:
-    """``getAgent``'s ``unpublished_changes`` for a listed row, by the same rule
-    (``_unpublished``). A row whose stored draft or live version cannot be compared answers
-    ``True``: the contract's badge errs "once too often, never once too few" (M06-agents.md,
-    item 5), and one bad stored row must not refuse the whole page. Broad on purpose: stored data
-    that validates can still fail the comparison (a live version whose ``git`` setting is not an
-    object is an ``AttributeError`` in ``_published_view``)."""
-    if row.state != "published" or row.live_definition is None:
-        return False
-    try:
-        return _unpublished(row, _agent(row, None), row.live_definition)
-    except Exception:
-        logger.warning(
-            "unpublished_changes not computed: agent %s cannot be compared with its live version",
-            from_uuid(row.id, "agt"),
-            exc_info=True,
-        )
-        return True
 
 
 def _snapshot(model: Any | None) -> dict[str, Any] | None:
@@ -1618,63 +1615,95 @@ class PostgresAgents:
         """``created_by`` keeps the agents one actor made (oaf-api#125); ``me`` names the caller,
         ``ctx.actor.id``, which is what ``createAgent`` records. It narrows the rows the per-agent
         decision below is applied to and never widens them, so it shows no agent the unfiltered
-        list would not."""
+        list would not.
+
+        What the caller may read is part of the statement (M1's ``reach``), so neither a page nor
+        its cursor depends on an agent the caller may not see (oaf-api#131). M1 still decides each
+        row read (``filter_authorized``). A row it drops, whose access ended since ``reach`` was
+        read, or a shown version that cannot be read back, is made up for by reading on, at most
+        ``_LIST_SCAN`` rows per page. Only past that many such rows is a page short with a cursor
+        at the last row read, and that row too was one ``reach`` named."""
         self._admit("list_agents", ctx)
         await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
         # A deleted agent's row is kept (its versions are never deleted) and is never listed.
         clauses = ["state <> 'deleted'"]
-        values: dict[str, Any] = {"limit": params.limit + 1}
+        values: dict[str, Any] = {}
         if state is not None:
             clauses.append("state = :state")
             values["state"] = state
         if created_by is not None:
-            # In the statement, not on the page: a filter applied after ``LIMIT`` would answer
-            # short or empty pages while the caller's agents sat further down.
             clauses.append("created_by = :created_by")
             values["created_by"] = _created_by(created_by, ctx)
         # ``q`` matches the name the caller is shown: the draft's for a caller who may see it,
-        # the shown version's for one who may not (decided per row below), so a search never
-        # tells the latter anything about a draft's name.
+        # the shown version's for one who may not, so a search never tells the latter anything
+        # about a draft's name.
         if q:
             values["q"] = f"%{q}%"
-        if after is not None:
-            clauses.append("(created_at, id) > (:at, :id)")
-            values["at"], values["id"] = after
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        async with scoped_transaction(self._engine, ctx) as conn:
-            rows = (await conn.execute(text(_listing(where, bool(q))), values)).all()
-        more = len(rows) > params.limit
-        page = rows[: params.limit]
+        readable = await self._authorizer.reach(ctx, READ, "agent")
+        if readable is not None:
+            clauses.append("id = ANY(CAST(:readable AS uuid[]))")
+            values["readable"] = [to_uuid(agent_id, "agt") for agent_id in readable]
+        drafts = "TRUE"
+        seen: set[str] = set()
+        for action in DRAFT_ACTIONS:
+            reached = await self._authorizer.reach(ctx, action, "agent")
+            if reached is None:
+                break
+            seen |= reached
+        else:
+            drafts = "id = ANY(CAST(:drafts AS uuid[]))"
+            values["drafts"] = [to_uuid(agent_id, "agt") for agent_id in seen]
+        shown: list[tuple[Any, AgentSummary]] = []
+        read = 0
+        more = True
+        while more and len(shown) <= params.limit and read < _LIST_SCAN:
+            values["limit"] = min(params.limit + 1, _LIST_SCAN - read)
+            where = list(clauses)
+            if after is not None:
+                where.append("(created_at, id) > (:at, :id)")
+                values["at"], values["id"] = after
+            statement = _listing(" WHERE " + " AND ".join(where), bool(q), drafts)
+            async with scoped_transaction(self._engine, ctx) as conn:
+                rows = (await conn.execute(text(statement), values)).all()
+            more = len(rows) == values["limit"]
+            if not rows:
+                break
+            read += len(rows)
+            after = (rows[-1].created_at.isoformat(), str(rows[-1].id))
+            shown += await self._listed(ctx, rows)
         cursor = None
-        if more and page:
-            last = page[-1]
+        if len(shown) > params.limit:
+            last = shown[params.limit - 1][0]
             cursor = encode_cursor({"at": last.created_at.isoformat(), "id": str(last.id)}, ctx)
-        # The same per-agent decision ``getAgent`` makes, applied to the page (``agent.read`` is
-        # shareable, so below admin a caller reaches what it created or what is shared with it).
-        # Listing rows a caller could not then open would make the list an index of other
-        # people's work, which is the thing ``filter_authorized`` exists for. The cursor is the
-        # **row** cursor and is deliberately not recomputed from the filtered page: paging must
-        # advance past the rows that were filtered out, or a page of nothing but other people's
-        # agents would never move.
+        elif more and after is not None:
+            cursor = encode_cursor({"at": after[0], "id": after[1]}, ctx)
+        return AgentPage(items=[item for _, item in shown[: params.limit]], next_cursor=cursor)
+
+    async def _listed(
+        self, ctx: TenantContext, rows: Sequence[Any]
+    ) -> list[tuple[Any, AgentSummary]]:
+        """The ``rows`` the caller is shown, each with its ``listAgents`` item, by the per-agent
+        decision ``getAgent`` makes (``agent.read`` is shareable, so below admin a caller reaches
+        what it created or what is shared with it)."""
         allowed = {
             t.ref.id
             for t in await self._authorizer.filter_authorized(
-                ctx, READ, [_target(from_uuid(r.id, "agt")) for r in page]
+                ctx, READ, [_target(from_uuid(r.id, "agt")) for r in rows]
             )
         }
         readers = await self.draft_readers(ctx, list(allowed))
-        items: list[AgentSummary] = []
-        for r in page:
+        listed: list[tuple[Any, AgentSummary]] = []
+        for r in rows:
             agent_id = from_uuid(r.id, "agt")
             if agent_id not in allowed:
                 continue
             if agent_id in readers:
                 if r.q_draft:
-                    items.append(_summary(r))
-            elif r.q_shown and (shown := _published_summary(r)) is not None:
-                items.append(shown)
-        return AgentPage(items=items, next_cursor=cursor)
+                    listed.append((r, _summary(r)))
+            elif r.q_shown and (item := _published_summary(r)) is not None:
+                listed.append((r, item))
+        return listed
 
     async def get_agent(self, ctx: TenantContext, agent_id: str) -> Agent:
         """The draft for a caller who may edit or test the agent. For one who may only read or use
@@ -4815,9 +4844,7 @@ async def _with_unpublished(conn: AsyncConnection, row: Any, agent: Agent) -> Ag
     ).first()
     if live is None:
         return agent
-    return agent.model_copy(
-        update={"unpublished_changes": _unpublished(row, agent, live.definition)}
-    )
+    return agent.model_copy(update={"unpublished_changes": _unpublished(row, live.definition)})
 
 
 def _shown_version(row: Any) -> int | None:
@@ -4860,28 +4887,34 @@ async def _as_published(conn: AsyncConnection, row: Any) -> Agent:
     return Agent.model_validate(values)
 
 
-def _unpublished(row: Any, agent: Agent, definition: Any) -> bool:
+def _unpublished(row: Any, definition: Any) -> bool:
     """Whether a published agent's draft differs from its live version's ``definition``,
     compared as ``approval_view`` compares them (its fields and the knowledge set): the one rule
-    ``getAgent``, ``updateAgentDraft`` and ``listAgents`` all answer ``unpublished_changes`` by."""
+    every answer of ``unpublished_changes`` comes from.
+
+    A draft and a live version that cannot be compared answer ``True`` and log a warning: the badge
+    is a hint, never a reason to refuse the read or the write that asked for it, and it errs "once
+    too often, never once too few" (M06-agents.md, item 5). Broad on purpose: stored data that
+    validates can still fail the comparison (a live version whose ``git`` setting is not an object
+    is an ``AttributeError`` in ``_published_view``)."""
     try:
         frozen = FrozenAgent.model_validate(definition)
-    except ValidationError:
-        # A stored version this kernel cannot read back whole: the badge is a hint, never a
-        # reason to refuse the read or the write that asked for it, and it errs "once too often,
-        # never once too few" (M06-agents.md, item 5), so it says there may be changes.
+        draft = _draft_view(_agent(row, None))
+        published = _published_view(frozen, draft)
+        knowledge = row.knowledge_set_id
+        draft_set = None if knowledge is None else from_uuid(knowledge, "kset")
+        return draft_set != frozen.knowledge_set_id or any(
+            published.get(name) != draft[name] for name in _DRAFT_FIELDS
+        )
+    except Exception as exc:
+        # The error's type only: a validation error's text repeats the agent's own content.
         logger.warning(
-            "unpublished_changes not computed: agent %s version %s does not validate",
+            "unpublished_changes not computed: agent %s cannot be compared with version %s (%s)",
             from_uuid(row.id, "agt"),
             row.current_version,
+            type(exc).__name__,
         )
         return True
-    draft = _draft_view(agent)
-    published = _published_view(frozen, draft)
-    draft_set = None if row.knowledge_set_id is None else from_uuid(row.knowledge_set_id, "kset")
-    return draft_set != frozen.knowledge_set_id or any(
-        published.get(name) != draft[name] for name in _DRAFT_FIELDS
-    )
 
 
 def _draft_json(agent: Agent) -> dict[str, Any]:
