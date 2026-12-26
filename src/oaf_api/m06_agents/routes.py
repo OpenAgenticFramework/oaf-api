@@ -164,6 +164,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
             ),
         ] = None,
     ) -> AgentPage:
+        agents.pending_moves.soon(ctx)
         return await agents.list_agents(ctx, state, q, params, created_by=created_by)
 
     @router.get(
@@ -244,6 +245,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         change it, so a client that keeps a cached body reads ``allowed_actions`` again by
         asking without ``If-None-Match``.
         """
+        agents.pending_moves.soon(ctx)
         agent = await agents.get_agent(ctx, agent_id)
         tag = _etag(agent.revision)
         if _revision(if_none_match) == agent.revision:

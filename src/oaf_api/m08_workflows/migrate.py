@@ -70,6 +70,7 @@ from oaf_api.m08_workflows.service import (
 )
 from oaf_api.m08_workflows.trio import trio_of
 from oaf_api.m08_workflows.types import WorkflowVersion
+from oaf_api.trigger_repair import MARK_PENDING
 
 __all__ = ["WorkflowMigrations"]
 
@@ -540,7 +541,7 @@ class WorkflowMigrations:
                         f"UPDATE {SCHEMA}.workflows SET state = 'published', "
                         "current_version = :v, last_live_version = :v, "
                         "first_published_at = COALESCE(first_published_at, now()), "
-                        "updated_at = now(), "
+                        f"updated_at = now(), {MARK_PENDING}, "
                         f"draft_revision = draft_revision + 1 WHERE id = :id RETURNING {_COLUMNS}"
                     ),
                     {"v": version, "id": current.id},
