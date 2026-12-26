@@ -629,6 +629,20 @@ def test_the_operations_page_still_withholds_the_call(document: dict) -> None:
     assert "proposed_call" in entry["properties"], sorted(entry["properties"])
 
 
+def test_a_pending_action_publishes_the_call_it_gates_as_optional_text(document: dict) -> None:
+    """OpenAgenticFramework#27. Optional, because every reader that may not see the arguments (a
+    list, an approval link, a run, a run that keeps only summaries) is sent an action without it.
+    The arguments are text, so a client can show a long number with every digit it was sent."""
+    action = document["components"]["schemas"]["PendingAction"]
+    assert {"$ref": "#/components/schemas/ApprovalCall"} in (
+        action["properties"]["proposed_call"]["anyOf"]
+    )
+    assert "proposed_call" not in action["required"] and "subject" in action["required"]
+    call = document["components"]["schemas"]["ApprovalCall"]
+    assert call["properties"]["arguments"]["type"] == "string"
+    assert set(call["required"]) == {"tool_id", "schema_version", "arguments", "args_digest"}
+
+
 def test_web_access_mode_is_required_and_closed(document: dict) -> None:  # type: ignore[type-arg]
     """OpenAgenticFramework#55: no default, so a generated client never sends a mode it was not
     given, and only the four modes."""
