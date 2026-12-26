@@ -153,6 +153,40 @@ async def test_the_engine_catalogue_and_an_avatar_over_http(harness: RealAgentsH
     assert refused.json()["error"]["code"] == "file.not_found"
 
 
+async def test_the_assistant_changes_examples_hosts_and_tools_in_one_patch(
+    harness: RealAgentsHarness,
+) -> None:
+    """OpenAgenticFramework#67: one ``PATCH`` that changes several fields is taken whole, and one
+    field the draft does not have refuses it whole."""
+    harness.add_tool("oaf.lookup", 1)
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await harness.service.create_agent(ctx, "A", None)
+    assistant = ctx.model_copy(update={"credential": "run", "source": "assistant"})
+    changes = {
+        "examples": [{"input": "Ana, ana@acme.example", "output": "ana@acme.example"}],
+        "allowed_hosts": ["feeds.example.org"],
+        "tools": [{"tool_id": "oaf.lookup"}],
+    }
+    async with _http(harness, assistant) as http:
+        refused = await http.patch(
+            f"/v1/agents/{agent.id}",
+            json={**changes, "hosts": []},
+            headers={"If-Match": f'"{agent.revision}"'},
+        )
+        assert refused.status_code == 422, refused.text
+        saved = await http.patch(
+            f"/v1/agents/{agent.id}",
+            json=changes,
+            headers={"If-Match": f'"{agent.revision}"'},
+        )
+        assert saved.status_code == 200, saved.text
+    after = await harness.service.get_agent(ctx, agent.id)
+    assert after.revision == agent.revision + 1
+    assert [e.model_dump() for e in after.examples] == changes["examples"]
+    assert after.allowed_hosts == ["feeds.example.org"]
+    assert [t.tool_id for t in after.tools] == ["oaf.lookup"]
+
+
 # --- host grants (OpenAgenticFramework#55) ---------------------------------------------------
 
 
