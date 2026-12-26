@@ -282,7 +282,10 @@ def _grants_of(conn: psycopg.Connection, role: str) -> set[tuple[str, str, str |
 
 
 def test_m06_outbox_reader_has_no_grant_outside_its_table(superuser: psycopg.Connection) -> None:
-    assert _grants_of(superuser, READER) == {("m06_agents.outbox", "SELECT", None)}
+    # The columns the reader's body names, and no grant on the whole table (oaf-api#145).
+    assert _grants_of(superuser, READER) == {
+        ("m06_agents.outbox", "SELECT", c) for c in ("seq", "id", "type", "xact")
+    }
     assert _grants_of(superuser, EVENT_JOBS) == {
         ("m06_agents.outbox", "SELECT", "id"),
         ("m06_agents.outbox", "SELECT", "tenant_id"),

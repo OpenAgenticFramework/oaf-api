@@ -187,15 +187,33 @@ def test_oaf_definers_read_no_module_outbox(superuser: psycopg.Connection) -> No
         for sig, body in bodies
         if outbox.search(body) and sig not in (purge, complete, tenant_purge)
     ] == []
-    # The reader's owner holds SELECT on M1's outbox and on nothing else in the database.
-    reach = superuser.execute(
+    # The reader's owner reads six columns of M1's outbox and holds nothing else in the database:
+    # no privilege on a whole relation, and by column only those (oaf-api#145). A column grant does
+    # not show in ``has_table_privilege``, so both are asked.
+    reader = "m01_identity_outbox_reader"
+    whole = superuser.execute(
         "SELECT n.nspname || '.' || c.relname FROM pg_class c "
         "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v') "
         "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
-        "AND has_table_privilege('m01_identity_outbox_reader', c.oid, "
-        "'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')"
+        "AND has_table_privilege(%s, c.oid, "
+        "'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')",
+        (reader,),
     ).fetchall()
-    assert reach == [("m01_identity.outbox",)]
+    assert whole == []
+    columns = superuser.execute(
+        "SELECT n.nspname || '.' || c.relname, p.privilege, a.attname FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
+        "CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(privilege) "
+        "WHERE c.relkind IN ('r', 'p', 'v') "
+        "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+        "AND has_column_privilege(%s, c.oid, a.attnum, p.privilege)",
+        (reader,),
+    ).fetchall()
+    assert set(columns) == {
+        ("m01_identity.outbox", "SELECT", c)
+        for c in ("id", "event_id", "tenant_id", "type", "payload", "xact")
+    }
 
 
 def test_enqueue_event_job_row_once_per_consumer_and_event(

@@ -100,6 +100,24 @@ UPGRADE_FROM: dict[str, dict[str, set[str]]] = {
         "m13_observability": {"0001_audit_and_email"},
         "m12_outside_doors": {"0001_rate_limit_counters"},
     },
+    # ``main`` (0ee7172) before oaf-api#145 and #146 narrowed what the roles bypassing the wall may
+    # read, module by module. The guard runs after each module's pass, so this is the case that
+    # meets a later module's tables still at the wider grant.
+    "main-before-145": {
+        "oaf": {"0033_watcher_poll_row_grant"},
+        "m01_identity": {"0053_two_factor_required_since"},
+        "m18_files": {"0011_run_file_grants"},
+        "m02_tenancy": {"0033_operator_ws_directory"},
+        "m03_vault": {"0026_chat_adapter_purpose"},
+        "m13_observability": {"0015_alert_jobs"},
+        "m04_providers": {"0008_outbox_subject_ids"},
+        "m05_tools": {"0029_serpapi_yt2txt"},
+        "m06_agents": {"0022_trigger_move_pending"},
+        "m15_assistant": {"0010_discarded_conversations"},
+        "m08_workflows": {"0013_trigger_move_pending"},
+        "m12_outside_doors": {"0004_expression_preview_scopes"},
+        "m17_setup": {"0006_upgrade_registers_tokens"},
+    },
 }
 
 
