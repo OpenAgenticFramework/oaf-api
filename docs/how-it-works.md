@@ -22,6 +22,7 @@ database login, and each login holds only the grants that process needs.
 | Migrate step (`bootstrap`, `migrate-api`) | `oaf-migrate bootstrap`, then `oaf-migrate upgrade` per module | Postgres administrator, then `oaf_owner` | `bootstrap` creates the roles, the database and one password file per login. `upgrade` runs each module's migrations, then the guard. `oaf-migrate` comes from `oaf-kernel`; this package supplies its `bootstrap` and `guard` hooks. |
 | First boot (`first-boot`) | `oaf-admin first-boot` | `oaf_firstboot` | Writes one service token per mounted token directory, registers each token's hash, and prints the one-time setup link. |
 | Recovery link (run by the operator) | `oaf-admin setup-link` | `oaf_maint` (held by the operator, never on the secrets volume) | Prints a new setup link, replacing any unused one. After setup is finished it is a recovery link for the installation operator. |
+| Move to a new address (run by the operator) | `oaf-admin set-origins` | `oaf_maint` | Replaces the recorded API and UI origins, for example after a restore onto another host. The environment never replaces them. |
 
 Every process starts through the image's entry point, `oaf-entrypoint`. It makes the master-key
 directory usable by the unprivileged `oaf` user (uid 10001) when one is configured, then runs the

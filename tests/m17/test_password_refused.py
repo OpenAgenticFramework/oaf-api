@@ -57,9 +57,10 @@ def test_the_line_names_the_login_and_where_its_password_comes_from(
     [
         ["collect-generations", "--no-prompt"],
         ["setup-link", "--no-prompt"],
+        ["set-origins", "--no-prompt", "--api", "http://a.test", "--ui", "http://b.test"],
         ["backup", "--no-prompt", "--out", "{out}"],
     ],
-    ids=["collect-generations", "setup-link", "backup"],
+    ids=["collect-generations", "setup-link", "set-origins", "backup"],
 )
 def test_a_wrong_maintenance_password_ends_the_command_with_one_plain_line(
     argv: list[str],

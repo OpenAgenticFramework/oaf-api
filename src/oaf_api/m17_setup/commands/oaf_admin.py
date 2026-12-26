@@ -30,6 +30,9 @@ Two subcommands in this release, and they take **different credentials on purpos
 * **``upgrade``**, **``rollback``** and **``restore-drill``** (oaf-api#136) take ``oaf_maint`` the
   same way; their command lines are in ``maintenance_cli.py`` and are registered below.
 
+* **``set-origins``** (OpenAgenticFramework#108) takes ``oaf_maint`` the same way and records a new
+  address for the install, for example after a restore onto another host.
+
 * **``token-hashes``** (oaf-api#439) takes **no** credential and connects to nothing. ``upgrade``
   runs it inside the first-boot service's container to learn the hash of each mounted service
   token, and registers the ones the install lacks itself, as ``oaf_maint``.
@@ -103,6 +106,7 @@ from oaf_api.m17_setup.commands.workflow_checks import (
     WorkflowsChecked,
     check_published_workflows,
 )
+from oaf_api.m17_setup.origins import check_origins
 from oaf_api.m18_files.purge import FilesMaintenance
 from oaf_api.m18_files.store_local import LocalDiskStore
 from oaf_api.settings import DatabaseSettingError, Settings
@@ -647,6 +651,24 @@ def _run_collect_generations(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _run_set_origins(ns: argparse.Namespace) -> int:
+    """``oaf-admin set-origins`` (OpenAgenticFramework#108): 0 when it recorded them, 1 when this
+    install has none to replace. A bad address is refused before the password is asked for."""
+    from oaf_api.m17_setup.commands import set_origins
+
+    try:
+        check_origins(ns.api, ns.ui)
+    except ApiError as refused:
+        raise CommandRefused(refused.code) from None
+    conninfo = _maint_conninfo(Settings(), prompt=not ns.no_prompt)
+    try:
+        asyncio.run(set_origins.set_origins(conninfo, api=ns.api, uis=ns.ui, out=sys.stdout))
+    except set_origins.NothingRecorded as nothing:
+        print(f"oaf-admin {set_origins.COMMAND}: {nothing}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """``oaf-admin <command>``. Returns 0, or 2 for a refusal and 1 for a failure."""
     parser = argparse.ArgumentParser(
@@ -752,9 +774,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     maintenance_cli.add_parsers(commands)
 
-    from oaf_api.m17_setup.commands import collect_generations
+    from oaf_api.m17_setup.commands import collect_generations, set_origins
 
     collect_generations.add_parser(commands, MAINT_ROLE)
+    set_origins.add_parser(commands, MAINT_ROLE)
 
     ns = parser.parse_args(list(argv) if argv is not None else None)
     try:
@@ -762,6 +785,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return maintenance_cli.run(ns)
         if ns.command == collect_generations.COMMAND:
             return _run_collect_generations(ns)
+        if ns.command == set_origins.COMMAND:
+            return _run_set_origins(ns)
         if ns.command == "first-boot":
             asyncio.run(first_boot(tokens_root=ns.tokens_root, secrets_dir=ns.secrets_dir))
         elif ns.command == "token-hashes":

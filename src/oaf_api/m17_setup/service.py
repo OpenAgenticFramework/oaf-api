@@ -459,15 +459,7 @@ class PostgresSetup:
         The addresses are checked here first so a typed mistake is a 400 that names the rule, and
         again by A35, which is the wall. Both read the same grammar.
         """
-        candidates = [api_public_origin, *ui_origins]
-        if len(ui_origins) > origin_rules.MAX_UI_ORIGINS:
-            raise ApiError(
-                "request.validation",
-                status=400,
-                details={"field": "ui_origins", "max": origin_rules.MAX_UI_ORIGINS},
-            )
-        if not all(origin_rules.is_origin(value) for value in candidates):
-            raise ApiError("setup.origin_invalid", status=400)
+        origin_rules.check_origins(api_public_origin, ui_origins)
         params = {
             "api": api_public_origin,
             "uis": list(ui_origins),
