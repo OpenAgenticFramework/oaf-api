@@ -295,6 +295,21 @@ def _installation_only(audit: PostgresAuditLog) -> Callable[[AuditEntry], Awaita
     return record
 
 
+def _vault_service_conninfo(settings: Settings, conninfo: str) -> str | None:
+    """M3's service login on the database ``conninfo`` reaches; ``None`` with no password file.
+
+    The operator's connection says which server and database the command works on. On the host that
+    is a local port from ``OAF_MAINT_URL``, while the settings' default is the compose name
+    ``postgres``, which the host cannot resolve (oaf-api#144). The key states must also come from
+    the database that is dumped, not from whichever one the settings name.
+    """
+    own = settings.vault_service_conninfo()
+    if own is None:
+        return None
+    login = conninfo_to_dict(own)
+    return make_conninfo(conninfo, user=login["user"], password=login["password"])
+
+
 def _operator_vault(settings: Settings, conninfo: str) -> tuple[MasterKeys, list[AsyncEngine]]:
     """M3's ``MasterKeys`` for a command the operator runs **on the host** (ADR 0010 point 7a).
 
@@ -314,7 +329,7 @@ def _operator_vault(settings: Settings, conninfo: str) -> tuple[MasterKeys, list
 
     Returns the engines too, so the caller disposes of them.
     """
-    service_conninfo = settings.vault_service_conninfo()
+    service_conninfo = _vault_service_conninfo(settings, conninfo)
     if settings.master_key_dir is None or service_conninfo is None:
         missing = [
             name
@@ -799,6 +814,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         # and its message, never the exception's arguments: nothing else is safe to print.
         english = load_messages("en").get(refused.code, "")
         print(f"oaf-admin {ns.command}: {refused.code}: {english}".rstrip(), file=sys.stderr)
+        for note in getattr(refused, "__notes__", []):
+            print(f"oaf-admin {ns.command}: {note}", file=sys.stderr)
         return 1
     except Exception as failed:
         # Last, so every handler above keeps its own: only a refused password is caught here,

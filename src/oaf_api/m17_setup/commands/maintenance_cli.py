@@ -213,7 +213,7 @@ async def _run_drill(ns: argparse.Namespace) -> None:
     settings = Settings()
     conninfo = oaf_admin._maint_conninfo(settings, prompt=not ns.no_prompt)
     passphrase = oaf_admin._backup_passphrase(prompt=not ns.no_prompt)
-    service_conninfo = settings.vault_service_conninfo()
+    service_conninfo = oaf_admin._vault_service_conninfo(settings, conninfo)
     if service_conninfo is None:
         raise oaf_admin.CommandRefused(
             "maintenance.vault_not_configured",

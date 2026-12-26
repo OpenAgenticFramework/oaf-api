@@ -73,9 +73,18 @@ def key_file_detail(exc: BaseException) -> dict[str, str]:
 def database_error(exc: DBAPIError) -> ApiError:
     """The caller's error for a database failure: the M03 code a definer raised (SQLSTATE ``P0001``
     with a section 5 code as its message), and ``platform.internal`` for anything else, its detail
-    dropped. ``lifecycle`` maps a definer's caller refusal (``42501``) itself, first."""
+    dropped. ``lifecycle`` maps a definer's caller refusal (``42501``) itself, first.
+
+    The driver error's class and SQLSTATE go on the internal error as a note (oaf-api#144).
+    ``oaf-admin`` prints it; no HTTP answer carries a note. Never the driver's message, which can
+    quote the connection string or a value."""
     code = raised_code(exc)
-    return vault_error(code) if code is not None else vault_error("platform.internal")
+    if code is not None:
+        return vault_error(code)
+    internal = vault_error("platform.internal")
+    sqlstate = getattr(exc.orig, "sqlstate", None) or "none"
+    internal.add_note(f"database error {type(exc.orig).__name__}, SQLSTATE {sqlstate}")
+    return internal
 
 
 def raised_code(exc: DBAPIError) -> str | None:
