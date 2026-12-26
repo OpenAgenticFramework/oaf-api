@@ -21,7 +21,7 @@ class ProcessDied(BaseException):
 class PinningTriggers:
     """M11's ``set_triggers_enabled_for``: refuses a version that is not the live one, else moves
     every trigger of the target to it. ``down`` is an M11 that does not answer; ``refuse`` answers
-    that code."""
+    that code; ``broken`` is the one target it fails on."""
 
     def __init__(self, su: Any, table: str, prefix: str) -> None:
         self.su = su
@@ -29,6 +29,7 @@ class PinningTriggers:
         self.prefix = prefix
         self.down = False
         self.refuse: str | None = None
+        self.broken: str | None = None
         self.meanwhile: Callable[[], Awaitable[Any]] | None = None
         self.calls: list[tuple[str, int, bool, str]] = []
 
@@ -38,6 +39,8 @@ class PinningTriggers:
         self.calls.append((target.id, target.version, enabled, ctx.actor.id))
         if self.down:
             raise ConnectionError("M11 is away")
+        if target.id == self.broken:
+            raise ApiError("platform.internal", status=500)
         if self.refuse is not None:
             raise ApiError(self.refuse, status=409)
         live = self.su.execute(

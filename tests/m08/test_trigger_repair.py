@@ -97,6 +97,8 @@ async def test_an_m11_that_is_away_leaves_the_move_owed(harness: RealWorkflowsHa
     assert await service.pending_moves.repair(ana) == 0
     assert pending(harness.su, TABLE, to_uuid(wf, "wf"))
     m11.down = False
+    assert await service.pending_moves.repair(ana) == 0, "a move that failed waits its turn"
+    age(harness.su, TABLE)
     assert await service.pending_moves.repair(ana) == 1
     assert await _fire(harness, firings) == 2
 

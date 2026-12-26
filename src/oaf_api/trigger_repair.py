@@ -10,7 +10,8 @@ a trigger is refused and starts nothing.
 
 **The marker.** ``trigger_move_pending_since`` on the agent's or workflow's row is written in the
 transaction that makes the version live, so it exists exactly when the version does. It is cleared
-once M11 has answered for the version that is still the live one.
+once M11 has answered for the version that is still the live one. A repair that fails writes it
+again, so the target waits behind the others.
 
 **Who repairs.** M11 admits a ``session``, an ``api_key``, a ``delegation`` or a ``run`` and checks
 that it may publish the target. A background job holds none of these, so this is not one of
@@ -65,10 +66,15 @@ REFUSED_FOR_GOOD = frozenset(
 _KINDS = frozenset({"session", "api_key"})
 #: How old a marker is before it counts as left behind: a publish clears its own in a moment.
 _LEFT_BEHIND_S = 30
-#: How often one process looks for one tenant's markers, however often its people read.
+#: How often one process looks for one caller, however often they read. Per caller, not per tenant:
+#: one who may publish nothing must not use up the look of one who may.
 _LOOK_EVERY_S = 30.0
-#: The most targets one pass takes, oldest first.
+#: The callers remembered for that; past it the one who looked longest ago is forgotten.
+_CALLERS = 10_000
+#: The most targets one pass takes, oldest first, and how many are asked about at a time.
 _PASS = 50
+#: Failures in a row that end a pass: M11, or what it asks, is away.
+_GIVE_UP = 3
 
 
 class _Filters(Protocol):
@@ -108,11 +114,10 @@ class PendingMoves:
         self._owed = text(
             f"SELECT id FROM {table} WHERE state = 'published' "
             "AND trigger_move_pending_since < clock_timestamp() - make_interval(secs => :age) "
-            "ORDER BY trigger_move_pending_since LIMIT :n"
+            "ORDER BY trigger_move_pending_since"
         )
         self._one = text(
-            "SELECT current_version, trigger_move_pending_since AS since "
-            f"FROM {table} WHERE id = :id AND state = 'published' "
+            f"SELECT current_version FROM {table} WHERE id = :id AND state = 'published' "
             "AND trigger_move_pending_since IS NOT NULL"
         )
         self._clear = text(
@@ -120,7 +125,12 @@ class PendingMoves:
             "WHERE id = :id AND state = 'published' AND current_version = :v "
             "AND trigger_move_pending_since IS NOT NULL"
         )
-        self._looked: dict[str, float] = {}
+        self._later = text(
+            f"UPDATE {table} SET {MARK_PENDING} "
+            "WHERE id = :id AND trigger_move_pending_since IS NOT NULL"
+        )
+        #: When each caller last looked, longest ago first.
+        self._looked: dict[tuple[str, str], float] = {}
         self._running: set[asyncio.Task[None]] = set()
 
     async def settle(self, conn: AsyncConnection, target_id: str, version: int) -> None:
@@ -131,32 +141,36 @@ class PendingMoves:
     async def repair(self, ctx: TenantContext) -> int:
         """Send every move left behind in ``ctx``'s tenant whose target ``ctx`` may publish;
         returns how many M11 answered for. Raises nothing for one M11 refused or did not answer:
-        its marker stays for the next pass."""
+        its marker stays and goes behind the others, so a target that always fails holds up none."""
         if not self._bound or ctx.credential not in _KINDS:
             return 0
         async with scoped_transaction(self._engine, ctx) as conn:
             ids: Sequence[uuid.UUID] = (
-                (await conn.execute(self._owed, {"age": _LEFT_BEHIND_S, "n": _PASS}))
-                .scalars()
-                .all()
+                (await conn.execute(self._owed, {"age": _LEFT_BEHIND_S})).scalars().all()
             )
-        if not ids:
-            return 0
-        targets = [
-            Target(ref=TargetRef(kind=self._kind, id=from_uuid(i, self._prefix))) for i in ids
-        ]
-        done = 0
-        for target in await self._authorizer.filter_authorized(ctx, self._action, targets):
+        allowed: list[Target] = []
+        for start in range(0, len(ids), _PASS):
+            page = [
+                Target(ref=TargetRef(kind=self._kind, id=from_uuid(i, self._prefix)))
+                for i in ids[start : start + _PASS]
+            ]
+            allowed += await self._authorizer.filter_authorized(ctx, self._action, page)
+            if len(allowed) >= _PASS:
+                break
+        done = failed = 0
+        for target in allowed[:_PASS]:
             try:
                 done += await self._repair_one(ctx, target.ref.id)
+                failed = 0
             except ApiError as exc:
                 logger.warning("a %s's pending trigger move was refused: %s", self._kind, exc.code)
-                if exc.status >= 500:
-                    break  # M11, or what it asks, is away: the others would wait on it too
+                failed = failed + 1 if exc.status >= 500 else 0
+                if failed == _GIVE_UP:
+                    break
         return done
 
     async def _repair_one(self, ctx: TenantContext, target_id: str) -> int:
-        refused: str | None = None
+        refused: ApiError | None = None
         async with scoped_transaction(self._engine, ctx) as conn:
             if not (await conn.execute(self._try_lock, {self._kind: target_id})).scalar_one():
                 return 0
@@ -169,29 +183,35 @@ class PendingMoves:
             try:
                 await self._send(ctx, target_id, version)
             except ApiError as exc:
-                if exc.code not in REFUSED_FOR_GOOD:
-                    raise
-                refused = exc.code
-            await self.settle(conn, target_id, version)
-        entry = {"version": version, "pending_since": row.since.isoformat()}
+                refused = exc
+            if refused is None or refused.code in REFUSED_FOR_GOOD:
+                await self.settle(conn, target_id, version)
+            else:
+                await conn.execute(self._later, {"id": to_uuid(target_id, self._prefix)})
+        if refused is not None and refused.code not in REFUSED_FOR_GOOD:
+            raise refused
+        entry: dict[str, Any] = {"version": version}
         if refused is None:
             logger.info("a %s's pending trigger move was sent again", self._kind)
         else:
-            logger.error("M11 refused a %s's pending trigger move: %s", self._kind, refused)
-            entry["refused"] = refused
+            logger.error("M11 refused a %s's pending trigger move: %s", self._kind, refused.code)
+            entry["refused"] = refused.code
         await self._record(ctx, target_id, entry)
         return 1
 
     def soon(self, ctx: TenantContext) -> None:
-        """Start a ``repair`` beside the request being answered, at most one look per tenant every
+        """Start a ``repair`` beside the request being answered, at most one look per caller every
         ``_LOOK_EVERY_S``. Never raises and never waits."""
         if not self._bound or ctx.credential not in _KINDS:
             return
         now = time.monotonic()
-        if now - self._looked.get(ctx.tenant_id, -_LOOK_EVERY_S) < _LOOK_EVERY_S:
+        caller = (ctx.tenant_id, ctx.actor.id)
+        if now - self._looked.get(caller, -_LOOK_EVERY_S) < _LOOK_EVERY_S:
             return
-        self._looked = {t: at for t, at in self._looked.items() if now - at < _LOOK_EVERY_S}
-        self._looked[ctx.tenant_id] = now
+        self._looked.pop(caller, None)
+        self._looked[caller] = now
+        if len(self._looked) > _CALLERS:
+            del self._looked[next(iter(self._looked))]
         task = asyncio.create_task(self._quietly(ctx))
         self._running.add(task)
         task.add_done_callback(self._running.discard)

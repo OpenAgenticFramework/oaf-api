@@ -13,6 +13,7 @@ from oaf_kernel.contracts.m06_agents import AgentVersionRef
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 
+from oaf_api import trigger_repair
 from oaf_api.m06_agents.service import PostgresAgents
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER, RealAgentsHarness
@@ -157,6 +158,8 @@ async def test_m11_away_keeps_the_move_owed_until_it_answers(harness: RealAgents
     assert pending(harness.su, TABLE, to_uuid(agent, "agt"))
     assert "agents.triggers.reconciled" not in harness.audit_actions("t1")
     m11.down = False
+    assert await service.pending_moves.repair(ctx) == 0, "a move that failed waits its turn"
+    age(harness.su, TABLE)
     assert await service.pending_moves.repair(ctx) == 1
     assert await _fire(harness, firings) == 2
 
@@ -230,3 +233,93 @@ async def test_opening_the_agents_starts_the_repair(harness: RealAgentsHarness, 
         assert (await http.get(path.format(id=agent))).status_code == 200
         await asyncio.wait_for(asyncio.gather(*harness.service.pending_moves._running), timeout=10)
     assert await _fire(harness, firings) == 2
+
+
+async def test_a_reader_who_may_not_publish_does_not_use_up_the_look_of_one_who_may(
+    harness: RealAgentsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    m11 = _m11(harness)
+    ctx, agent, firings = await _live(harness, m11)
+    await _die_publishing(harness, m11, ctx, agent)
+    age(harness.su, TABLE)
+    moves = _service(harness, m11).pending_moves
+
+    async def look(caller: TenantContext) -> int:
+        moves.soon(caller)
+        started = list(moves._running)
+        await asyncio.wait_for(asyncio.gather(*started), timeout=10)
+        return len(started)
+
+    key = await harness.context("t1", "api_key", "viewer")
+    assert await look(key) == 1
+    assert await look(key) == 0, "one look a caller, however often it reads"
+    assert await look(await harness.context("t1", "session", "viewer")) == 1
+    assert pending(harness.su, TABLE, to_uuid(agent, "agt"))
+    assert await look(ctx) == 1
+    assert await _fire(harness, firings) == 2
+
+    monkeypatch.setattr(trigger_repair, "_CALLERS", 3)
+    await look(await harness.context("t1", "session", "viewer"))
+    assert len(moves._looked) == 3
+    assert (key.tenant_id, key.actor.id) not in moves._looked, "the oldest look is forgotten"
+
+
+async def _owing(h: RealAgentsHarness, m11: PinningTriggers, count: int) -> list[str]:
+    """``count`` agents whose move is owed, the one owed longest first."""
+    agents = []
+    for _ in range(count):
+        ctx, agent, _ = await _live(h, m11)
+        await _die_publishing(h, m11, ctx, agent)
+        agents.append(agent)
+    age(h.su, TABLE)
+    m11.calls.clear()
+    return agents
+
+
+async def test_one_agent_that_always_fails_holds_up_none_behind_it(
+    harness: RealAgentsHarness,
+) -> None:
+    m11 = _m11(harness)
+    broken, other = await _owing(harness, m11, 2)
+    admin = await harness.context("t1", "session", "admin")
+    m11.broken = broken
+    assert await _service(harness, m11).pending_moves.repair(admin) == 1
+    assert [call[0] for call in m11.calls] == [broken, other]
+    assert pending(harness.su, TABLE, to_uuid(broken, "agt"))
+    assert not pending(harness.su, TABLE, to_uuid(other, "agt"))
+
+
+async def test_a_pass_gives_up_on_an_m11_that_is_away_and_the_next_starts_behind_it(
+    harness: RealAgentsHarness,
+) -> None:
+    m11 = _m11(harness)
+    agents = await _owing(harness, m11, 4)
+    admin = await harness.context("t1", "session", "admin")
+    moves = _service(harness, m11).pending_moves
+    m11.down = True
+    assert await moves.repair(admin) == 0
+    assert [call[0] for call in m11.calls] == agents[:3]
+    m11.down = False
+    m11.calls.clear()
+    age(harness.su, TABLE)
+    assert await moves.repair(admin) == 4
+    assert [call[0] for call in m11.calls] == [agents[3], *agents[:3]]
+
+
+async def test_agents_the_caller_may_not_publish_do_not_hide_one_it_may(
+    harness: RealAgentsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    m11 = _m11(harness)
+    *others, mine = await _owing(harness, m11, 3)
+    admin = await harness.context("t1", "session", "admin")
+    moves = _service(harness, m11).pending_moves
+
+    class OnlyMine:
+        async def filter_authorized(self, ctx: Any, action: str, targets: Any) -> Any:
+            return [t for t in targets if t.ref.id == mine]
+
+    monkeypatch.setattr(moves, "_authorizer", OnlyMine())
+    monkeypatch.setattr(trigger_repair, "_PASS", 2)
+    assert await moves.repair(admin) == 1
+    assert [call[0] for call in m11.calls] == [mine]
+    assert all(pending(harness.su, TABLE, to_uuid(a, "agt")) for a in others)
