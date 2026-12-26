@@ -209,6 +209,7 @@ from oaf_api.m08_workflows.types import (
     WorkflowVersionSummary,
 )
 from oaf_api.trigger_pin import bound_trigger_pin, pins
+from oaf_api.trigger_repair import MARK_PENDING, REFUSED_FOR_GOOD, PendingMoves
 
 __all__ = [
     "DRAFT_EDITS_KEPT",
@@ -729,6 +730,19 @@ class PostgresWorkflows:
         # A test seam (OpenAgenticFramework#597): awaited after a change commits and before its
         # trigger move re-reads the workflow (``_switch_live``). ``None`` in every process.
         self._before_follow: Callable[[], Awaitable[None]] | None = None
+        #: The moves a publish or a roll back still owes M11 (oaf-api#16).
+        self.pending_moves = PendingMoves(
+            engine,
+            authorizer,
+            bound=triggers is not None,
+            kind="workflow",
+            prefix="wf",
+            table=f"{SCHEMA}.workflows",
+            action=PUBLISH,
+            try_lock=_TRY_TRIGGER_MOVE,
+            send=self._send_pending,
+            record=self._record_repair,
+        )
         #: A test's hook between the roll back's connection check and its lifecycle lock.
         self._before_rollback_lock: Callable[[], Awaitable[None]] | None = None
         self._scopes = scopes
@@ -2421,7 +2435,7 @@ class PostgresWorkflows:
                         f"UPDATE {SCHEMA}.workflows SET state = 'published', "
                         "current_version = :v, last_live_version = :v, "
                         "first_published_at = COALESCE(first_published_at, now()), "
-                        "updated_at = now(), "
+                        f"updated_at = now(), {MARK_PENDING}, "
                         f"draft_revision = draft_revision + 1 WHERE id = :id RETURNING {_COLUMNS}"
                     ),
                     {"v": version, "id": current.id},
@@ -2594,12 +2608,14 @@ class PostgresWorkflows:
         ``_follow_live``: under the workflow's move lock (``_LOCK_TRIGGER_MOVE``), held from the
         re-read until M11 answers, so two publishes that reach M11 in the other order still end
         on the newest version. A stop sends ``(stopped_version, False)``; a publish's move that
-        finds the workflow stopped sends nothing. M11's refusal reaches the caller as before."""
+        finds the workflow stopped sends nothing. M11's refusal reaches the caller as before; the
+        move stays owed (``pending_moves``) unless M11 refused this version's own triggers."""
         if self._triggers is None:
             logger.info("M11 not bound: no workflow triggers to switch (oaf-triggers#5)")
             return
         if self._before_follow is not None:
             await self._before_follow()
+        refused: ApiError | None = None
         async with scoped_transaction(self._engine, ctx) as conn:
             await conn.execute(_LOCK_TRIGGER_MOVE, {"workflow": workflow_id})
             found = (
@@ -2609,9 +2625,36 @@ class PostgresWorkflows:
                 )
             ).first()
             if found is not None and found.state == "published" and found.current_version:
-                await self._switch_triggers(ctx, workflow_id, int(found.current_version), True)
+                version = int(found.current_version)
+                try:
+                    await self._switch_triggers(ctx, workflow_id, version, True)
+                except ApiError as exc:
+                    if exc.code not in REFUSED_FOR_GOOD:
+                        raise
+                    refused = exc
+                await self.pending_moves.settle(conn, workflow_id, version)
             elif stopped_version is not None:
                 await self._switch_triggers(ctx, workflow_id, stopped_version, False)
+        if refused is not None:
+            raise refused
+
+    async def _send_pending(self, ctx: TenantContext, workflow_id: str, version: int) -> None:
+        """One pending move, sent again (``pending_moves``). An M11 not bound or not answering is
+        ``platform.unavailable``: the move stays owed."""
+        if self._triggers is None:
+            raise unavailable("M11 (triggers)")
+        try:
+            await self._switch_triggers(ctx, workflow_id, version, True)
+        except ApiError:
+            raise
+        except Exception as exc:
+            logger.warning("M11 did not answer a pending move: %s", type(exc).__name__)
+            raise ApiError("platform.unavailable", status=503) from None
+
+    async def _record_repair(
+        self, ctx: TenantContext, workflow_id: str, entry: dict[str, Any]
+    ) -> None:
+        await self._record(ctx, "workflows.triggers.reconciled", workflow_id, None, entry)
 
     async def _rollback_usable(self, ctx: TenantContext, workflow_id: str, version: int) -> bool:
         """``M05.check_usable`` over the connections ``version`` binds, with the workflow as
@@ -2717,7 +2760,7 @@ class PostgresWorkflows:
                     await conn.execute(
                         text(
                             f"UPDATE {SCHEMA}.workflows SET current_version = :v, "
-                            "last_live_version = :v, updated_at = now(), "
+                            f"last_live_version = :v, updated_at = now(), {MARK_PENDING}, "
                             "draft_revision = draft_revision + 1 "
                             f"WHERE id = :id RETURNING {_COLUMNS}"
                         ),
@@ -2922,12 +2965,16 @@ class PostgresWorkflows:
                         )
                         await self._consume(ctx, approved_action_id, call, digest)
                     try:
-                        return await self._triggers.set_triggers_enabled_for(
+                        on = await self._triggers.set_triggers_enabled_for(
                             ctx, target, enabled, operation_id=operation
                         )
                     except ApiError as exc:
                         refused = exc
                         break
+                    # The person's own start or stop of this version's triggers is the later
+                    # decision: a publish's move left behind must not undo it.
+                    await self.pending_moves.settle(conn, workflow_id, version)
+                    return on
             if asyncio.get_running_loop().time() >= deadline:
                 raise unavailable("the workflow's triggers are being moved")
             await asyncio.sleep(TRIGGER_MOVE_POLL_S)

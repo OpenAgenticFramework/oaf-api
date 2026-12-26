@@ -233,6 +233,7 @@ from oaf_api.m06_agents.types import (
     WorkflowMemoryEntry,
 )
 from oaf_api.trigger_pin import bound_trigger_pin, pins
+from oaf_api.trigger_repair import MARK_PENDING, PendingMoves
 
 __all__ = [
     "AgentAudit",
@@ -439,6 +440,12 @@ _LOCK_LIFECYCLE = text(
     "current_setting('app.tenant_id') || ':' || :agent, 0))"
 )
 
+
+#: ``_LOCK_TRIGGER_MOVE`` below without the wait: a repair skips an agent being moved now.
+_TRY_TRIGGER_MOVE = text(
+    "SELECT pg_try_advisory_xact_lock(hashtextextended('oaf.agent_trigger_move:' || "
+    "current_setting('app.tenant_id') || ':' || :agent, 0))"
+)
 
 #: The agent's entry-point move lock (OpenAgenticFramework#597, ``_follow_live``): held from the
 #: re-read of the live version until M11 answers, so two moves of one agent never cross. Taken by
@@ -1247,6 +1254,19 @@ class PostgresAgents:
         # A test seam (OpenAgenticFramework#597): awaited after a change commits and before its
         # entry-point move re-reads the agent (``_follow_live``). ``None`` in every process.
         self._before_follow: Callable[[], Awaitable[None]] | None = None
+        #: The moves a publish or a roll back still owes M11 (oaf-api#16).
+        self.pending_moves = PendingMoves(
+            engine,
+            authorizer,
+            bound=triggers is not None,
+            kind="agent",
+            prefix="agt",
+            table=f"{SCHEMA}.agents",
+            action=PUBLISH,
+            try_lock=_TRY_TRIGGER_MOVE,
+            send=self._send_pending,
+            record=self._record_repair,
+        )
         #: A test's hook between the roll back's connection check and its lifecycle lock.
         self._before_rollback_lock: Callable[[], Awaitable[None]] | None = None
         # M9's ``consume_approved_action``, bound after construction (``use_approvals``): the
@@ -1311,7 +1331,7 @@ class PostgresAgents:
 
     async def _follow_triggers(
         self, ctx: TenantContext, agent_id: str, version: int, enabled: bool
-    ) -> None:
+    ) -> bool:
         """Tell M11 the agent was published at ``version`` (``enabled``) or that ``version`` was
         stopped, after the change has committed (``FollowsTriggers``).
 
@@ -1319,11 +1339,12 @@ class PostgresAgents:
         answering the caller with an error would report a publish or stop that happened as one
         that did not. A failed stop leaves no trigger able to start the stopped agent, because
         ``current_published`` refuses it at every firing (M06 section 4); a failed publish leaves
-        the triggers on the previous version until the next publish. Only the error's type is
-        logged: the answer could carry the caller's request.
+        the triggers on the previous version, where they start nothing, until the move is sent
+        again (``pending_moves``). Only the error's type is logged: the answer could carry the
+        caller's request. Returns whether M11 answered.
         """
         if self._triggers is None:
-            return
+            return False
         try:
             await self._triggers.set_triggers_enabled_for(
                 ctx, TriggerTarget(kind="agent", id=agent_id, version=version), enabled
@@ -1333,6 +1354,27 @@ class PostgresAgents:
             logger.error(
                 "M11 did not follow the agent's %s: %s", "publish" if enabled else "stop", code
             )
+            return False
+        return True
+
+    async def _send_pending(self, ctx: TenantContext, agent_id: str, version: int) -> None:
+        """One pending move, sent again (``pending_moves``): M11's refusal reaches the caller."""
+        if self._triggers is None:
+            raise ApiError("platform.unavailable", status=503)
+        try:
+            await self._triggers.set_triggers_enabled_for(
+                ctx, TriggerTarget(kind="agent", id=agent_id, version=version), True
+            )
+        except ApiError:
+            raise
+        except Exception as exc:  # M11 did not answer
+            logger.warning("M11 did not answer a pending move: %s", type(exc).__name__)
+            raise ApiError("platform.unavailable", status=503) from None
+
+    async def _record_repair(
+        self, ctx: TenantContext, agent_id: str, entry: dict[str, Any]
+    ) -> None:
+        await self._record(ctx, "agents.triggers.reconciled", agent_id, None, entry)
 
     async def _follow_live(
         self, ctx: TenantContext, agent_id: str, *, stopped_version: int | None = None
@@ -1366,7 +1408,9 @@ class PostgresAgents:
                     )
                 ).first()
                 if found is not None and found.state == "published" and found.current_version:
-                    await self._follow_triggers(ctx, agent_id, int(found.current_version), True)
+                    version = int(found.current_version)
+                    if await self._follow_triggers(ctx, agent_id, version, True):
+                        await self.pending_moves.settle(conn, agent_id, version)
                 elif stopped_version is not None:
                     await self._follow_triggers(ctx, agent_id, stopped_version, False)
         except Exception as exc:  # noqa: BLE001 -- the change committed (``_follow_triggers``)
@@ -2370,7 +2414,8 @@ class PostgresAgents:
                         f"UPDATE {SCHEMA}.agents SET state = 'published', current_version = :v, "
                         "last_live_version = :v, "
                         "first_published_at = COALESCE(first_published_at, now()), "
-                        "updated_at = now(), draft_revision = draft_revision + 1 "
+                        f"updated_at = now(), {MARK_PENDING}, "
+                        "draft_revision = draft_revision + 1 "
                         f"WHERE id = :id RETURNING {_AGENT_COLUMNS}"
                     ),
                     {"v": version, "id": current.id},
@@ -3108,7 +3153,7 @@ class PostgresAgents:
                     await conn.execute(
                         text(
                             f"UPDATE {SCHEMA}.agents SET current_version = :v, "
-                            "last_live_version = :v, updated_at = now(), "
+                            f"last_live_version = :v, updated_at = now(), {MARK_PENDING}, "
                             "draft_revision = draft_revision + 1 "
                             f"WHERE id = :id RETURNING {_AGENT_COLUMNS}"
                         ),

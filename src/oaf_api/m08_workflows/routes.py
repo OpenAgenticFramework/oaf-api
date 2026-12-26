@@ -182,6 +182,7 @@ def workflows_router(
         state: Annotated[str | None, Query(pattern="^(draft|published)$")] = None,
         q: Annotated[str | None, Query(max_length=120)] = None,
     ) -> WorkflowPage:
+        workflows.pending_moves.soon(ctx)
         return await workflows.list_workflows(ctx, state, q, params)
 
     @router.post(
@@ -220,6 +221,7 @@ def workflows_router(
     ) -> Workflow | Response:
         """The workflow with its lock holder, its problems and the ETag; a 304 with the ETag and
         no body when ``If-None-Match`` names the current revision."""
+        workflows.pending_moves.soon(ctx)
         workflow = await workflows.get_workflow(ctx, workflow_id)
         tag = _etag(workflow)
         if _unchanged(if_none_match, workflow):

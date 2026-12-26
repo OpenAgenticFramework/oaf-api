@@ -73,6 +73,7 @@ from oaf_api.m06_agents.service import (
     _ten,
 )
 from oaf_api.m06_agents.types import AgentVersion
+from oaf_api.trigger_repair import MARK_PENDING
 
 __all__ = [
     "AgentMigrations",
@@ -653,7 +654,8 @@ class AgentMigrations:
                         f"UPDATE {SCHEMA}.agents SET state = 'published', current_version = :v, "
                         "last_live_version = :v, "
                         "first_published_at = COALESCE(first_published_at, now()), "
-                        "updated_at = now(), draft_revision = draft_revision + 1 "
+                        f"updated_at = now(), {MARK_PENDING}, "
+                        "draft_revision = draft_revision + 1 "
                         f"WHERE id = :id RETURNING {_AGENT_COLUMNS}"
                     ),
                     {"v": version, "id": current.id},

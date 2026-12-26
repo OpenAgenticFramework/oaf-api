@@ -1716,6 +1716,8 @@ def create_app(
             generations=PostgresReleaseGenerations(engine),
         )
         app.state.agents = agents
+        # First of all closers: a repair in flight uses the triggers client and the engine.
+        closers.insert(0, agents.pending_moves.aclose)
         # M4's ``deleteProvider`` counts the published agent versions that use a provider through
         # M6 (phase 3, oaf-api#48). Bound here because M6 is built over M4; until bound, the
         # delete refuses rather than skipping the check.
@@ -1787,6 +1789,7 @@ def create_app(
         # Release 2's writes add the edit, M1's (slice 1c).
         connections.use_targets(AgentWorkflowTargets(agents, workflows, parts["authorizer"]))
         app.state.workflows = workflows
+        closers.insert(0, workflows.pending_moves.aclose)
         # M8's pinned samples and expression preview and check (oaf-api#59): a run's node items
         # from oaf-orchestrator under the caller's credential (without the service token, pinning
         # and previewing by run answer 503), a large sample stored through M18 as a file of the
