@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from oaf_api.m12_outside_doors.client_address import client_address
+from oaf_api.m12_outside_doors.client_address import client_address, forwarded_client
 
 
 class Tripwire(dict):  # type: ignore[type-arg]
@@ -193,3 +193,37 @@ def test_a_peer_that_is_not_an_address_never_reads_the_header() -> None:
     # starlette's TestClient default peer: it parses as no address, so it is in no range.
     request = _request(peer="testclient", headers=Tripwire())
     assert client_address(request, _nets("10.0.0.0/8")) == "testclient"
+
+
+# --- forwarded_client: for a record, where the proxy's own address would be a wrong answer -----
+
+
+def test_forwarded_client_is_the_address_a_trusted_peer_named() -> None:
+    request = _request(peer="10.0.0.9", headers=_forwarded("203.0.113.7"))
+    assert forwarded_client(request, _nets("10.0.0.0/8")) == "203.0.113.7"
+
+
+@pytest.mark.parametrize("peer", ["10.0.0.9", None])
+def test_forwarded_client_reads_no_header_and_names_nobody_with_no_proxy_configured(
+    peer: str | None,
+) -> None:
+    assert forwarded_client(_request(peer=peer, headers=Tripwire()), ()) is None
+
+
+def test_forwarded_client_does_not_believe_or_name_an_untrusted_peer() -> None:
+    request = _request(peer="192.0.2.4", headers=Tripwire())
+    assert forwarded_client(request, _nets("10.0.0.0/8")) is None
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [(), ("10.0.0.7",), ("not-an-address",), ("203.0.113.7", "198.51.100.4")],
+    ids=["absent", "only a proxy", "not an address", "two lines"],
+)
+def test_forwarded_client_is_unknown_where_client_address_falls_back_to_the_proxy(
+    lines: tuple[str, ...],
+) -> None:
+    request = _request(peer="10.0.0.9", headers=_forwarded(*lines))
+    trusted = _nets("10.0.0.0/8")
+    assert client_address(request, trusted) == "10.0.0.9"
+    assert forwarded_client(request, trusted) is None

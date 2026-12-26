@@ -330,7 +330,7 @@ async def test_refresh_rotates_and_supersedes_its_predecessor(
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
 
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
 
     assert second.refresh_token is not None
     assert second.refresh_token.get_secret_value() != first.refresh_token.get_secret_value()
@@ -364,7 +364,7 @@ async def test_rotation_carries_the_absolute_window_and_auth_time_forward(
 
     clock.advance(timedelta(days=3))
     login_at, _, login_absolute, _, _ = refresh_row(su, first.refresh_token)
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
     assert second.refresh_token is not None
 
     issued, idle, absolute, auth_time, auth_method = refresh_row(su, second.refresh_token)
@@ -389,7 +389,7 @@ async def test_refresh_refused_once_idle_past_its_window(
 
     clock.advance(timedelta(days=IDLE_DAYS, seconds=1))
     with pytest.raises(ApiError) as refused:
-        await service.refresh(minted.refresh_token)
+        await service.refresh(minted.refresh_token, client_address=None)
     assert refused.value.code == "auth.refresh_invalid"
 
 
@@ -402,13 +402,13 @@ async def test_refresh_refused_at_the_absolute_window_however_active(
     for _ in range(4):  # day 24, still inside the absolute window
         clock.advance(timedelta(days=6))
         assert minted.refresh_token is not None
-        minted = await service.refresh(minted.refresh_token)
+        minted = await service.refresh(minted.refresh_token, client_address=None)
         assert minted.refresh_token is not None
 
     clock.advance(timedelta(days=6, seconds=1))  # 30 days and a second after the login
     assert minted.refresh_token is not None
     with pytest.raises(ApiError) as refused:
-        await service.refresh(minted.refresh_token)
+        await service.refresh(minted.refresh_token, client_address=None)
     assert refused.value.code == "auth.refresh_invalid"
 
 
@@ -421,18 +421,18 @@ async def test_reuse_outside_the_grace_revokes_the_family(
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
     assert second.refresh_token is not None
 
     clock.advance(timedelta(seconds=GRACE_SECONDS + 1))
     age_supersession(su, user, f"{GRACE_SECONDS + 1} seconds")
     with pytest.raises(ApiError) as reused:
-        await service.refresh(first.refresh_token)
+        await service.refresh(first.refresh_token, client_address=None)
     assert reused.value.code == "auth.refresh_reused"
 
     assert all(row[1] for row in family_rows(su, first.family_id)), "every token of the family"
     with pytest.raises(ApiError) as dead:
-        await service.refresh(second.refresh_token)
+        await service.refresh(second.refresh_token, client_address=None)
     assert dead.value.code == "auth.refresh_invalid"
 
 
@@ -457,10 +457,10 @@ async def test_the_reuse_grace_is_measured_on_the_database_clock(
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    await service.refresh(first.refresh_token)
+    await service.refresh(first.refresh_token, client_address=None)
 
     process_clock.skew(timedelta(seconds=GRACE_SECONDS * 10))
-    grace = await service.refresh(first.refresh_token)
+    grace = await service.refresh(first.refresh_token, client_address=None)
     assert grace.refresh_token is None, "still inside the grace: no refresh token is issued"
     assert not any(row[1] for row in family_rows(su, first.family_id)), (
         "and the family survives, so this was not read as reuse"
@@ -468,7 +468,7 @@ async def test_the_reuse_grace_is_measured_on_the_database_clock(
 
     age_supersession(su, user, f"{GRACE_SECONDS + 1} seconds")
     with pytest.raises(ApiError) as reused:
-        await service.refresh(first.refresh_token)
+        await service.refresh(first.refresh_token, client_address=None)
     assert reused.value.code == "auth.refresh_reused"
     assert all(row[1] for row in family_rows(su, first.family_id)), (
         "aged past the grace on the database clock, so the family is revoked"
@@ -519,7 +519,7 @@ async def test_session_deadlines_use_database_clock(
 
     clock.advance(timedelta(days=2))
     _, _, old_absolute, old_auth_time, _ = refresh_row(su, login.refresh_token)
-    rotated = await service.refresh(login.refresh_token)
+    rotated = await service.refresh(login.refresh_token, client_address=None)
     assert rotated.refresh_token is not None, "two days into a 7-day idle window rotates"
     r_issued, r_idle, r_absolute, r_auth_time, r_method = refresh_row(su, rotated.refresh_token)
     assert r_issued - old_auth_time >= timedelta(days=2), "the successor is a new row"
@@ -531,7 +531,7 @@ async def test_session_deadlines_use_database_clock(
     # The grace counter's minute is the database's.
     window = "SELECT date_trunc('minute', now())"
     before = su.execute(window).fetchone()
-    grace = await service.refresh(login.refresh_token)
+    grace = await service.refresh(login.refresh_token, client_address=None)
     after = su.execute(window).fetchone()
     assert grace.refresh_token is None, "a grace hit"
     assert before is not None and after is not None
@@ -545,7 +545,7 @@ async def test_session_deadlines_use_database_clock(
     # Idle on the database clock is refused, whatever this process's clock says.
     clock.advance(timedelta(days=IDLE_DAYS, seconds=1))
     with pytest.raises(ApiError) as idle_refused:
-        await service.refresh(rotated.refresh_token)
+        await service.refresh(rotated.refresh_token, client_address=None)
     assert idle_refused.value.code == "auth.refresh_invalid"
 
 
@@ -575,13 +575,15 @@ async def test_a_refresh_queued_on_the_family_lock_cannot_mint_past_the_grace(
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    await service.refresh(first.refresh_token)  # supersedes `first` at clock_timestamp() now
+    await service.refresh(
+        first.refresh_token, client_address=None
+    )  # supersedes `first` at clock_timestamp() now
 
     # Hold the family's lock from another connection, at session scope so it outlives any
     # statement. The key is the one `_LOCK_FAMILY` computes: namespace 2, hashtext of the uuid.
     su.execute("SELECT pg_advisory_lock(2, hashtext(%s))", (str(first.family_id),)).fetchone()
     try:
-        queued = asyncio.create_task(service.refresh(first.refresh_token))
+        queued = asyncio.create_task(service.refresh(first.refresh_token, client_address=None))
         await asyncio.sleep(0.5)  # let it open its transaction and reach the lock
         assert not queued.done(), "the refresh must be blocked on the lock, not finished"
         await asyncio.sleep(GRACE_SECONDS + 1)  # the grace elapses while it waits
@@ -608,11 +610,11 @@ async def test_reuse_inside_the_grace_returns_a_token_and_issues_no_refresh_toke
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    await service.refresh(first.refresh_token)
+    await service.refresh(first.refresh_token, client_address=None)
     before = grace_hits(su)
 
     clock.advance(timedelta(seconds=5))  # inside the 10-second grace
-    grace = await service.refresh(first.refresh_token)
+    grace = await service.refresh(first.refresh_token, client_address=None)
 
     assert grace.refresh_token is None, "no refresh token is issued"
     assert not credential_revoked(su, grace.access_token), "an access token is"
@@ -630,7 +632,7 @@ async def test_an_ordinary_rotation_does_not_count_as_a_grace_hit(
     before = grace_hits(su)
     assert minted.refresh_token is not None
 
-    await service.refresh(minted.refresh_token)
+    await service.refresh(minted.refresh_token, client_address=None)
 
     assert grace_hits(su) == before
 
@@ -651,8 +653,10 @@ async def test_logout_revokes_the_whole_family_and_leaves_another_alone(
     assert all(row[1] for row in family_rows(su, laptop.family_id))
     assert not any(row[1] for row in family_rows(su, phone.family_id))
     with pytest.raises(ApiError):
-        await service.refresh(laptop.refresh_token)
-    assert (await service.refresh(phone.refresh_token)).refresh_token is not None
+        await service.refresh(laptop.refresh_token, client_address=None)
+    assert (
+        await service.refresh(phone.refresh_token, client_address=None)
+    ).refresh_token is not None
 
 
 async def test_logout_everywhere_revokes_every_session_row_and_every_family(
@@ -796,7 +800,7 @@ async def test_a_switch_mints_a_token_for_the_target_inside_the_cookies_family(
     assert row == (target, user, minted.family_id, False, "password", family_auth_time[0])
     assert not credential_revoked(su, minted.access_token), "the old token stays valid"
     # The family's last tenant moved: a refresh of the same cookie now mints for the target.
-    refreshed = await service.refresh(minted.refresh_token)
+    refreshed = await service.refresh(minted.refresh_token, client_address=None)
     assert session_token_tenant(refreshed.access_token.get_secret_value()) == target.hex
     # And a revocation of the family reaches the switched token too (it carries the family).
     await service.logout([refreshed.refresh_token or minted.refresh_token], access_tokens=[])
@@ -1032,7 +1036,7 @@ async def test_a_switch_refuses_halves_of_different_families_and_dead_cookies(
     await service.switch(second.access_token, second.refresh_token, membership)
 
     # Superseded: the cookie was rotated. The rotated successor still switches.
-    rotated = await service.refresh(first.refresh_token)
+    rotated = await service.refresh(first.refresh_token, client_address=None)
     assert rotated.refresh_token is not None
     stale = service.switch(first.access_token, first.refresh_token, membership)
     assert await switch_code(stale) == ("auth.refresh_invalid", 401)
@@ -1257,7 +1261,7 @@ async def test_a_grace_hit_through_the_route_sets_no_cookie(
     user, tenant = plant_member(su)
     minted = await service.start(user, tenant, auth_method="password")
     assert minted.refresh_token is not None
-    await service.refresh(minted.refresh_token)  # its successor now exists
+    await service.refresh(minted.refresh_token, client_address=None)  # its successor now exists
 
     async with auth_client as client:
         reply = await client.post(
@@ -1271,6 +1275,54 @@ async def test_a_grace_hit_through_the_route_sets_no_cookie(
     # have passed over the very defect that made the body unusable (review finding).
     assert session_token_tenant(reply.json()["access_token"]) == tenant.hex
     assert "set-cookie" not in reply.headers
+
+
+@pytest.mark.parametrize(
+    ("trusted_proxies", "forwarded_for", "logged"),
+    [
+        ("172.28.0.0/24", "203.0.113.9", "203.0.113.9"),
+        # The setting unset, or no address forwarded: the peer is the gateway, never the client.
+        ("", "203.0.113.9", "unknown"),
+        ("172.28.0.0/24", None, "unknown"),
+        # The gateway could not see past the operator's own proxy, and forwarded that address.
+        ("172.28.0.0/24,172.28.1.0/24", "172.28.1.5", "unknown"),
+    ],
+)
+async def test_a_grace_hit_logs_the_client_and_never_the_proxy(
+    service: SessionService,
+    su: psycopg.Connection,
+    caplog: pytest.LogCaptureFixture,
+    trusted_proxies: str,
+    forwarded_for: str | None,
+    logged: str,
+) -> None:
+    """ADR 0009 point 2: every grace hit is logged with its family, user and client address
+    (OpenAgenticFramework#111). ``oaf-auth`` is reached from the gateway, so the peer here is the
+    gateway's address on the internal network."""
+    user, tenant = plant_member(su)
+    minted = await service.start(user, tenant, auth_method="password")
+    assert minted.refresh_token is not None
+    await service.refresh(minted.refresh_token, client_address=None)  # its successor now exists
+    app = create_auth_app(
+        Settings(allowed_origins=[UI_ORIGIN], trusted_proxies=trusted_proxies), sessions=service
+    )
+    headers = {"Origin": UI_ORIGIN, "X-OAF-Auth": "1"}
+    if forwarded_for is not None:
+        headers["X-Forwarded-For"] = forwarded_for
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("172.28.0.130", 40000)),
+        base_url="https://api.example.com",
+    ) as client:
+        reply = await client.post(
+            "/v1/auth/refresh",
+            headers=headers,
+            cookies={SECURE_COOKIE: minted.refresh_token.get_secret_value()},
+        )
+
+    assert reply.status_code == 200
+    lines = [m for m in caplog.messages if m.startswith("refresh grace hit:")]
+    assert lines == [f"refresh grace hit: family={minted.family_id} user={user} client={logged}"]
 
 
 async def test_refresh_without_a_cookie_is_refused(auth_client: httpx.AsyncClient) -> None:
@@ -1320,14 +1372,14 @@ async def test_reuse_past_its_own_idle_window_still_revokes_the_family(
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
     assert second.refresh_token is not None
 
     # Well past the predecessor's own idle window, so the old ordering refused it as merely stale.
     clock.advance(timedelta(days=IDLE_DAYS, seconds=1))
     age_supersession(su, user, f"{GRACE_SECONDS + 1} seconds")
     with pytest.raises(ApiError) as reused:
-        await service.refresh(first.refresh_token)
+        await service.refresh(first.refresh_token, client_address=None)
 
     assert reused.value.code == "auth.refresh_reused", "not refresh_invalid"
     assert all(row[1] for row in family_rows(su, first.family_id)), "the family is revoked"
@@ -1342,10 +1394,10 @@ async def test_a_grace_hit_is_served_even_past_the_predecessors_idle_window(
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
     clock.advance(timedelta(days=IDLE_DAYS, seconds=-2))  # rotate two seconds before it goes idle
-    await service.refresh(first.refresh_token)
+    await service.refresh(first.refresh_token, client_address=None)
 
     clock.advance(timedelta(seconds=3))  # now past the predecessor's idle window, inside the grace
-    grace = await service.refresh(first.refresh_token)
+    grace = await service.refresh(first.refresh_token, client_address=None)
 
     assert grace.refresh_token is None
     assert session_token_tenant(grace.access_token.get_secret_value()) == tenant.hex
@@ -1366,8 +1418,8 @@ async def test_two_concurrent_refreshes_of_one_token_yield_one_rotation(
     assert minted.refresh_token is not None
 
     both = await asyncio.gather(
-        service.refresh(minted.refresh_token),
-        service.refresh(minted.refresh_token),
+        service.refresh(minted.refresh_token, client_address=None),
+        service.refresh(minted.refresh_token, client_address=None),
         return_exceptions=True,
     )
 
@@ -1556,14 +1608,14 @@ async def test_a_reuse_and_a_concurrent_rotation_cannot_leave_a_live_token_behin
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
     assert second.refresh_token is not None
     clock.advance(timedelta(seconds=GRACE_SECONDS + 1))
     age_supersession(su, user, f"{GRACE_SECONDS + 1} seconds")  # now reuse, not a grace hit
 
     both = await asyncio.gather(
-        service.refresh(first.refresh_token),  # reuse: revokes the family
-        service.refresh(second.refresh_token),  # rotation: inserts a successor
+        service.refresh(first.refresh_token, client_address=None),  # reuse: revokes the family
+        service.refresh(second.refresh_token, client_address=None),  # rotation: inserts a successor
         return_exceptions=True,
     )
 
@@ -1603,7 +1655,7 @@ async def test_the_absolute_window_bounds_a_grace_hit_and_the_rotation_that_sets
     assert predecessor is not None
 
     set_absolute_deadline(su, user, "1 day", process_clock)
-    successor = await service.refresh(predecessor)
+    successor = await service.refresh(predecessor, client_address=None)
     assert successor.refresh_token is not None, "a day out rotates"
 
     # Nothing advances the grace: it is measured on the database's wall clock, so the
@@ -1621,7 +1673,7 @@ async def test_the_absolute_window_bounds_a_grace_hit_and_the_rotation_that_sets
         f"the predecessor must still be inside the grace or this half means nothing: {age}"
     )
     with pytest.raises(ApiError) as raced:
-        await service.refresh(predecessor)
+        await service.refresh(predecessor, client_address=None)
     assert raced.value.code == "auth.refresh_invalid"
     assert not any(row[1] for row in family_rows(su, minted.family_id)), (
         "a race is not theft, so the family survives"
@@ -1630,7 +1682,7 @@ async def test_the_absolute_window_bounds_a_grace_hit_and_the_rotation_that_sets
     # And the successor cannot rotate either.
     assert successor.refresh_token is not None
     with pytest.raises(ApiError) as too_late:
-        await service.refresh(successor.refresh_token)
+        await service.refresh(successor.refresh_token, client_address=None)
     assert too_late.value.code == "auth.refresh_invalid"
 
 
@@ -1800,7 +1852,7 @@ async def test_a_failed_second_revocation_leaves_the_first_one_rolled_back(
         )
     service._revoke_family = revoke  # type: ignore[method-assign]
     for who, token in (("first", one.refresh_token), ("second", two.refresh_token)):
-        rotated = await service.refresh(token)
+        rotated = await service.refresh(token, client_address=None)
         assert rotated.refresh_token is not None, f"the {who} credential still rotates"
 
 
@@ -2049,12 +2101,12 @@ async def test_reuse_past_the_absolute_window_still_revokes_the_family(
     user, tenant = plant_member(su)
     first = await service.start(user, tenant, auth_method="password")
     assert first.refresh_token is not None
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
     assert second.refresh_token is not None
 
     clock.advance(timedelta(days=ABSOLUTE_DAYS, seconds=1))  # past the login's own deadline
     with pytest.raises(ApiError) as refused:
-        await service.refresh(first.refresh_token)
+        await service.refresh(first.refresh_token, client_address=None)
 
     assert refused.value.code == "auth.refresh_invalid"
     assert all(row[1] for row in family_rows(su, first.family_id)), "the family is revoked"
@@ -2084,13 +2136,13 @@ async def test_refresh_is_refused_rather_than_minting_past_the_login_deadline(
 
     # A day of the login left: well clear of a 15-minute token, so it rotates.
     set_absolute_deadline(su, user, "1 day", process_clock)
-    rotated = await service.refresh(minted.refresh_token)
+    rotated = await service.refresh(minted.refresh_token, client_address=None)
     assert rotated.refresh_token is not None, "a day out is not the edge"
 
     # Ten minutes left: the token this would mint outlives the login by five.
     set_absolute_deadline(su, user, "10 minutes", process_clock)
     with pytest.raises(ApiError) as refused:
-        await service.refresh(rotated.refresh_token)
+        await service.refresh(rotated.refresh_token, client_address=None)
     assert refused.value.code == "auth.refresh_invalid"
 
 
@@ -2278,7 +2330,7 @@ async def test_refresh_rotates_and_reuse_outside_grace_revokes_family(
     other = await service.start(user, tenant, auth_method="password")
     bystander = plant_familyless_session(su, user, tenant)
     assert stolen.refresh_token is not None and other.refresh_token is not None
-    rotated = await service.refresh(stolen.refresh_token)
+    rotated = await service.refresh(stolen.refresh_token, client_address=None)
     assert rotated.refresh_token is not None and rotated.family_id == stolen.family_id
     assert family_sessions(su, stolen.family_id) == [False, False], "rotation revokes nothing"
     assert not any(row[1] for row in family_rows(su, stolen.family_id))
@@ -2286,7 +2338,7 @@ async def test_refresh_rotates_and_reuse_outside_grace_revokes_family(
     clock.advance(timedelta(seconds=GRACE_SECONDS + 1))
     age_supersession(su, user, f"{GRACE_SECONDS + 1} seconds")
     with pytest.raises(ApiError) as reused:
-        await service.refresh(stolen.refresh_token)
+        await service.refresh(stolen.refresh_token, client_address=None)
     assert reused.value.code == "auth.refresh_reused"
 
     assert all(row[1] for row in family_rows(su, stolen.family_id)), "every refresh token"
@@ -2294,12 +2346,14 @@ async def test_refresh_rotates_and_reuse_outside_grace_revokes_family(
     assert credential_revoked(su, rotated.access_token), "the rotation's access token"
     assert family_sessions(su, stolen.family_id) == [True, True]
     with pytest.raises(ApiError) as dead:
-        await service.refresh(rotated.refresh_token)
+        await service.refresh(rotated.refresh_token, client_address=None)
     assert dead.value.code == "auth.refresh_invalid"
 
     assert not credential_revoked(su, other.access_token), "another family is not this one"
     assert not hash_revoked(su, bystander), "a session of no family is not this one"
-    assert (await service.refresh(other.refresh_token)).refresh_token is not None
+    assert (
+        await service.refresh(other.refresh_token, client_address=None)
+    ).refresh_token is not None
 
 
 async def test_refresh_reuse_also_revokes_access_tokens_the_family_issued(
@@ -2328,10 +2382,12 @@ async def test_refresh_reuse_also_revokes_access_tokens_the_family_issued(
     other = await service.start(user, second_tenant, auth_method="password")
     theirs = await service.start(stranger, stranger_tenant, auth_method="password")
     assert login.refresh_token is not None
-    first = await service.refresh(login.refresh_token)
-    grace = await service.refresh(login.refresh_token)  # inside the grace: access token, no cookie
+    first = await service.refresh(login.refresh_token, client_address=None)
+    grace = await service.refresh(
+        login.refresh_token, client_address=None
+    )  # inside the grace: access token, no cookie
     assert first.refresh_token is not None and grace.refresh_token is None
-    second = await service.refresh(first.refresh_token)
+    second = await service.refresh(first.refresh_token, client_address=None)
     assert second.refresh_token is not None
     # An access token for the second tenant in the same family, minted by the real definer as
     # oaf_auth: the shape a tenant switch will produce (switchTenant itself is not built).
@@ -2354,7 +2410,9 @@ async def test_refresh_reuse_also_revokes_access_tokens_the_family_issued(
     clock.advance(timedelta(seconds=GRACE_SECONDS + 1))
     age_supersession(su, user, f"{GRACE_SECONDS + 1} seconds")
     with pytest.raises(ApiError) as reused:
-        await service.refresh(first.refresh_token)  # superseded by ``second``, outside the grace
+        await service.refresh(
+            first.refresh_token, client_address=None
+        )  # superseded by ``second``, outside the grace
     assert reused.value.code == "auth.refresh_reused"
 
     for which, token in zip(("login", "first", "grace", "second"), issued, strict=True):
@@ -2380,10 +2438,10 @@ async def test_second_grace_hit_revokes_family(
     login = await service.start(user, tenant, auth_method="password")
     other = await service.start(user, tenant, auth_method="password")
     assert login.refresh_token is not None and other.refresh_token is not None
-    successor = await service.refresh(login.refresh_token)
+    successor = await service.refresh(login.refresh_token, client_address=None)
     assert successor.refresh_token is not None
 
-    first_hit = await service.refresh(login.refresh_token)
+    first_hit = await service.refresh(login.refresh_token, client_address=None)
     assert first_hit.refresh_token is None, "a grace hit, not a rotation"
     assert not credential_revoked(su, first_hit.access_token)
     assert not any(row[1] for row in family_rows(su, login.family_id)), "the first hit is a race"
@@ -2392,14 +2450,14 @@ async def test_second_grace_hit_revokes_family(
         (bearer_hash(login.refresh_token.get_secret_value()),),
     ).fetchone() == (1,)
 
-    third = await service.refresh(successor.refresh_token)
+    third = await service.refresh(successor.refresh_token, client_address=None)
     assert third.refresh_token is not None
-    other_token_hit = await service.refresh(successor.refresh_token)
+    other_token_hit = await service.refresh(successor.refresh_token, client_address=None)
     assert other_token_hit.refresh_token is None, "per token: the successor's first hit is served"
     assert not any(row[1] for row in family_rows(su, login.family_id))
 
     with pytest.raises(ApiError) as reused:
-        await service.refresh(login.refresh_token)
+        await service.refresh(login.refresh_token, client_address=None)
     assert reused.value.code == "auth.refresh_reused"
 
     assert all(row[1] for row in family_rows(su, login.family_id)), "every refresh token"
@@ -2412,10 +2470,12 @@ async def test_second_grace_hit_revokes_family(
     ):
         assert credential_revoked(su, minted.access_token), which
     with pytest.raises(ApiError) as dead:
-        await service.refresh(third.refresh_token)
+        await service.refresh(third.refresh_token, client_address=None)
     assert dead.value.code == "auth.refresh_invalid"
     assert not credential_revoked(su, other.access_token), "another family"
-    assert (await service.refresh(other.refresh_token)).refresh_token is not None
+    assert (
+        await service.refresh(other.refresh_token, client_address=None)
+    ).refresh_token is not None
 
 
 async def test_logout_revokes_its_refresh_family_and_access_token(
@@ -2432,7 +2492,7 @@ async def test_logout_revokes_its_refresh_family_and_access_token(
     laptop = await service.start(user, tenant, auth_method="password")
     phone = await service.start(user, tenant, auth_method="password")
     assert laptop.refresh_token is not None and phone.refresh_token is not None
-    rotated = await service.refresh(laptop.refresh_token)
+    rotated = await service.refresh(laptop.refresh_token, client_address=None)
     assert rotated.refresh_token is not None
 
     app = create_auth_app(Settings(allowed_origins=[UI_ORIGIN]), sessions=service)
@@ -2458,7 +2518,9 @@ async def test_logout_revokes_its_refresh_family_and_access_token(
     assert credential_revoked(su, laptop.access_token), "and the one not presented"
     assert not credential_revoked(su, phone.access_token), "the other family"
     assert not any(row[1] for row in family_rows(su, phone.family_id))
-    assert (await service.refresh(phone.refresh_token)).refresh_token is not None
+    assert (
+        await service.refresh(phone.refresh_token, client_address=None)
+    ).refresh_token is not None
 
     # Different users: bo's bearer with ana's cookie. Both go; ana's remaining family does not.
     stranger, stranger_tenant = plant_member(su, "bo@example.com")
@@ -2530,7 +2592,7 @@ async def test_a_logout_and_a_family_revocation_racing_cannot_deadlock(
     user, tenant = plant_member(su)
     minted = await service.start(user, tenant, auth_method="password")
     assert minted.refresh_token is not None
-    rotated = await service.refresh(minted.refresh_token)
+    rotated = await service.refresh(minted.refresh_token, client_address=None)
     assert rotated.refresh_token is not None
 
     holder = psycopg.connect(install.url("oaf_auth", fresh_db))

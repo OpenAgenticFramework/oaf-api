@@ -1073,7 +1073,7 @@ class RealM01Harness:
     async def refresh(
         self, session: Session, *, access_token: SecretStr | None = None
     ) -> Refreshed:
-        minted = await self.sessions.refresh(session.refresh_token)
+        minted = await self.sessions.refresh(session.refresh_token, client_address=None)
         rotated = minted.refresh_token is not None
         refresh = minted.refresh_token if rotated else session.refresh_token
         assert refresh is not None
