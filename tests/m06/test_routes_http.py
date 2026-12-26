@@ -158,6 +158,7 @@ async def test_the_assistant_changes_examples_hosts_and_tools_in_one_patch(
 ) -> None:
     """OpenAgenticFramework#67: one ``PATCH`` that changes several fields is taken whole, and one
     field the draft does not have refuses it whole."""
+    harness.add_tool("oaf.lookup", 1)
     ctx = await harness.context("t1", "session", "builder")
     agent = await harness.service.create_agent(ctx, "A", None)
     assistant = ctx.model_copy(update={"credential": "run", "source": "assistant"})
