@@ -7,6 +7,7 @@ The tests the ticket names (oaf-api#291), plus the controls each one needs to me
 """
 
 import uuid
+from collections.abc import Awaitable
 
 import pytest
 from oaf_kernel.context import TenantContext
@@ -16,7 +17,7 @@ from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
-from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
+from oaf_api.m06_agents.types import Agent, AgentDraftChange, AgentModelChoice, EngineChoice
 from tests.m06.harness import (
     MINIMAL,
     STUB_MODEL,
@@ -349,6 +350,41 @@ async def test_a_listed_row_that_cannot_be_compared_does_not_refuse_the_page(
 
     page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
     assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
+
+
+async def test_a_live_version_that_cannot_be_compared_never_refuses_a_read_or_a_write(
+    harness: RealAgentsHarness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """oaf-api#134: a live version that validates but cannot be compared (its ``git`` setting is
+    not an object) answers ``unpublished_changes`` true, with a warning, from ``getAgent``,
+    ``updateAgentDraft`` and ``rollbackAgent`` as from ``listAgents``. The control: before the row
+    is damaged the same read answers false."""
+    ctx, agent_id = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, agent_id)
+    await harness.service.publish_agent(ctx, agent_id, agent.revision)
+    assert (await harness.service.get_agent(ctx, agent_id)).unpublished_changes is False
+    harness.su.execute("SET session_replication_role = replica")
+    harness.su.execute(
+        "UPDATE m06_agents.agent_versions SET definition = jsonb_set(definition, "
+        "'{engine_settings,git}', 'true'::jsonb, true) WHERE agent_id = %s",
+        (to_uuid(agent_id, "agt"),),
+    )
+    harness.su.execute("SET session_replication_role = DEFAULT")
+
+    async def warned(call: Awaitable[Agent]) -> Agent:
+        caplog.clear()
+        answered = await call
+        assert answered.unpublished_changes is True
+        assert "unpublished_changes not computed" in caplog.text
+        return answered
+
+    opened = await warned(harness.service.get_agent(ctx, agent_id))
+    await warned(
+        harness.service.update_agent_draft(
+            ctx, agent_id, opened.revision, AgentDraftChange(prompt="Changed")
+        )
+    )
+    await warned(harness.service.rollback_agent(ctx, agent_id, 1))
 
 
 async def test_a_live_version_that_does_not_validate_shows_unpublished_changes(
