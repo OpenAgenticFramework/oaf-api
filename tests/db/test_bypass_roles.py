@@ -166,6 +166,7 @@ def test_another_repositorys_narrow_reads_are_owed_only_once_its_revision_has_ru
     reads = _external_reads(module)
     assert {role for role, _ in reads} >= {"oaf_purge"}, reads
     superuser.execute(f"CREATE SCHEMA IF NOT EXISTS {module} AUTHORIZATION oaf_owner")
+    superuser.execute("SET ROLE oaf_owner")
     superuser.execute(f"CREATE TABLE {module}.alembic_version (version_num varchar(32))")
     superuser.execute(f"INSERT INTO {module}.alembic_version VALUES ('{before}')")
     columns: dict[str, set[str]] = {}
