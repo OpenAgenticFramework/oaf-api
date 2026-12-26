@@ -21,7 +21,9 @@ never stored.
   and ``USAGE`` on that schema for the migrate login and the API login, which declare and use its
   types. An install from before it gets both from a plain run (``_extensions_upgrade``). The
   extension is put in ``template1`` as well where the administrator may, for the maintenance
-  login's scratch databases (``ensure_template_extension``).
+  login's scratch databases (``ensure_template_extension``). ``CREATE EXTENSION`` records the
+  version the database image carries that day, so every run also brings the recorded version up to
+  the image's (``reconcile_vector_version``).
 
 A managed admin is not a superuser, so the session sets ``createrole_self_grant = 'set,
 inherit'``: Postgres 16 then lets it act as each role it creates, which ``CREATE DATABASE ...
@@ -93,6 +95,9 @@ class BootstrapResult:
     roles: tuple[str, ...] = ()
     password_files: dict[str, Path] = field(default_factory=dict)
     resumed: bool = False
+    #: What this run did, or could not do, to the ``vector`` extension's version; None when the
+    #: install and the database image already agree.
+    vector_note: str | None = None
 
 
 def roster(phase: int = CURRENT_PHASE) -> tuple[RolePin, ...]:
@@ -189,6 +194,62 @@ def ensure_template_extension(superuser_url: str) -> bool:
     except psycopg.Error:
         return False
     return True
+
+
+def reconcile_vector_version(superuser_url: str, secrets_dir: Path, database: str) -> str | None:
+    """Bring the installed ``vector`` extension to the version the database image carries.
+
+    A newer image replaces the shared library and ships the upgrade scripts, and the catalogue
+    keeps the old version's definitions until somebody asks (oaf-api#163). Every start asks here.
+    ``ALTER EXTENSION`` needs the extension's owner or a superuser, so it runs as the
+    administrator. The versions are read as ``oaf_owner``, as ``_verify`` reads the rest: a managed
+    administrator may not connect to this database, and it is only needed when they differ.
+
+    Returns None when they agree, and otherwise one line for the operator. A failure is a line
+    too, not an error: an install whose extension is behind its image worked before this ran and
+    works after it failed, so it is not a reason to refuse a start. The same holds for an image
+    *older* than the recorded version. pgvector ships no downgrade, so the install keeps the
+    version it has, and the line says which image it needs.
+    """
+    owner = psycopg.conninfo.make_conninfo(
+        superuser_url,
+        dbname=database,
+        user=OWNER,
+        password=(secrets_dir / f"{OWNER}.password").read_text(),
+    )
+    with psycopg.connect(owner, autocommit=True) as conn:
+        row = conn.execute(
+            "SELECT e.extversion, a.default_version, EXISTS ("
+            "SELECT 1 FROM pg_extension_update_paths('vector') p "
+            "WHERE p.source = e.extversion AND p.target = a.default_version "
+            "AND p.path IS NOT NULL) "
+            "FROM pg_extension e LEFT JOIN pg_available_extensions a ON a.name = e.extname "
+            "WHERE e.extname = 'vector'"
+        ).fetchone()
+    if row is None or row[0] == row[1]:
+        return None
+    installed, carried, reachable = row
+    if not reachable:
+        return (
+            f"{database} uses pgvector {installed} and the database image carries "
+            f"{carried or 'none'}, with no upgrade from one to the other; the image is probably "
+            f"older than the data. {installed} is kept. Run a database image that carries "
+            f"pgvector {installed} or later"
+        )
+    target = psycopg.conninfo.make_conninfo(superuser_url, dbname=database)
+    try:
+        with psycopg.connect(target, autocommit=True) as conn:
+            # Bounded: a session holding one of the extension's objects delays a start by this
+            # much and no more, and the next start tries again.
+            conn.execute("SET lock_timeout = '30s'")
+            conn.execute("ALTER EXTENSION vector UPDATE")
+    except psycopg.Error as failed:
+        return (
+            f"could not update pgvector in {database} from {installed} to {carried} "
+            f"({type(failed).__name__}); {installed} is kept. Run `ALTER EXTENSION vector UPDATE` "
+            f"in {database} as the extension's owner or a superuser"
+        )
+    return f"pgvector in {database} updated from {installed} to {carried}"
 
 
 def revoke_admin_self_grants(conn: psycopg.Connection, names: Sequence[str]) -> list[str]:
@@ -962,7 +1023,8 @@ def bootstrap(
     """Create the roster, the database and the password files; print ``oaf_maint``'s password.
 
     On an empty cluster it installs. On a complete install (``verify`` finds nothing) it changes
-    nothing and returns ``created=False``. Anything in between is a partial install: refused with
+    nothing but the ``vector`` extension's version, when the database image carries a newer one,
+    and returns ``created=False``. Anything in between is a partial install: refused with
     every missing piece named, unless ``resume`` is set, in which case the missing pieces are
     created and the result verified. The known prior states are finished without ``resume``, alone
     or together: an install from before ``oaf_sweeper`` became a login
@@ -997,7 +1059,11 @@ def bootstrap(
         if not fresh:
             findings = _verify(superuser_url, secrets_dir, database, phase)
             if not findings:
-                return BootstrapResult(database=database, created=False)
+                return BootstrapResult(
+                    database=database,
+                    created=False,
+                    vector_note=reconcile_vector_version(superuser_url, secrets_dir, database),
+                )
             if not resume:
                 # The known prior states a plain run finishes on its own, alone or together.
                 rest, extensions = _extensions_upgrade(findings, database)
@@ -1033,6 +1099,9 @@ def bootstrap(
             )
         # Checked on every run, a first one included, while still holding the lock.
         findings = _verify(superuser_url, secrets_dir, database, phase)
+        vector_note = (
+            None if findings else reconcile_vector_version(superuser_url, secrets_dir, database)
+        )
     if findings:
         raise BootstrapError(
             "bootstrap finished but the install is still incomplete:\n  " + "\n  ".join(findings)
@@ -1043,6 +1112,7 @@ def bootstrap(
         roles=tuple(names),
         password_files=dict(files),
         resumed=not fresh,
+        vector_note=vector_note,
     )
 
 
@@ -1079,10 +1149,12 @@ def main(argv: Sequence[str]) -> int:
             file=sys.stderr,
         )
         return 1
+    if result.vector_note is not None:
+        print(f"oaf-migrate bootstrap: {result.vector_note}", file=sys.stderr)
     if not result.created:
         print(
-            f"oaf-migrate bootstrap: {result.database} is already bootstrapped and complete; "
-            "nothing changed"
+            f"oaf-migrate bootstrap: {result.database} is already bootstrapped and complete"
+            + ("; nothing changed" if result.vector_note is None else "")
         )
     elif result.resumed:
         print(f"oaf-migrate bootstrap: {result.database} resumed; the install is complete")

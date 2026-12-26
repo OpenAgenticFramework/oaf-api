@@ -19,7 +19,15 @@ import pytest
 from oaf_kernel.db.migrate import upgrade
 from psycopg import sql
 
-from oaf_api.db.bootstrap import BootstrapError, bootstrap, roster, scram_verifier, verify
+from oaf_api.db.bootstrap import (
+    ADMIN_URL_ENV,
+    BootstrapError,
+    bootstrap,
+    main,
+    roster,
+    scram_verifier,
+    verify,
+)
 from oaf_api.db.guard.check import check, migrate_hook
 from oaf_api.db.guard.manifest import (
     CURRENT_PHASE,
@@ -676,6 +684,111 @@ def test_plain_bootstrap_adds_the_vector_extension_to_an_install_from_before_it(
     assert verify(ADMIN_URL, secrets, database="t5_vector") == []
     with admin() as c:
         c.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier("t5_vector")))
+
+
+def _vector_version(database: str) -> tuple[str, str]:
+    """The version ``database`` records, and the one the cluster's image carries."""
+    with admin(database) as c:
+        row = c.execute(
+            "SELECT e.extversion, a.default_version FROM pg_extension e "
+            "JOIN pg_available_extensions a ON a.name = e.extname WHERE e.extname = 'vector'"
+        ).fetchone()
+    assert row is not None
+    return row
+
+
+def _back_to_vector_0_7_4(database: str) -> None:
+    """The extension as 0.7.4 left it: what the ``0.7.4--0.8.0`` script adds taken out again, and
+    the recorded version set back. pgvector ships one full script, so an older version cannot be
+    created directly."""
+    with admin(database) as c:
+        for kind in ("integer", "real", "double precision", "numeric"):
+            function = f"array_to_sparsevec({kind}[], integer, boolean)"
+            for thing in (f"CAST ({kind}[] AS sparsevec)", f"FUNCTION {function}"):
+                c.execute(f"ALTER EXTENSION vector DROP {thing}")  # type: ignore[arg-type]
+                c.execute(f"DROP {thing}")  # type: ignore[arg-type]
+        c.execute("UPDATE pg_extension SET extversion = '0.7.4' WHERE extname = 'vector'")
+
+
+def test_every_start_brings_the_extension_to_the_images_version(
+    bare_cluster: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """oaf-api#163: a newer database image leaves the catalogue at the version the first bootstrap
+    recorded. The plain run every start makes updates it, on an install that is otherwise complete,
+    and says so; the start after that has nothing to do and says nothing."""
+    secrets, name = tmp_path / "s", "t5_vector"
+    bootstrap(ADMIN_URL, secrets, database=name, operator_out=io.StringIO())
+    _back_to_vector_0_7_4(name)
+    installed, carried = _vector_version(name)
+    assert installed == "0.7.4" != carried
+    monkeypatch.setenv(ADMIN_URL_ENV, ADMIN_URL)
+    argv = ["--secrets-dir", str(secrets), "--database", name]
+    capsys.readouterr()
+    assert main(argv) == 0
+    assert f"pgvector in {name} updated from 0.7.4 to {carried}" in capsys.readouterr().err
+    assert _vector_version(name) == (carried, carried)
+    with admin(name) as c:  # the script really ran: what 0.8.0 added is there and works
+        assert c.execute("SELECT (ARRAY[1, 0, 2]::int[])::sparsevec::text").fetchone() == (
+            "{1:1,3:2}/3",
+        )
+    assert main(argv) == 0
+    assert capsys.readouterr().err == ""
+    assert verify(ADMIN_URL, secrets, database=name) == []
+    with admin() as c:
+        c.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def test_an_image_older_than_the_recorded_version_starts_and_says_so(
+    bare_cluster: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """There is no downgrade, so the install keeps the version it has. The start succeeds, as it
+    did before anything looked, and one line names both versions and the image it needs."""
+    secrets, name = tmp_path / "s", "t5_vector"
+    bootstrap(ADMIN_URL, secrets, database=name, operator_out=io.StringIO())
+    with admin(name) as c:
+        c.execute("UPDATE pg_extension SET extversion = '99.0.0' WHERE extname = 'vector'")
+    _, carried = _vector_version(name)
+    monkeypatch.setenv(ADMIN_URL_ENV, ADMIN_URL)
+    capsys.readouterr()
+    assert main(["--secrets-dir", str(secrets), "--database", name]) == 0
+    err = capsys.readouterr().err
+    assert f"uses pgvector 99.0.0 and the database image carries {carried}" in err
+    assert len(err.splitlines()) == 1 and "Traceback" not in err, err
+    assert _vector_version(name) == ("99.0.0", carried)
+    with admin() as c:
+        c.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def test_a_managed_admin_that_may_not_update_the_extension_says_what_to_run(
+    bare_cluster: None, tmp_path: Path
+) -> None:
+    """The administrator of a managed host is no superuser and may not own the extension. The
+    start succeeds and names the one statement to run."""
+    with admin() as c:
+        c.execute(
+            "CREATE ROLE t5_doadmin LOGIN PASSWORD 't5-doadmin-pw' NOSUPERUSER CREATEROLE "
+            "CREATEDB REPLICATION BYPASSRLS"
+        )
+    offer_vector_to_managed_admin()
+    admin_url = url_for("t5_doadmin", "t5-doadmin-pw", "postgres")
+    secrets, name = tmp_path / "s", "t5_vector"
+    bootstrap(admin_url, secrets, database=name, operator_out=io.StringIO())
+    # Nothing to update, nothing said: this administrator cannot even connect to the database.
+    assert bootstrap(admin_url, secrets, database=name).vector_note is None
+    _back_to_vector_0_7_4(name)
+    result = bootstrap(admin_url, secrets, database=name, operator_out=io.StringIO())
+    assert not result.created
+    assert result.vector_note is not None
+    assert "`ALTER EXTENSION vector UPDATE`" in result.vector_note
+    assert _vector_version(name)[0] == "0.7.4"
+    with admin() as c:
+        c.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
 def test_a_managed_admin_that_cannot_add_the_extension_says_what_to_run(
