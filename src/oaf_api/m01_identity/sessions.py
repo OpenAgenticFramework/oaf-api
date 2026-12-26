@@ -572,12 +572,15 @@ class SessionService:
         "FROM m01_identity.refresh_tokens WHERE hash = ANY(:hashes) ORDER BY lock_key"
     )
 
-    async def refresh(self, presented: SecretStr) -> MintedSession:
+    async def refresh(self, presented: SecretStr, *, client_address: str | None) -> MintedSession:
         """Rotate the presented refresh token and mint an access token for its family's tenant.
 
         ADR 0009 point 2, and the 2026-10-31 amendment point 3: **the cookie alone authenticates
         this.** Any ``Authorization`` header sent with it is neither read nor checked — which is why
         this method takes no access token at all, rather than taking one and ignoring it.
+
+        ``client_address`` is recorded on a grace hit and decides nothing. ``None`` is a client
+        whose address is not known, and is logged as that.
 
         The first reuse of a superseded token inside the grace returns an access token and **no**
         cookie; a second presentation of that token inside the grace, or any reuse outside it,
@@ -654,7 +657,7 @@ class SessionService:
                         # revoke: two tabs racing is not theft, and nothing is issued either way.
                         refusal = "auth.refresh_invalid"
                     else:
-                        return await self._grace_hit(conn, row)
+                        return await self._grace_hit(conn, row, client_address)
                 # Falls out of the block, which commits any revocation and count above. The refusal
                 # is raised below, outside the transaction, so it cannot roll either back.
             elif row.idle_expired or row.absolute_expired:
@@ -723,7 +726,9 @@ class SessionService:
         )
         return MintedSession(access, expires_at, successor, row.family_id)
 
-    async def _grace_hit(self, conn: AsyncConnection, row: Row[Any]) -> MintedSession:
+    async def _grace_hit(
+        self, conn: AsyncConnection, row: Row[Any], client_address: str | None
+    ) -> MintedSession:
         """A superseded token presented inside the grace (ADR 0009 point 2's reuse detection).
 
         This stays inside the reading transaction, so the counters and the minted token commit or
@@ -740,9 +745,10 @@ class SessionService:
         # takes this access token with it, because it carries the family too.
         await self._count_grace_hit(conn)
         logger.warning(
-            "refresh grace hit: family=%s user=%s",
+            "refresh grace hit: family=%s user=%s client=%s",
             row.family_id,
             row.user_id,
+            client_address or "unknown",
         )
         access, expires_at = await self._mint_access(conn, row, row.last_tenant_id)
         return MintedSession(access, expires_at, None, row.family_id)

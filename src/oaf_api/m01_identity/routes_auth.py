@@ -24,6 +24,7 @@ unrecorded origin instead of ``auth.origin_refused``.
 import ipaddress
 import logging
 import re
+from collections.abc import Callable
 from typing import Annotated, Literal
 from urllib.parse import SplitResult, urlsplit
 
@@ -48,6 +49,8 @@ from oaf_api.m01_identity.two_factor import CODE_MAX, TwoFactorService
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
+
+ClientAddress = Callable[[Request], str | None]
 
 
 class MembershipRef(BaseModel):
@@ -749,7 +752,8 @@ async def refresh_session(request: Request, response: Response, service: Session
     """
     attributes = await _guard(request, service, "refreshSession")
     presented = _presented_cookie(request, attributes)
-    minted = await service.refresh(presented)
+    client_of: ClientAddress = request.app.state.client_address
+    minted = await service.refresh(presented, client_address=client_of(request))
     _set_cookie(response, minted, attributes)
     return _token(minted)
 
@@ -859,13 +863,16 @@ def install_auth_routes(
     app: FastAPI,
     *,
     sessions: SessionService,
+    client_address: ClientAddress,
     accounts: AccountService | None = None,
     two_factor: TwoFactorService | None = None,
 ) -> None:
     """Wire the ``/v1/auth/*`` routes onto ``app``. Without ``accounts`` (or ``two_factor``) the
     routes needing it answer ``platform.unavailable``; the † guard still runs first on those that
-    carry it."""
+    carry it. ``client_address`` answers who a request came from, or ``None`` when that is not
+    known; it has no default, so a process cannot leave it out unnoticed."""
     app.state.sessions = sessions
+    app.state.client_address = client_address
     app.state.accounts = accounts
     app.state.two_factor = two_factor
     app.include_router(router)

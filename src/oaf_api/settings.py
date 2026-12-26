@@ -162,6 +162,8 @@ class Settings(BaseSettings):
     # ``platform_service_names_extra`` above. ``trusted_proxy_networks`` parses it, and an entry
     # that is not a network refuses the start rather than being dropped -- a typo'd CIDR that
     # parses to nothing would leave the operator believing the feature is on.
+    # ``oaf-auth`` reads it too, for the client address it logs on a refresh grace hit: there it
+    # must name the network the gateway calls from, and while it is empty the log says ``unknown``.
     trusted_proxies: str = ""
     version: str = Field(default_factory=lambda: package_version("oaf-api"))
     # The platform publisher's root (M05 R15, Gaps 5; oaf-api#41): pinned by default with ``oaf``

@@ -109,3 +109,18 @@ def client_address(request: _HasHeaders, trusted: TrustedNetworks) -> str:
         if not _trusted(address, trusted):
             return address
     return peer
+
+
+def forwarded_client(request: _HasHeaders, trusted: TrustedNetworks) -> str | None:
+    """The client a trusted proxy named, or ``None`` when nobody did.
+
+    For a process only ever reached through a proxy (``oaf-auth``, behind the gateway), and for a
+    record rather than a limit. ``client_address`` always answers something to count under, so
+    where it cannot tell it answers the proxy's own address; in a log that would read as the
+    client. So an address counts here only when a trusted peer forwarded it and it is not itself a
+    trusted proxy's."""
+    peer = request.client.host if request.client is not None else None
+    if peer is None or not _trusted(peer, trusted):
+        return None
+    address = client_address(request, trusted)
+    return None if _trusted(address, trusted) else address

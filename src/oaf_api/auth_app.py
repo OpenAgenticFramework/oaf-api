@@ -84,10 +84,11 @@ from oaf_api.m01_identity.sessions import SessionService
 from oaf_api.m01_identity.totp import SeedStore
 from oaf_api.m01_identity.two_factor import TwoFactorService
 from oaf_api.m02_tenancy.service import PostgresTenancy
+from oaf_api.m12_outside_doors.client_address import forwarded_client
 from oaf_api.m13_observability.telemetry import start_telemetry
 from oaf_api.scheduler.jobs import sealed_seed_report_schedule
 from oaf_api.scheduler.loop import advisory_lock, run_forever
-from oaf_api.settings import Settings
+from oaf_api.settings import Settings, trusted_proxy_networks
 
 logger = logging.getLogger(__name__)
 
@@ -382,7 +383,16 @@ def create_auth_app(
     app.router.lifespan_context = lifespan
     app.state.settings = settings
     install_error_handler(app)
-    install_auth_routes(app, sessions=sessions, accounts=accounts, two_factor=two_factor)
+    # Every request here comes through the gateway, so the peer is never the client. Only an address
+    # the gateway forwarded counts, and only when OAF_TRUSTED_PROXIES names the gateway's network.
+    proxies = trusted_proxy_networks(settings)
+    install_auth_routes(
+        app,
+        sessions=sessions,
+        client_address=lambda request: forwarded_client(request, proxies),
+        accounts=accounts,
+        two_factor=two_factor,
+    )
     install_two_factor_routes(app, two_factor=two_factor)
     install_oidc_routes(app, redirect_logins=redirect_logins)
     app.include_router(health.router)
