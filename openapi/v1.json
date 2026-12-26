@@ -2648,6 +2648,42 @@
         "title": "AppendedRunEvents",
         "type": "object"
       },
+      "ApprovalCall": {
+        "additionalProperties": false,
+        "description": "The call a ``tool_approval`` gates, as its approver reads it (OpenAgenticFramework#27).\n\n``arguments`` is canonical JSON **text**, the text ``args_digest`` is the SHA-256 of, and not\nan object: a reader that parses JSON numbers as doubles would show a long id with its last\ndigits changed, and the approver would then approve a call other than the one they read. A\nclient that lays the arguments out field by field falls back to this text whenever its own\nserialisation of what it parsed is not this text.\n\n``masked`` is true when a platform credential in the arguments was replaced by ``[secret]``.\nOnly then may ``arguments`` not hash to ``args_digest``.",
+        "properties": {
+          "args_digest": {
+            "title": "Args Digest",
+            "type": "string"
+          },
+          "arguments": {
+            "title": "Arguments",
+            "type": "string"
+          },
+          "masked": {
+            "default": false,
+            "title": "Masked",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "minimum": 1.0,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "tool_id": {
+            "title": "Tool Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_id",
+          "schema_version",
+          "arguments",
+          "args_digest"
+        ],
+        "title": "ApprovalCall",
+        "type": "object"
+      },
       "ApprovePublisherRequest": {
         "additionalProperties": false,
         "properties": {
@@ -12175,7 +12211,7 @@
       },
       "PendingAction": {
         "additionalProperties": false,
-        "description": "Every section 1 ``pending_actions`` column, under the same names, but the tenant, plus\n``tool_id``.\n\n``tool_id`` (oaf-orchestrator#76) is not a column: it is the ``tool_id`` of the ledger entry\n``ledger_key`` names, so a client can build a ``tool_approval``'s or an ``unknown_outcome``'s\nsubject in its reader's language; ``subject`` stays the English sentence for clients that do\nnot localize. None for every other kind. It defaults to None so a producer on an earlier\nkernel, which does not send it, still validates (an additive field, ADR 0021 point 8).",
+        "description": "Every section 1 ``pending_actions`` column, under the same names, but the tenant, plus\n``tool_id``.\n\n``tool_id`` (oaf-orchestrator#76) is not a column: it is the ``tool_id`` of the ledger entry\n``ledger_key`` names, so a client can build a ``tool_approval``'s or an ``unknown_outcome``'s\nsubject in its reader's language; ``subject`` stays the English sentence for clients that do\nnot localize. None for every other kind. It defaults to None so a producer on an earlier\nkernel, which does not send it, still validates (an additive field, ADR 0021 point 8).\n\n``proposed_call`` (OpenAgenticFramework#27) is the call a ``tool_approval`` gates, read from\nthe same ledger entry while its approval is unused. The arguments are the run's *data*, so it\nis served only by ``get_pending_action`` and an answer, and only to a ``session``, ``api_key``\nor ``delegation``, which may read the same arguments in the run's events. It is None for an\n``approval_link`` (which may not read events), for a ``run``, in a list, for a summary-only\nrun (which stores no call), and when the stored call does not hash to the approved digest.\nLeft out when None, because this model forbids unknown fields and an older reader would\nrefuse it.",
         "properties": {
           "answered_at": {
             "anyOf": [
@@ -12375,6 +12411,16 @@
               }
             ],
             "title": "Ledger Key"
+          },
+          "proposed_call": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalCall"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "run_id": {
             "anyOf": [
