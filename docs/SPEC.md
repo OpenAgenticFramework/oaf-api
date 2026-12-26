@@ -70,7 +70,7 @@ One image, several entry points (architecture section 1; plan tasks named).
 | Event worker | `oaf-worker` | `oaf_worker` | reads module outboxes through reader definers, runs event jobs under `job` credentials; phase 5 webhook deliveries | P1-19b, P5-1b |
 | Scheduled jobs | `oaf-sweeper` | `oaf_sweeper` (**pending decision D1**, glue#42; option B uses `oaf_worker`) | grace-end purge, key worker, master-rotation check, rate-limit sweep | P1-39 |
 | Migrate step | `oaf-migrate` (from `oaf-kernel`; hooks `bootstrap`, `guard` in this package) | `oaf_owner` | bootstrap roles, run each module's migrations under an advisory lock, then the guard; refuses to start on a finding | P1-5 |
-| Operator commands | `oaf-admin` | `oaf_maint` (held by the operator; no service can read it) | `first-boot`, `setup-link`, `backup`, `restore`, `restore-drill`, `upgrade-check`, `upgrade`, `rollback` | P1-26 |
+| Operator commands | `oaf-admin` | `oaf_maint` (held by the operator; no service can read it) | `first-boot`, `setup-link`, `set-origins`, `backup`, `restore`, `restore-drill`, `upgrade-check`, `upgrade`, `rollback` | P1-26 |
 | M3 key worker | `KeyWorker.run_once`, from this image (started every 60 s by the scheduler of P1-39) | `oaf_vault_service` (no `BYPASSRLS`, owns nothing, `EXECUTE` only on the sign-up key definers) | creates a signed-up tenant's key from the durable `create_tenant_key` job | P1-18 |
 | File maintenance | `oaf-files-maintenance` | `oaf_files` | M18 tenant purge, installation sweep | P2-1c |
 | App runtime | `oaf-app-runtime start --bundle … --root-fingerprint …` | as the API | one tenant from one signed bundle; `OAF_MODE=app_runtime` mounts no builder routes | P5-7c |
@@ -428,7 +428,7 @@ operation (ADR 0009).
   `getPublicOrigins`, `setPublicOrigins`, `getInstallationVersion`, `listMaintenanceRecords`,
   `getMaintenanceRecord`, `getLastUpgradeCheck` (decision D2 answered A on 2026-11-04: the last
   check's result is readable, the upgrade and the rollback stay commands).
-- Commands: `oaf-admin first-boot | setup-link | backup | restore | restore-drill | upgrade-check | upgrade | rollback`.
+- Commands: `oaf-admin first-boot | setup-link | set-origins | backup | restore | restore-drill | upgrade-check | upgrade | rollback`.
 
 **M18 Files & artifacts** — [contract](https://github.com/OpenAgenticFramework/OpenAgenticFramework/blob/main/docs/architecture/contracts/M18-files.md)
 - Internal: `store_file`, `create_file`, `get_file`, `open_file`, `list_files`, `delete_file`,

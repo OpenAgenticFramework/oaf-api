@@ -36,7 +36,10 @@ theirs to record, and the derived rule can only agree with them.
 """
 
 import re
+from collections.abc import Sequence
 from typing import Literal
+
+from oaf_kernel.errors import ApiError
 
 # One origin, unanchored. The same text, character for character, as ``ORIGIN`` in
 # ``m17_setup/migrations/versions/0001_setup.py``.
@@ -63,6 +66,22 @@ def is_origin(value: str) -> bool:
     by them.
     """
     return len(value) <= MAX_ORIGIN_LENGTH and _ORIGIN.fullmatch(value) is not None
+
+
+def check_origins(api_public_origin: str, ui_origins: Sequence[str]) -> None:
+    """Refuse a pair this installation will not record, with the code its caller reports.
+
+    One check for every writer: the setup screen, the operator's settings and
+    ``oaf-admin set-origins``.
+    """
+    if len(ui_origins) > MAX_UI_ORIGINS:
+        raise ApiError(
+            "request.validation",
+            status=400,
+            details={"field": "ui_origins", "max": MAX_UI_ORIGINS},
+        )
+    if not all(is_origin(value) for value in (api_public_origin, *ui_origins)):
+        raise ApiError("setup.origin_invalid", status=400)
 
 
 def _host(origin: str) -> str:
