@@ -112,10 +112,10 @@ async def set_origins(conninfo: str, *, api: str, uis: Sequence[str], out: TextI
     print(f"UI addresses: {', '.join(before['ui_origins'])} -> {', '.join(uis)}", file=out)
     for warning in warnings_for(api, list(uis)):
         print(f"warning: {_WARNINGS[warning]}", file=out)
-    # The sign-in service and the links in files and messages read these, not the record.
-    print(
-        "Set the same addresses in the install's .env, then run `docker compose up -d`:", file=out
-    )
+    # Every sign-in check reads the record. File links, approval messages and webhook addresses
+    # are still built from the environment.
+    print("Sign-in uses the new addresses now. File, message and webhook links need them", file=out)
+    print("in the install's .env too. Set these, then run `docker compose up -d`:", file=out)
     print(f"  OAF_API_PUBLIC_ORIGIN={api}", file=out)
     print(f"  OAF_ALLOWED_ORIGINS={json.dumps(list(uis))}", file=out)
 

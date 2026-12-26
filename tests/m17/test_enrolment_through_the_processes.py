@@ -99,6 +99,10 @@ class Deployment:
             (hashlib.sha256(AUTH_TOKEN.encode()).hexdigest(),),
         )
         h.su.commit()
+        # Compose gives both processes the same address, and ``createFirstAdmin`` records the
+        # API's: oaf-auth reads the plain-HTTP decision from that record (ADR 0009 point 11). The
+        # default is the loopback one, which keeps the cookie ``Secure``.
+        origin = {} if api_public_origin is None else {"api_public_origin": api_public_origin}
         api_settings = Settings(
             env="dev",
             database_url=SecretStr(h.install.url("oaf_app", h.database)),
@@ -107,6 +111,7 @@ class Deployment:
             notify_password_file=secrets / "oaf_notify.password",
             allowed_origins=[UI_ORIGIN],
             auth_url="http://auth.internal",
+            **origin,
         )
         self.api = create_app(api_settings)
         self.internal = create_internal_app(api_settings)
@@ -123,9 +128,7 @@ class Deployment:
             service_token_file=token_file,
             api_internal_url="http://api-internal.internal:9000",
             allowed_origins=[UI_ORIGIN],
-            # oaf-auth reads the plain-HTTP decision from this (ADR 0009 point 11); the default is
-            # the loopback one, which keeps the cookie ``Secure``.
-            **({} if api_public_origin is None else {"api_public_origin": api_public_origin}),
+            **origin,
         )
         self.auth = create_auth_app(
             auth_settings, internal_transport=httpx.ASGITransport(app=_Process(self.internal))
