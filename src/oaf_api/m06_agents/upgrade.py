@@ -14,6 +14,8 @@ deleted one's never run again -- each of these is checked against the ``Platform
 * every **built-in** tool pin (``package`` is ``None``) is in ``target.tools`` as
   ``(tool_id, schema_version)``. A packaged pin is the tenant's own package, which an upgrade does
   not ship or remove, so the release has nothing to say about it (M08's rule, the same).
+  A pin the tenant imported itself, from an MCP server or an OpenAPI document, is the same: it is
+  looked for among that tenant's own versions (M5's ``imported_versions``, oaf-api#193).
 
 An agent pins no workflow node kind, so ``node_kind`` is never reported here: node kinds are M08's.
 
@@ -22,6 +24,7 @@ kernel's ``maintenance_transaction``. ``oaf_maint`` is ``BYPASSRLS`` and a membe
 owner, so it reads every tenant's rows without a definer; nothing here writes.
 """
 
+from collections.abc import Set
 from typing import Literal
 
 from oaf_kernel.contracts.m06_agents import CompatibilityProblem, FrozenAgent, PlatformRelease
@@ -30,14 +33,22 @@ from oaf_kernel.ids import from_uuid
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from oaf_api.m05_tools.imported_versions import imported_versions
+
 SCHEMA = "m06_agents"
 
 
 def problems_of(
-    agent_id: str, version: int, tenant_id: str, frozen: FrozenAgent, target: PlatformRelease
+    agent_id: str,
+    version: int,
+    tenant_id: str,
+    frozen: FrozenAgent,
+    target: PlatformRelease,
+    imported: Set[tuple[str, int]],
 ) -> list[CompatibilityProblem]:
     """What one published version pins that ``target`` does not provide, without duplicates, in
-    the order found: the engine first, then the tools in pin order."""
+    the order found: the engine first, then the tools in pin order. ``imported`` is the tool
+    versions this tenant imported itself."""
     found: list[CompatibilityProblem] = []
     seen: set[tuple[str, str]] = set()
 
@@ -55,7 +66,8 @@ def problems_of(
         add("engine", f"{frozen.engine_id}@{frozen.engine_version}")
     for tool in frozen.tools:
         pin = tool.pin
-        if pin.package is None and (pin.tool_id, pin.schema_version) not in target.tools:
+        key = (pin.tool_id, pin.schema_version)
+        if pin.package is None and key not in target.tools and key not in imported:
             add("tool", f"{pin.tool_id}@{pin.schema_version}")
     return found
 
@@ -80,6 +92,7 @@ class AgentUpgradeCheck:
     ) -> list[CompatibilityProblem]:
         async with maintenance_transaction(self._engine) as conn:
             rows = list(await conn.execute(_VERSIONS))
+            imported = await imported_versions(conn)
         problems: list[CompatibilityProblem] = []
         for row in rows:
             problems.extend(
@@ -89,6 +102,7 @@ class AgentUpgradeCheck:
                     from_uuid(row.tenant_id, "ten"),
                     FrozenAgent.model_validate(row.definition),
                     target,
+                    imported.get(row.tenant_id, frozenset()),
                 )
             )
         return problems

@@ -15,7 +15,9 @@ never run again -- each of these is checked against the ``PlatformRelease`` M17 
 * every node's pinned kind version (``"<slug>@<version>"``) is in ``target.node_kinds``;
 * every **built-in** tool pin (``package`` is ``None``) is in ``target.tools`` as
   ``(tool_id, schema_version)``. A packaged pin is the tenant's own package, which an upgrade does
-  not ship or remove, so the release has nothing to say about it;
+  not ship or remove, so the release has nothing to say about it. A pin the tenant imported
+  itself, from an MCP server or an OpenAPI document, is the same: it is looked for among that
+  tenant's own versions (M5's ``imported_versions``, oaf-api#193);
 * the expression language version is in ``target.expression_language_versions``;
 * the workflow image version is in ``target.workflow_image_versions``.
 
@@ -33,6 +35,7 @@ migration owner, so it reads every tenant's rows without a definer; nothing here
 """
 
 import logging
+from collections.abc import Set
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -46,6 +49,8 @@ from oaf_kernel.ids import from_uuid
 from oaf_kernel.testformat import ReviewerVerdict, RunOutput, TestCase, evaluate
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from oaf_api.m05_tools.imported_versions import imported_versions
 
 SCHEMA = "m08_workflows"
 logger = logging.getLogger(__name__)
@@ -77,9 +82,11 @@ class UpgradeTestResult:
     error: str | None = None
 
 
-def problems_of(frozen: FrozenWorkflow, target: PlatformRelease) -> list[CompatibilityProblem]:
+def problems_of(
+    frozen: FrozenWorkflow, target: PlatformRelease, imported: Set[tuple[str, int]]
+) -> list[CompatibilityProblem]:
     """What one published version pins that ``target`` does not provide, without duplicates, in
-    the order found."""
+    the order found. ``imported`` is the tool versions this tenant imported itself."""
     version = frozen.version
     assert version is not None, "a test snapshot is never checked"
     found: list[CompatibilityProblem] = []
@@ -99,7 +106,8 @@ def problems_of(frozen: FrozenWorkflow, target: PlatformRelease) -> list[Compati
         if str(node.kind) not in target.node_kinds:
             add("node_kind_missing", str(node.kind))
     for pin in frozen.tool_pins.values():
-        if pin.package is None and (pin.tool_id, pin.schema_version) not in target.tools:
+        key = (pin.tool_id, pin.schema_version)
+        if pin.package is None and key not in target.tools and key not in imported:
             add("tool_missing", f"{pin.tool_id}@{pin.schema_version}")
     languages = target.expression_language_versions
     if languages is not None and frozen.expression_language_version not in languages:
@@ -111,7 +119,7 @@ def problems_of(frozen: FrozenWorkflow, target: PlatformRelease) -> list[Compati
 
 
 _VERSIONS = text(
-    f"SELECT v.frozen FROM {SCHEMA}.workflow_versions v "
+    f"SELECT v.tenant_id, v.frozen FROM {SCHEMA}.workflow_versions v "
     f"JOIN {SCHEMA}.workflows w ON w.tenant_id = v.tenant_id AND w.id = v.workflow_id "
     "WHERE w.state <> 'deleted' "
     "ORDER BY v.tenant_id, v.workflow_id, v.version"
@@ -152,12 +160,14 @@ class WorkflowUpgradeCheck:
     ) -> list[CompatibilityProblem]:
         async with maintenance_transaction(self._engine) as conn:
             versions = [
-                FrozenWorkflow.model_validate(r.frozen) for r in await conn.execute(_VERSIONS)
+                (r.tenant_id, FrozenWorkflow.model_validate(r.frozen))
+                for r in await conn.execute(_VERSIONS)
             ]
+            imported = await imported_versions(conn)
             tests = list(await conn.execute(_TESTS))
         problems: list[CompatibilityProblem] = []
-        for frozen in versions:
-            problems.extend(problems_of(frozen, target))
+        for tenant_id, frozen in versions:
+            problems.extend(problems_of(frozen, target, imported.get(tenant_id, frozenset())))
         results: list[UpgradeTestResult] = []
         for row in tests:
             frozen = FrozenWorkflow.model_validate(row.frozen)

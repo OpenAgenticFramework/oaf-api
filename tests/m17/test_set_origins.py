@@ -90,7 +90,7 @@ async def test_a_restored_install_answers_for_the_new_address_once_the_operator_
     _start_with(restored, OLD_API, [OLD_UI])
     assert await _served(restored) == (NEW_API, [NEW_UI])
 
-    # oaf-auth reads its environment, not the record, so the output says what to put there.
+    # Links in files and messages read the environment, so the output says what to put there.
     out = capsys.readouterr().out
     assert f"OAF_API_PUBLIC_ORIGIN={NEW_API}" in out
     assert f'OAF_ALLOWED_ORIGINS=["{NEW_UI}"]' in out
