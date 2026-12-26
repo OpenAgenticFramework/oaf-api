@@ -218,8 +218,35 @@ def scratch_manifest(definitions_policy: str) -> Manifest:
         *MANIFEST.schema_usage,
         SchemaUsagePin(schema="m06_agents", roles=frozenset({APP}), migration=SCRATCH),
     )
+    # The two owners' bounds are the grants of ``r21_schema.sql``, on its own tables; the product's
+    # (oaf-api#145) describe the grants of the product's migrations, which do not run here.
+    write = frozenset({"SELECT", "INSERT", "UPDATE"})
+    bounded_roles = {
+        **MANIFEST.bounded_roles,
+        TENANCY: {
+            "m02_tenancy.tenants": write,
+            "oaf.tenant_links": write,
+            "oaf.lifecycle_ops": frozenset({"SELECT", "INSERT"}),
+        },
+        CROSSMINT: {
+            "oaf.credentials": frozenset({"SELECT", "INSERT"}),
+            "oaf.lifecycle_ops": frozenset({"SELECT"}),
+            "oaf.tenant_links": frozenset({"SELECT"}),
+        },
+    }
+    standins = {TENANCY, CROSSMINT}
     return dataclasses.replace(
-        MANIFEST, definers=tuple(definers), tables=tables, schema_usage=schema_usage
+        MANIFEST,
+        definers=tuple(definers),
+        tables=tables,
+        schema_usage=schema_usage,
+        bounded_roles=bounded_roles,
+        column_bounded_roles={
+            r: b for r, b in MANIFEST.column_bounded_roles.items() if r not in standins
+        },
+        column_bounded_privileges={
+            r: b for r, b in MANIFEST.column_bounded_privileges.items() if r not in standins
+        },
     )
 
 
