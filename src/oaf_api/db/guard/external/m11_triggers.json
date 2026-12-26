@@ -1,6 +1,6 @@
 {
   "module": "m11_triggers",
-  "generated_from": "271a599241045c40b03f210a860b79cf5e77f308",
+  "generated_from": "8b8b1b956dc832d04916695589944b4be86c7164",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_triggers": {
@@ -313,6 +313,12 @@
           "body_digest": "exact-v1:2018a5dab56d04271a8688531d9cf86a855581b9b751dad243e37c97aedb69da"
         }
       }
+    },
+    "0015_narrow_bypass_reads": {
+      "parents": [
+        "0014_schedule_batch_isolation"
+      ],
+      "definers": {}
     }
   }
 }

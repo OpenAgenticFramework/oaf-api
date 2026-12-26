@@ -1,6 +1,6 @@
 {
   "module": "m10_runner",
-  "generated_from": "b70df6e55942dfb6ef61e48733489a7d98d2b925",
+  "generated_from": "9db7f20f68f4e58928ea5a486824e76354450e79",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_egress_allowlist": {
@@ -138,6 +138,12 @@
           "body_digest": "exact-v1:538b162354aeae7ecadf86f4b98a744f75c106492ba1b906eb8fa0f31fa9c0a3"
         }
       }
+    },
+    "0008_narrow_bypass_reads": {
+      "parents": [
+        "0007_sweep_needs_claim"
+      ],
+      "definers": {}
     }
   }
 }
