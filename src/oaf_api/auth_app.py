@@ -25,6 +25,9 @@ M13 the same way.
 It also serves ``/v1/me/two-factor`` (oaf-api#228, coordinator ruling): the gateway forwards those
 paths here because ``m01_identity.two_factor`` is ``oaf_auth``'s table.
 
+The origins it trusts and builds links from are the ones M17 recorded, read through
+``oaf.read_public_origins()`` under its own login, exactly as the API reads them (oaf-api#190).
+
 M2's ``create_personal_tenant`` runs in this process, as ``oaf_auth``, which is what makes it
 enqueue the durable key job rather than create the key.
 """
@@ -62,7 +65,6 @@ from oaf_kernel.contracts.m13_observability import (
     TenantedEmailTemplate,
     UntenantedEmailTemplate,
 )
-from oaf_kernel.contracts.m17_setup import PublicOrigins
 from oaf_kernel.db import bind_credential
 from oaf_kernel.errors import ApiError, install_error_handler
 from oaf_kernel.internal.http import internal_client
@@ -72,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.concurrency import run_in_threadpool
 
 from oaf_api import health
-from oaf_api.app import _read_service_token, _stop_schedule, check_database_login
+from oaf_api.app import _deployment, _read_service_token, _stop_schedule, check_database_login
 from oaf_api.db.login import login_engine
 from oaf_api.m01_identity.accounts import AccountService
 from oaf_api.m01_identity.oidc import OidcClient, ProviderFetch, RedirectLogins
@@ -86,6 +88,7 @@ from oaf_api.m01_identity.two_factor import TwoFactorService
 from oaf_api.m02_tenancy.service import PostgresTenancy
 from oaf_api.m12_outside_doors.client_address import forwarded_client
 from oaf_api.m13_observability.telemetry import start_telemetry
+from oaf_api.m17_setup.service import PostgresSetup
 from oaf_api.scheduler.jobs import sealed_seed_report_schedule
 from oaf_api.scheduler.loop import advisory_lock, run_forever
 from oaf_api.settings import Settings, trusted_proxy_networks
@@ -93,33 +96,6 @@ from oaf_api.settings import Settings, trusted_proxy_networks
 logger = logging.getLogger(__name__)
 
 AUTH_ROLE = "oaf_auth"
-
-
-class _SettingsOrigins:
-    """M17's ``get_public_origins`` until M17 lands (oaf-api#18, Task 25).
-
-    The kernel's M17 fake is the right stand-in for a test; a **process** cannot start with a fake,
-    so this reads the configured origins instead. ``api_public_origin`` is what ADR 0009 point 11's
-    plain-HTTP decision reads, so it is a setting here rather than an empty string: an empty one
-    would silently mean "HTTPS" and set a ``Secure`` cookie on a plain-HTTP install, which is the
-    one direction that fails closed in appearance and open in fact.
-
-    ``warnings`` carries ``cross_site`` when the operator recorded it, because classifying two
-    origins by registrable domain is M17's (C13) and ADR 0009 leaves the public-suffix source
-    unsettled.
-    """
-
-    def __init__(self, settings: Settings) -> None:
-        self._origins = list(settings.allowed_origins)
-        self._api_origin = settings.api_public_origin
-        self._cross_site = settings.cross_site_ui
-
-    async def get_public_origins(self) -> PublicOrigins:
-        return PublicOrigins(
-            api_public_origin=self._api_origin,
-            ui_origins=list(self._origins),
-            warnings=["cross_site"] if self._cross_site else [],
-        )
 
 
 class _InternalObservability:
@@ -308,7 +284,9 @@ def create_auth_app(
                 f"{AUTH_ROLE} may call oaf.mint_session."
             )
         engine = build_auth_engine(database_conninfo)
-        origins = _SettingsOrigins(settings)
+        # M17's own reader, as a library here (contract M17 section 2a): the recorded pair, read on
+        # each use, and the environment only while nothing is recorded. A failed read raises.
+        origins = PostgresSetup(engine, _deployment(settings))
         sessions = SessionService(engine, origins)
         token = _read_service_token(settings.service_token_file)
         if token is not None:
