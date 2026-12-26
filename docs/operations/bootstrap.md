@@ -25,6 +25,12 @@ It writes, in this order, so that a crash at any point can be finished later:
 | `partial install; finish it with oaf-migrate bootstrap --resume …` and a list | 1 | an earlier run stopped half-way, or the secrets directory is not the one the install was made with |
 | `… resumed; the install is complete` | 0 | `--resume` finished a partial install |
 
+Every run also compares the version of the `vector` extension the database records with the one the
+database image carries, and runs `ALTER EXTENSION vector UPDATE` when the image's is newer. It prints
+one line on stderr when it did, and when it could not. An image older than the recorded version is
+such a line: pgvector has no downgrade, so the install starts and keeps the version it has. Run a
+database image that carries that version or a later one.
+
 "Already bootstrapped" is only printed after the install has been checked: every role's attributes
 and memberships, the database owner and grants, no administrator still able to act as a roster role,
 every password file present with the right mode, and every service logging in with its file.
