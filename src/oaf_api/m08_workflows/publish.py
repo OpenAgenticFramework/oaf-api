@@ -70,6 +70,7 @@ from oaf_kernel.contracts.m11_triggers import (
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import from_uuid, to_uuid
 from oaf_kernel.providers.types import ModelInfo, ProviderProtocol
+from oaf_kernel.workflows.node_kinds import FIXED_TOOLS
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -111,10 +112,9 @@ logger = logging.getLogger(__name__)
 #: The one workflow box image (ADR 0004) a version records when the process names none.
 DEFAULT_WORKFLOW_IMAGE_VERSION = "oaf-box:1"
 
-#: Section 3 step 7: the kinds whose settings name a tool to pin. ``output.webhook`` has no
-#: ``tool`` setting in the v1 catalogue -- its HTTP request is the platform's (phase 4 Task 5) --
-#: so it pins nothing, as the kernel's fake reads the catalogue too.
-TOOL_KINDS = frozenset({"tool.call", "output.message"})
+#: Section 3 step 7: the kinds whose node is pinned a tool, the one its settings name or the
+#: platform's own (``FIXED_TOOLS``: ``output.webhook`` sends with ``http.request``, oaf-api#17).
+TOOL_KINDS = frozenset({"tool.call", "output.message", *FIXED_TOOLS})
 
 #: ``trigger_nodes``: the kinds M11 owns a trigger for, and the spec model of each.
 TRIGGER_KINDS: dict[
@@ -306,6 +306,9 @@ def tool_refs(graph: WorkflowGraph) -> dict[str, ToolRef]:
     for node in graph.nodes:
         if node.kind.slug not in TOOL_KINDS:
             continue
+        if node.kind.slug in FIXED_TOOLS:
+            refs[node.id] = FIXED_TOOLS[node.kind.slug]
+            continue
         tool = node.settings.get("tool")
         try:
             if not isinstance(tool, dict):
@@ -382,9 +385,12 @@ def effects_of(refs: EffectRefs, answers: Sequence[ToolDescriptor | ApiError]) -
 
 def other_package(graph: WorkflowGraph, node_id: str, pin: PinnedTool) -> bool:
     """Whether the node names a package and the tool M5 pinned is of another one: the node's tool
-    is then not there (``tool.version_not_found``), never a same-named tool in its place."""
+    is then not there (``tool.version_not_found``), never a same-named tool in its place. A kind
+    whose tool is the platform's names the platform's package."""
     for node in graph.nodes:
         if node.id == node_id:
+            if node.kind.slug in FIXED_TOOLS:
+                return pin.package not in _BUILTIN_PACKAGES
             tool = node.settings.get("tool")
             named = tool.get("package") if isinstance(tool, dict) else None
             return named is not None and named != pin.package

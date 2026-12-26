@@ -374,29 +374,6 @@ _ALERT_BINDING = text(
 #: ``session (owner)``). M8 declares no owner action of its own.
 EXPORT_ACTION = "tenancy.export"
 
-#: Kinds the catalogue holds that cannot run yet, each with the recipe to use instead (oaf-api#17).
-#: ``output.webhook`` pins no tool, so every step of it failed ``no_tool_pinned``. Until it can
-#: run it is hidden: ``listNodeKinds`` serves it as deprecated (the palette leaves deprecated kinds
-#: out, and a graph that holds one still loads), and publish and the test snapshot refuse it as a
-#: kind that is not installed, so nobody ends up with a workflow that always fails.
-CANNOT_RUN: dict[str, str] = {"output.webhook": "post-from-an-unattended-workflow"}
-
-
-def cannot_run(graph: WorkflowGraph) -> list[GraphProblem]:
-    """One ``unknown_node_kind`` problem for each node of a kind in ``CANNOT_RUN``."""
-    return [
-        GraphProblem(
-            code="workflow.node_kind_not_found",
-            reason="unknown_node_kind",
-            node_id=node.id,
-            message_key="graph.unknown_node_kind",
-            params={"kind": node.kind.slug, "recipe": CANNOT_RUN[node.kind.slug]},
-        )
-        for node in graph.nodes
-        if node.kind.slug in CANNOT_RUN
-    ]
-
-
 #: Section 4's event types this task writes.
 EVENT_CREATED = "workflows.workflow.created"
 EVENT_DELETED = "workflows.workflow.deleted"
@@ -1017,10 +994,6 @@ class PostgresWorkflows:
             for k in self._catalogue
             if (group is None or k.group == group)
             and (after is None or (k.slug, k.version) > after)
-        ]
-        # A kind that cannot run yet is served as deprecated (``CANNOT_RUN``).
-        kinds = [
-            k.model_copy(update={"deprecated": True}) if k.slug in CANNOT_RUN else k for k in kinds
         ]
         page = kinds[: params.limit]
         cursor = (
@@ -1917,13 +1890,12 @@ class PostgresWorkflows:
     def _refuse_invalid_graph(
         self, graph: WorkflowGraph, settings: WorkflowSettings | None = None
     ) -> None:
-        """Steps 3 and 4: ``graph.validate`` with every expression parsed and checked, and each
-        node of a kind that cannot run yet (``CANNOT_RUN``), answered as the kernel's
-        ``publish_refusal`` orders it (details: every problem).
+        """Steps 3 and 4: ``graph.validate`` with every expression parsed and checked,
+        answered as the kernel's ``publish_refusal`` orders it (details: every problem).
 
         **Without the expression library a graph that holds any expression is refused**, never
         frozen unchecked (``cause: expression.unavailable``). ``app.py`` builds M8 with it."""
-        refusal = publish_refusal([*self.problems(graph, settings), *cannot_run(graph)])
+        refusal = publish_refusal(self.problems(graph, settings))
         if refusal is not None:
             code, found = refusal
             raise ApiError(
@@ -3363,7 +3335,7 @@ class PostgresWorkflows:
     async def _refuse_unfit_connections(
         self, ctx: TenantContext, graph: WorkflowGraph, resolved: Resolved
     ) -> None:
-        """A ``tool.call`` or ``output.message`` node's connection must fit its tool (M08
+        """A tool node's connection (``TOOL_KINDS``) must fit its tool (M08
         OpenAgenticFramework#672 item 3), at publish and at the test freeze: M05's own
         ``connection_fits`` over the pinned tool's descriptor and the connection's kind, so a tool
         that needs a connection and a node that names none is refused too. Every misfit is
