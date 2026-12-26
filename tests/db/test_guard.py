@@ -3472,6 +3472,7 @@ def test_the_checked_in_artefact_is_the_snapshot_this_release_carries() -> None:
         "0004_maintenance_login",
         "0005_no_file_link_walls",
         "0006_chat_delivery_route_kind",
+        "0007_sweep_needs_claim",
     ], sorted(chain.revisions)
     parents, landing = chain.revisions["0003_boxes"]
     assert parents == ("0002_allowlist_grant_oaf_worker",), parents
@@ -3534,6 +3535,14 @@ def test_the_checked_in_artefact_is_the_snapshot_this_release_carries() -> None:
             "exact-v1:b0235782a267e1afc70271720087d99a356cff48c3165847243835ad3f9cee01"
         ),
     }, chat
+    # oaf-runner#31: A88 replaced in place to complete a row only under a live sweep lease.
+    parents, sweep = chain.revisions["0007_sweep_needs_claim"]
+    assert parents == ("0006_chat_delivery_route_kind",), parents
+    assert {sig: fn.body_digest for sig, fn in sweep.items()} == {
+        "m10_runner.complete_box_sweep(uuid)": (
+            "exact-v1:538b162354aeae7ecadf86f4b98a744f75c106492ba1b906eb8fa0f31fa9c0a3"
+        ),
+    }, sweep
 
 
 def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> None:

@@ -1213,6 +1213,9 @@ M10_NO_FILE_LINK = "m10_runner/0005_no_file_link_walls"
 # replaced in place as its owner with the ninth kind in its list; owner, grants, configuration and
 # volatility unchanged. Follows ``0005`` by ancestry, as 0004 and 0005 follow the landing.
 M10_CHAT_DELIVERY = "m10_runner/0006_chat_delivery_route_kind"
+# oaf-runner#31: A88 is replaced in place as its owner to complete a row only under a live sweep
+# lease; signature, owner, grants, configuration and volatility unchanged. Follows ``0006``.
+M10_SWEEP_NEEDS_CLAIM = "m10_runner/0007_sweep_needs_claim"
 # oaf-orchestrator#48: M9's triggered starts. A101 ``m09_orchestrator.run_committed(uuid)``, owned
 # by ``M09_RUN_CHECK`` and executable by M11's definer owner alone, with USAGE on M9's schema for
 # both; and two indexes on ``runs`` (no table, wall or other grant changes). A101 is a phase 2 pin,
@@ -5350,13 +5353,24 @@ DEFINERS: tuple[DefinerPin, ...] = (
                 "m10_runner.claim_box_sweep(integer)",
                 "TABLE(box_id uuid, backend_ref text, reason text)",
             ),  # A87
-            ("m10_runner.complete_box_sweep(uuid)", None),  # A88
             # The sweeper's live-row check (oaf-runner#3 review): leases rows still creating or
             # running so one whose container the daemon no longer holds is completed by A88. Ids
             # and references only.
             ("m10_runner.claim_box_check(integer)", "TABLE(box_id uuid, backend_ref text)"),
         )
     ),
+    # A88 is replaced once more, at 0007 (oaf-runner#31); a database before 0007 owes 0004's body.
+    _pin(
+        "m10_runner.complete_box_sweep(uuid)",
+        M10_DEFINER,
+        {MAINT, RUNNER_MAINTENANCE},
+        "v",
+        2,
+        M10_SWEEP_NEEDS_CLAIM,
+        replaces=M10_MAINTENANCE_LOGIN,
+        replaces_earlier=(M10_BOXES,),
+        granted_later={RUNNER_MAINTENANCE: M10_MAINTENANCE_LOGIN},
+    ),  # A88
     _pin(
         "oaf.consume_runner_registration(text)",
         M10_DEFINER,
