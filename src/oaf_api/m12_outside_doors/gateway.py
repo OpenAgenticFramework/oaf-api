@@ -58,6 +58,7 @@ from oaf_kernel.errors import (
     request_id_of,
 )
 from oaf_kernel.ids import new_id
+from oaf_kernel.internal.http import CLIENT_LIMITS
 from oaf_kernel.internal.identity import AUTHORIZATION, ON_BEHALF_OF, SOURCE
 from pydantic import SecretStr
 from starlette.background import BackgroundTask
@@ -638,7 +639,12 @@ class ApiGateway:
 
     def _client(self) -> httpx.AsyncClient:
         if self._http is None:
-            self._http = cookieless_client(timeout=FORWARD_TIMEOUT, follow_redirects=False)
+            # The kernel's limits: an idle connection is dropped well before the upstream closes it.
+            # At httpx's own 5 s, uvicorn's too, a call could go out on a closing connection and be
+            # answered 503 with nothing down (oaf-api#124).
+            self._http = cookieless_client(
+                timeout=FORWARD_TIMEOUT, limits=CLIENT_LIMITS, follow_redirects=False
+            )
         return self._http
 
     def _require_app(self) -> FastAPI:
