@@ -22,9 +22,11 @@ from oaf_api.db.guard.manifest import (
     BOUNDED_ROLES,
     COLUMN_BOUNDED_FROM,
     COLUMN_BOUNDED_PRIVILEGES,
+    COLUMN_BOUNDED_PRIVILEGES_FROM,
     COLUMN_BOUNDED_ROLES,
     CURRENT_PHASE,
     MANIFEST,
+    NARROW_BYPASS_READS,
     ROLES,
     UNBOUNDED_BYPASS_ROLES,
     Manifest,
@@ -62,6 +64,8 @@ def test_every_column_bound_is_on_a_relation_the_role_is_bounded_to() -> None:
             COLUMN_BOUNDED_PRIVILEGES.get(role, {})
         )
         assert set(COLUMN_BOUNDED_FROM.get(role, {})) <= columned, role
+        for name, privileges in COLUMN_BOUNDED_PRIVILEGES_FROM.get(role, {}).items():
+            assert set(privileges) <= set(COLUMN_BOUNDED_PRIVILEGES[role][name]), (role, name)
 
 
 @pytest.mark.parametrize("role", BYPASSING)
@@ -123,6 +127,81 @@ def test_the_guard_refuses_a_grant_past_the_bound(
     assert any(f.startswith(finding) for f in findings), findings
     # A table grant is reported again for each column it opens, and nobody else is named.
     assert all(f.startswith(finding.partition(":")[0] + ":") for f in findings), findings
+
+
+# The other repositories' modules (OpenAgenticFramework#229), each with the revision before the one
+# that narrows its reads: where an install of 2026.12.42 stands.
+BEFORE_NARROWING = {
+    "m09_orchestrator": "0004g_web_access_backfill",
+    "m10_runner": "0007_sweep_needs_claim",
+    "m11_triggers": "0014_schedule_batch_isolation",
+}
+
+
+def _external_reads(module: str) -> dict[tuple[str, str], frozenset[str]]:
+    """(role, relation) -> the columns it may read once the module's narrowing revision has run."""
+    found: dict[tuple[str, str], frozenset[str]] = {}
+    for role in BYPASSING:
+        for name, columns in COLUMN_BOUNDED_ROLES.get(role, {}).items():
+            if COLUMN_BOUNDED_FROM.get(role, {}).get(name) == NARROW_BYPASS_READS[module]:
+                found[role, name] = columns
+        for name, privileges in COLUMN_BOUNDED_PRIVILEGES.get(role, {}).items():
+            since = (
+                COLUMN_BOUNDED_PRIVILEGES_FROM.get(role, {})
+                .get(name, {})
+                .get("SELECT", COLUMN_BOUNDED_FROM.get(role, {}).get(name))
+            )
+            if since == NARROW_BYPASS_READS[module]:
+                found[role, name] = privileges["SELECT"]
+    return found
+
+
+@pytest.mark.parametrize(("module", "before"), sorted(BEFORE_NARROWING.items()))
+def test_another_repositorys_narrow_reads_are_owed_only_once_its_revision_has_run(
+    superuser: psycopg.Connection, owner_conn: Connection, module: str, before: str
+) -> None:
+    """The guard runs in this repository's migrate step, before the other services' own, so on an
+    upgrade it meets their tables still at the wide grant. That is the prior state and passes; the
+    same grant after the revision is a finding, and the narrow one is not."""
+    reads = _external_reads(module)
+    assert {role for role, _ in reads} >= {"oaf_purge"}, reads
+    superuser.execute(f"CREATE SCHEMA IF NOT EXISTS {module} AUTHORIZATION oaf_owner")
+    superuser.execute(f"CREATE TABLE {module}.alembic_version (version_num varchar(32))")
+    superuser.execute(f"INSERT INTO {module}.alembic_version VALUES ('{before}')")
+    columns: dict[str, set[str]] = {}
+    for (_, name), named in reads.items():
+        columns.setdefault(name, {"beyond"}).update(named)
+    for name, wanted in columns.items():
+        body = ", ".join(f"{column} text" for column in sorted(wanted))
+        superuser.execute(f"CREATE TABLE {name} ({body})")
+    for role, name in reads:
+        superuser.execute(f"GRANT SELECT ON {name} TO {role}")
+
+    def about_reads() -> list[str]:
+        return [f for f in _findings(owner_conn) if "(bounded to columns" in f]
+
+    assert about_reads() == []
+    # Every other bound of these roles is owed all along: only the read waits.
+    for role, name in reads:
+        if "UPDATE" in COLUMN_BOUNDED_PRIVILEGES.get(role, {}).get(name, {}):
+            superuser.execute(f"GRANT UPDATE (beyond) ON {name} TO {role}")
+            assert any(
+                f.startswith(f"role {role}: holds UPDATE on {name}.beyond") for f in about_reads()
+            )
+            superuser.execute(f"REVOKE UPDATE (beyond) ON {name} FROM {role}")
+
+    after = NARROW_BYPASS_READS[module].partition("/")[2]
+    superuser.execute(f"UPDATE {module}.alembic_version SET version_num = '{after}'")
+    findings = about_reads()
+    for role, name in reads:
+        assert any(
+            f.startswith(f"role {role}: holds table-level SELECT on {name} ") for f in findings
+        ), (role, name)
+    for (role, name), named in reads.items():
+        superuser.execute(f"REVOKE SELECT ON {name} FROM {role}")
+        if named:
+            superuser.execute(f"GRANT SELECT ({', '.join(sorted(named))}) ON {name} TO {role}")
+    assert about_reads() == []
 
 
 def test_the_purge_owner_reads_no_tenant_table_whole(superuser: psycopg.Connection) -> None:

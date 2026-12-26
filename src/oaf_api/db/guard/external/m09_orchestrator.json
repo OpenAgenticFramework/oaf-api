@@ -1,6 +1,6 @@
 {
   "module": "m09_orchestrator",
-  "generated_from": "83bd62541b9e2533c078c88bc8bac0937103d922",
+  "generated_from": "a4bef2752f6d5faace9338bb28d0c839cc8c3ee7",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_runs_and_events": {
@@ -467,6 +467,12 @@
     "0004g_web_access_backfill": {
       "parents": [
         "0004f_web_access"
+      ],
+      "definers": {}
+    },
+    "0004h_narrow_bypass_reads": {
+      "parents": [
+        "0004g_web_access_backfill"
       ],
       "definers": {}
     }

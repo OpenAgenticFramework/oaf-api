@@ -412,6 +412,11 @@ class Manifest:
     column_bounded_privileges: dict[str, dict[str, dict[str, frozenset[str]]]] = field(
         default_factory=dict
     )
+    # The same for one privilege, where the relation's other bounds were owed before that revision
+    # (``COLUMN_BOUNDED_PRIVILEGES_FROM``): role -> relation -> privilege -> the revision.
+    column_bounded_privileges_from: dict[str, dict[str, dict[str, str]]] = field(
+        default_factory=dict
+    )
     # The roles that bypass the tenant wall and have no ``bounded_roles`` entry, each with the
     # reason (``UNBOUNDED_BYPASS_ROLES``). Any other one without an entry is a finding.
     unbounded_bypass_roles: dict[str, str] = field(default_factory=dict)
@@ -5919,6 +5924,10 @@ NARROW_BYPASS_READS: dict[str, str] = {
     "m15_assistant": "m15_assistant/0011_narrow_bypass_reads",
     "m18_files": "m18_files/0012_narrow_bypass_reads",
     "oaf": "oaf/0034_narrow_sweep_reads",
+    # The other repositories' (OpenAgenticFramework#229). Each runs after this one's migrate step.
+    "m09_orchestrator": "m09_orchestrator/0004h_narrow_bypass_reads",
+    "m10_runner": "m10_runner/0008_narrow_bypass_reads",
+    "m11_triggers": "m11_triggers/0015_narrow_bypass_reads",
 }
 
 # What ``oaf_purge`` empties by ``DELETE ... WHERE tenant_id = ...``: ``DELETE``, and ``SELECT`` on
@@ -6039,9 +6048,8 @@ _PURGE_READS: dict[str, frozenset[str]] = {
     "m06_agents.version_references": frozenset({"tenant_id", "referrer_kind", "referrer_id"}),
     "m18_files.outbox": frozenset({"tenant_id"}),
 }
-# The other repositories' tables, at the grant their chains make today: ``SELECT`` on the whole
-# table, where their purge bodies need ``tenant_id`` alone. Narrowing it is a revision of theirs;
-# until then this bounds which tables and which privileges, and not which columns.
+# The other repositories' tables. ``email_addresses`` goes by its trigger's cascade, which runs as
+# the table's owner, so the purge keeps ``DELETE`` there and reads nothing.
 _PURGED_EXTERNAL: dict[str, tuple[str, ...]] = {
     "m09_orchestrator": (
         "oaf_internal_idempotency",
@@ -6070,6 +6078,138 @@ _PURGED_EXTERNAL: dict[str, tuple[str, ...]] = {
         "watchers",
         "webhook_endpoints",
     ),
+}
+_PURGE_READS_EXTERNAL: dict[str, frozenset[str]] = {
+    f"{schema}.{table}": frozenset({"tenant_id"} if table != "email_addresses" else ())
+    for schema, tables in _PURGED_EXTERNAL.items()
+    for table in tables
+}
+
+# What the definers of the other repositories read, by column (OpenAgenticFramework#229), taken
+# from the bodies in force at each narrowing revision. None where a body only inserts.
+_M09_DEFINER_READS: dict[str, frozenset[str]] = {
+    "m09_orchestrator.runs": frozenset(
+        {
+            "attempt",
+            "box_id",
+            "denied_hosts",
+            "fencing",
+            "id",
+            "lease_expires_at",
+            "lease_owner",
+            "max_attempts",
+            "max_run_time_s",
+            "parent_deadline",
+            "queued_at",
+            "started_at",
+            "status",
+            "status_reason",
+            "tenant_id",
+        }
+    ),
+    "m09_orchestrator.run_seq": frozenset({"run_id", "seq", "tenant_id"}),
+    "m09_orchestrator.run_events": frozenset(),
+    "m09_orchestrator.event_epoch": frozenset({"epoch"}),
+    "m09_orchestrator.pending_actions": frozenset(
+        {
+            "created_by_subject",
+            "created_by_user",
+            "deadline",
+            "deadline_outcome",
+            "host",
+            "id",
+            "kind",
+            "run_id",
+            "status",
+            "tenant_id",
+        }
+    ),
+    "m09_orchestrator.waits": frozenset(
+        {
+            "created_at",
+            "id",
+            "kind",
+            "run_id",
+            "state",
+            "step_key",
+            "target_id",
+            "tenant_id",
+            "wake_at",
+        }
+    ),
+    "m09_orchestrator.run_settings": frozenset({"retention_days", "tenant_id"}),
+    "m09_orchestrator.run_cap_default": frozenset({"cap", "id"}),
+    "m09_orchestrator.run_cap_overrides": frozenset({"cap", "tenant_id"}),
+}
+_M10_DEFINER_BOXES = frozenset(
+    {"backend_ref", "exit_reason", "id", "status", "sweep_claimed_at", "tenant_id", "updated_at"}
+)
+_M11_DEFINER_READS: dict[str, frozenset[str]] = {
+    "m11_triggers.triggers": frozenset(
+        {
+            "disabled_by_suspension",
+            "enabled",
+            "id",
+            "kind",
+            "max_running",
+            "max_starts_per_minute",
+            "source_node_id",
+            "target_id",
+            "target_kind",
+            "target_version",
+            "tenant_id",
+        }
+    ),
+    "m11_triggers.webhook_endpoints": frozenset(
+        {
+            "auth_mode",
+            "header_key_hash",
+            "hook_token",
+            "id",
+            "response_mode",
+            "secret_id",
+            "tenant_id",
+            "timeout_s",
+            "trigger_id",
+        }
+    ),
+    "m11_triggers.schedules": frozenset(
+        {
+            "cron",
+            "daily_at",
+            "every_minutes",
+            "last_fired_slot",
+            "missed",
+            "next_fire_at",
+            "tenant_id",
+            "time_zone",
+            "trigger_id",
+        }
+    ),
+    "m11_triggers.watchers": frozenset(
+        {"connection_id", "interval_s", "next_poll_at", "status", "tenant_id", "trigger_id"}
+    ),
+    "m11_triggers.watcher_seen": frozenset({"item_key", "tenant_id", "trigger_id"}),
+    "m11_triggers.trigger_firings": frozenset(
+        {
+            "admissions",
+            "bound_txid",
+            "credential_expires_at",
+            "fired_at",
+            "firing_key",
+            "id",
+            "limit_hit",
+            "outcome",
+            "run_id",
+            "source",
+            "tenant_id",
+            "trigger_id",
+        }
+    ),
+    "m11_triggers.email_addresses": frozenset(
+        {"local_part", "sender_allowlist", "tenant_id", "trigger_id"}
+    ),
+    "m11_triggers.inbound_email_settings": frozenset({"mail_domain"}),
 }
 
 # Every role that bypasses the tenant wall has an entry in ``BOUNDED_ROLES`` or is named here with
@@ -6489,20 +6629,30 @@ COLUMN_BOUNDED_ROLES: dict[str, dict[str, frozenset[str]]] = {
     "m15_assistant_outbox_reader": {
         "m15_assistant.outbox": frozenset({"id", "seq", "type", "xact"})
     },
+    "m11_triggers_outbox_reader": {
+        "m11_triggers.outbox": frozenset({"id", "seq", "trigger_id", "type", "xact"})
+    },
 }
 
 # The column bounds above that a later revision introduces by narrowing an earlier table grant:
 # role -> relation -> that revision (``Manifest.column_bounded_from``). It holds for a relation's
 # entry in either column table, ``COLUMN_BOUNDED_ROLES`` or ``COLUMN_BOUNDED_PRIVILEGES``.
 COLUMN_BOUNDED_FROM: dict[str, dict[str, str]] = {
-    RUN_EVENTS_READER: {"m09_orchestrator.run_events": M09_RUN_EVENTS_READER},
+    RUN_EVENTS_READER: {
+        "m09_orchestrator.run_events": M09_RUN_EVENTS_READER,
+        "m09_orchestrator.event_epoch": NARROW_BYPASS_READS["m09_orchestrator"],
+    },
+    M09_DEFINER: dict.fromkeys(_M09_DEFINER_READS, NARROW_BYPASS_READS["m09_orchestrator"]),
     # The sign-up revision narrowed A2's owner from the three tables whole to columns.
     INVITATION_ACCEPT: {
         "m01_identity.invitations": M01_SIGNUP,
         "m01_identity.team_members": M01_SIGNUP,
         "oaf.memberships": M01_SIGNUP,
     },
-    PURGE: {table: NARROW_BYPASS_READS[table.split(".")[0]] for table in _PURGE_READS},
+    PURGE: {
+        table: NARROW_BYPASS_READS[table.split(".")[0]]
+        for table in (*_PURGE_READS, *_PURGE_READS_EXTERNAL)
+    },
     FLEET: {
         "m04_providers.providers": NARROW_BYPASS_READS["m04_providers"],
         "m04_providers.usage_records": NARROW_BYPASS_READS["m04_providers"],
@@ -6520,6 +6670,7 @@ COLUMN_BOUNDED_FROM: dict[str, dict[str, str]] = {
             "m05_tools",
             "m06_agents",
             "m08_workflows",
+            "m11_triggers",
             "m13_observability",
             "m15_assistant",
             "m18_files",
@@ -6531,16 +6682,34 @@ COLUMN_BOUNDED_FROM: dict[str, dict[str, str]] = {
     },
 }
 
+# The same for one privilege alone (``Manifest.column_bounded_privileges_from``): these relations'
+# ``UPDATE`` bounds are older than the revision that narrows ``SELECT``, and an install that has not
+# run it still owes them (OpenAgenticFramework#229).
+COLUMN_BOUNDED_PRIVILEGES_FROM: dict[str, dict[str, dict[str, str]]] = {
+    M10_DEFINER: {"m10_runner.boxes": {"SELECT": NARROW_BYPASS_READS["m10_runner"]}},
+    M11_DEFINER: {
+        table: {"SELECT": NARROW_BYPASS_READS["m11_triggers"]} for table in _M11_DEFINER_READS
+    },
+}
+
 # oaf-api#405: A168's owner bypasses the wall and reads both key tables whole, so its UPDATEs are
 # where its least privilege lives. ``encryptions`` is the count; ``tenant_id`` on the key state is
 # only what ``FOR SHARE`` asks for, and is never the version a rotation moves.
 COLUMN_BOUNDED_PRIVILEGES: dict[str, dict[str, dict[str, frozenset[str]]]] = {
     M11_DEFINER: {
+        **{table: {"SELECT": columns} for table, columns in _M11_DEFINER_READS.items()},
         "m11_triggers.triggers": {
-            "UPDATE": frozenset({"updated_at", "enabled", "disabled_by_suspension"})
+            "SELECT": _M11_DEFINER_READS["m11_triggers.triggers"],
+            "UPDATE": frozenset({"updated_at", "enabled", "disabled_by_suspension"}),
         },
-        "m11_triggers.schedules": {"UPDATE": frozenset({"next_fire_at", "last_fired_slot"})},
-        "m11_triggers.watchers": {"UPDATE": frozenset({"next_poll_at"})},
+        "m11_triggers.schedules": {
+            "SELECT": _M11_DEFINER_READS["m11_triggers.schedules"],
+            "UPDATE": frozenset({"next_fire_at", "last_fired_slot"}),
+        },
+        "m11_triggers.watchers": {
+            "SELECT": _M11_DEFINER_READS["m11_triggers.watchers"],
+            "UPDATE": frozenset({"next_poll_at"}),
+        },
     },
     VAULT_LINK: {
         "m03_vault.tenant_keys": {"UPDATE": frozenset({"encryptions"})},
@@ -6650,13 +6819,18 @@ COLUMN_BOUNDED_PRIVILEGES: dict[str, dict[str, dict[str, frozenset[str]]]] = {
             "SELECT": frozenset({"created_at"}),
         },
     },
+    # OpenAgenticFramework#229.
+    M09_DEFINER: {table: {"SELECT": columns} for table, columns in _M09_DEFINER_READS.items()},
+    RUN_EVENTS_READER: {"m09_orchestrator.event_epoch": {"SELECT": frozenset()}},
     M10_DEFINER: {
         "m10_runner.boxes": {
+            "SELECT": _M10_DEFINER_BOXES,
             "UPDATE": frozenset({"exit_reason", "status", "sweep_claimed_at", "updated_at"}),
         },
     },
     PURGE: {
         **{table: {"SELECT": columns} for table, columns in _PURGE_READS.items()},
+        **{table: {"SELECT": columns} for table, columns in _PURGE_READS_EXTERNAL.items()},
         "m02_tenancy.purge_schedule": {"UPDATE": frozenset({"claimed_at"})},
         "m18_files.outbox": {
             "SELECT": frozenset({"tenant_id"}),
@@ -6845,6 +7019,7 @@ MANIFEST = Manifest(
     bounded_roles=BOUNDED_ROLES,
     column_bounded_roles=COLUMN_BOUNDED_ROLES,
     column_bounded_from=COLUMN_BOUNDED_FROM,
+    column_bounded_privileges_from=COLUMN_BOUNDED_PRIVILEGES_FROM,
     column_bounded_privileges=COLUMN_BOUNDED_PRIVILEGES,
     unbounded_bypass_roles=UNBOUNDED_BYPASS_ROLES,
     triggers=TRIGGERS,

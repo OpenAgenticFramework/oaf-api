@@ -3473,6 +3473,7 @@ def test_the_checked_in_artefact_is_the_snapshot_this_release_carries() -> None:
         "0005_no_file_link_walls",
         "0006_chat_delivery_route_kind",
         "0007_sweep_needs_claim",
+        "0008_narrow_bypass_reads",
     ], sorted(chain.revisions)
     parents, landing = chain.revisions["0003_boxes"]
     assert parents == ("0002_allowlist_grant_oaf_worker",), parents
@@ -3543,6 +3544,8 @@ def test_the_checked_in_artefact_is_the_snapshot_this_release_carries() -> None:
             "exact-v1:538b162354aeae7ecadf86f4b98a744f75c106492ba1b906eb8fa0f31fa9c0a3"
         ),
     }, sweep
+    # OpenAgenticFramework#229: grants alone, so no definer.
+    assert chain.revisions["0008_narrow_bypass_reads"] == (("0007_sweep_needs_claim",), {})
 
 
 def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> None:
@@ -3629,7 +3632,10 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
         "0004e_run_release_generation",
         "0004f_web_access",
         "0004g_web_access_backfill",
+        "0004h_narrow_bypass_reads",
     ], sorted(chain.revisions)
+    # 0004h (OpenAgenticFramework#229): grants alone, so no definer.
+    assert chain.revisions["0004h_narrow_bypass_reads"] == (("0004g_web_access_backfill",), {})
     # 0004g (OpenAgenticFramework#176): an explicit listed_only row for every workspace M9
     # already knows, so a missing mode can read ask; no definer.
     parents, backfill = chain.revisions["0004g_web_access_backfill"]

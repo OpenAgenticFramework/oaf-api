@@ -965,7 +965,9 @@ def _check_column_bounded_privileges(
 
     A bound named in ``Manifest.column_bounded_from`` is owed only once its revision has run, as
     above: the guard runs after each module's pass, so on an upgrade it meets every later module
-    still at the grant its narrowing revision takes away (oaf-api#146).
+    still at the grant its narrowing revision takes away (oaf-api#146). One named in
+    ``Manifest.column_bounded_privileges_from`` waits the same way and alone: the relation's other
+    privileges are owed as before (OpenAgenticFramework#229).
     """
     out: list[str] = []
     for role, tables in sorted(manifest.column_bounded_privileges.items()):
@@ -979,7 +981,10 @@ def _check_column_bounded_privileges(
             since = manifest.column_bounded_from.get(role, {}).get(name)
             if since is not None and not delivery.done(since):
                 continue  # the narrowing revision has not run: the earlier grant is owed
+            later = manifest.column_bounded_privileges_from.get(role, {}).get(name, {})
             for priv, columns in sorted(privileges.items()):
+                if priv in later and not delivery.done(later[priv]):
+                    continue  # the same, for this privilege alone
                 if conn.execute(
                     text("SELECT has_table_privilege(:r, CAST(:n AS regclass), :p)"),
                     {"r": role, "n": name, "p": priv},
@@ -1622,6 +1627,12 @@ def check(conn: Connection, manifest: Manifest, *, phase: int) -> list[str]:
         ]
         + list(manifest.installation_tables.values())
         + [rev for tables in manifest.column_bounded_from.values() for rev in tables.values()]
+        + [
+            rev
+            for tables in manifest.column_bounded_privileges_from.values()
+            for privileges in tables.values()
+            for rev in privileges.values()
+        ]
         + [t.migration for t in manifest.triggers]
         + _landing_migrations(manifest),
     )
