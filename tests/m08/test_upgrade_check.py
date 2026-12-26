@@ -30,10 +30,13 @@ from oaf_kernel.workflows.node_kinds import CATALOGUE_V1, NodeKindCatalogue
 
 from oaf_api.m08_workflows.upgrade import problems_of
 from tests.dbsupport import Install
+from tests.imported_tools import plant_imported
 from tests.m08.harness import RealWorkflowsHarness
 
 #: Every kind the running release ships, as M17 would offer it: nothing missing.
 EVERY_KIND = frozenset(str(k.ref) for k in CATALOGUE_V1)
+#: A tenant that imported no tool.
+NONE: frozenset[tuple[str, int]] = frozenset()
 
 
 def _frozen(**kw: Any) -> FrozenWorkflow:
@@ -82,7 +85,9 @@ def test_problems_name_each_missing_pin_once_with_its_version() -> None:
         expression_language_versions=frozenset({"cel-2"}),
         workflow_image_versions=frozenset({"box-2"}),
     )
-    assert [(p.workflow_id, p.version, p.kind, p.ref) for p in problems_of(frozen, release)] == [
+    assert [
+        (p.workflow_id, p.version, p.kind, p.ref) for p in problems_of(frozen, release, NONE)
+    ] == [
         (frozen.workflow_id, 3, "node_kind_missing", "data.filter@1"),
         (frozen.workflow_id, 3, "tool_missing", "http.request@2"),
         (frozen.workflow_id, 3, "expression_version_missing", "cel-1"),
@@ -95,11 +100,11 @@ def test_a_release_that_does_not_say_reports_no_language_or_image() -> None:
     reported for that kind, where an empty set reports the version."""
     frozen = _frozen()
     silent = PlatformRelease(version="next", node_kinds=EVERY_KIND)
-    assert problems_of(frozen, silent) == []
+    assert problems_of(frozen, silent, NONE) == []
     empty = silent.model_copy(
         update={"expression_language_versions": frozenset(), "workflow_image_versions": frozenset()}
     )
-    assert {p.kind for p in problems_of(frozen, empty)} == {
+    assert {p.kind for p in problems_of(frozen, empty, NONE)} == {
         "expression_version_missing",
         "image_missing",
     }
@@ -107,7 +112,7 @@ def test_a_release_that_does_not_say_reports_no_language_or_image() -> None:
 
 def test_a_packaged_tool_is_the_tenants_and_never_missing_from_a_release() -> None:
     frozen = _frozen(tool_pins={"a": _tool("crm.lookup", 1, package="acme/crm")})
-    assert problems_of(frozen, PlatformRelease(version="next", node_kinds=EVERY_KIND)) == []
+    assert problems_of(frozen, PlatformRelease(version="next", node_kinds=EVERY_KIND), NONE) == []
 
 
 # --- over the database ----------------------------------------------------------------------------
@@ -194,6 +199,34 @@ async def test_upgrade_check_reports_missing_node_kind_or_tool(
         (1, "node_kind_missing", "tool.call@1"),
         (1, "tool_missing", "http.request@1"),
     }
+
+
+def _calls(tool_id: str, version: int) -> WorkflowGraph:
+    return _hook(node("tool.call:call", tool={"tool_id": tool_id, "schema_version": version}))
+
+
+@pytest.mark.parametrize("source", ["openapi", "mcp"])
+async def test_an_imported_tool_is_looked_for_in_its_own_tenant(
+    harness: RealWorkflowsHarness, source: str
+) -> None:
+    """No release ships an imported tool, so the check asks the tenant's own versions
+    (oaf-api#193). Another tenant's import does not count, nor another version, and a built-in
+    tool the release dropped is still reported."""
+    ana = await harness.context("t1", "session", "builder")
+    bea = await harness.context("t2", "session", "builder")
+    harness.tools.add("opi_x.get_pet", 2, imported=True)
+    harness.tools.add("http.request", 1)
+    mine = await _published(harness, ana, _calls("opi_x.get_pet", 2))
+    theirs = await _published(harness, bea, _calls("opi_x.get_pet", 2))
+    builtin = await _published(harness, ana, _calls("http.request", 1))
+    plant_imported(harness.su, ana, "opi_x.get_pet", 2, source=source)
+    plant_imported(harness.su, bea, "opi_x.get_pet", 1, source=source)
+
+    release = PlatformRelease(version="next", node_kinds=EVERY_KIND)
+    problems = await harness.upgrade_check().check_upgrade_compatibility(release)
+    assert _of(problems, mine) == set()
+    assert _of(problems, theirs) == {(1, "tool_missing", "opi_x.get_pet@2")}
+    assert _of(problems, builtin) == {(1, "tool_missing", "http.request@1")}
 
 
 async def test_upgrade_check_reads_every_tenant_every_version_and_skips_deleted(
