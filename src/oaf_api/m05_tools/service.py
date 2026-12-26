@@ -276,7 +276,7 @@ class ConnectionSecretUse(Protocol):
 
 
 class ConnectionAuthorizer(Protocol):
-    """M1's ``Authorizer``, the six calls this module makes."""
+    """M1's ``Authorizer``, the seven calls this module makes."""
 
     async def authorize(
         self, ctx: TenantContext, action: str, target: Target | None = None
@@ -285,6 +285,8 @@ class ConnectionAuthorizer(Protocol):
     async def filter_authorized(
         self, ctx: TenantContext, action: str, targets: list[Target]
     ) -> list[Target]: ...
+
+    async def reach(self, ctx: TenantContext, action: str, kind: str) -> frozenset[str] | None: ...
 
     async def user_may(
         self, ctx: TenantContext, user_id: str, action: str, target: Target
@@ -1003,6 +1005,11 @@ class PostgresConnections:
         usage = await self._targets.connection_users(ctx, found.id)
         return found.model_copy(update={"used_by": usage})
 
+    async def _readable_ids(self, ctx: TenantContext) -> list[uuid.UUID] | None:
+        """The connections the caller may read, for a list to page over, or ``None`` for all."""
+        reached = await self._authorizer.reach(ctx, READ, "connection")
+        return None if reached is None else [to_uuid(c, "conn") for c in reached]
+
     async def list_connections(
         self,
         ctx: TenantContext,
@@ -1012,28 +1019,34 @@ class PostgresConnections:
     ) -> Page[Connection]:
         """``listConnections``: the caller's tenant's connections that the caller may read.
 
-        Keyset-paged on ``(created_at, id)`` over the rows behind the wall, then narrowed to those
-        ``connection.read`` admits (M1's ``filter_authorized``). So a page can hold fewer than
-        ``limit`` items and still carry a cursor; the cursor follows the last row read, never the
-        last row shown, so nothing is skipped or repeated.
+        Keyset-paged on ``(created_at, id)`` over the rows M1 says the caller may read
+        (``reach``), so neither a page nor its cursor depends on a connection the caller may not
+        see (oaf-api#186). M1 still decides each row read (``filter_authorized``): one whose access
+        ended since is left out, and only then does a page hold fewer than ``limit`` items and
+        still carry a cursor. The cursor follows the last row read, so nothing is skipped or
+        repeated.
         """
         self._admit("list_connections", ctx)
         if ctx.credential == "run":
             # A plain run is refused, not answered with an empty list.
             await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
+        readable = await self._readable_ids(ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             rows = (
                 await conn.execute(
                     text(
                         f"SELECT {_COLUMNS} FROM {SCHEMA}.connections "
-                        "WHERE (CAST(:kind AS text) IS NULL OR kind = :kind) "
+                        "WHERE (CAST(:readable AS uuid[]) IS NULL "
+                        "OR id = ANY(CAST(:readable AS uuid[]))) "
+                        "AND (CAST(:kind AS text) IS NULL OR kind = :kind) "
                         "AND (CAST(:status AS text) IS NULL OR status = :status) "
                         "AND (CAST(:at AS timestamptz) IS NULL "
                         "OR (created_at, id) > (CAST(:at AS timestamptz), CAST(:id AS uuid))) "
                         "ORDER BY created_at, id LIMIT :limit"
                     ),
                     {
+                        "readable": readable,
                         "kind": kind,
                         "status": status,
                         "at": after[0],
@@ -1933,23 +1946,33 @@ class PostgresConnections:
         nothing), less the agents and workflows the caller may not read (``M01.filter_authorized``
         of ``agent.read`` or ``workflow.read``). A session or a key, decided on the kind alone.
 
-        Keyset-paged on ``(assigned_at, id)``; the cursor follows the last row read, never the last
-        row shown, so a page can hold fewer than ``limit`` and nothing is skipped or repeated."""
+        Keyset-paged on ``(assigned_at, id)`` over the assignments whose target the caller may
+        read, as ``list_connections`` pages (oaf-api#186)."""
         self._admit("list_connection_assignments", ctx)
         row = await self._readable(ctx, connection_id)
         after = _keyset(params, ctx)
+        agents = await self._authorizer.reach(ctx, "agent.read", "agent")
+        workflows = await self._authorizer.reach(ctx, "workflow.read", "workflow")
         async with scoped_transaction(self._engine, ctx) as conn:
             rows = (
                 await conn.execute(
                     text(
                         "SELECT id, target_kind, target_id, assigned_by, assigned_at, "
                         f"first_used_at FROM {SCHEMA}.connection_assignments "
-                        "WHERE connection_id = :conn AND (CAST(:at AS timestamptz) IS NULL "
+                        "WHERE connection_id = :conn "
+                        "AND CASE target_kind "
+                        "WHEN 'agent' THEN CAST(:agents AS text[]) IS NULL "
+                        "OR target_id = ANY(CAST(:agents AS text[])) "
+                        "WHEN 'workflow' THEN CAST(:workflows AS text[]) IS NULL "
+                        "OR target_id = ANY(CAST(:workflows AS text[])) END "
+                        "AND (CAST(:at AS timestamptz) IS NULL "
                         "OR (assigned_at, id) > (CAST(:at AS timestamptz), CAST(:id AS uuid))) "
                         "ORDER BY assigned_at, id LIMIT :limit"
                     ),
                     {
                         "conn": row.row_id,
+                        "agents": None if agents is None else list(agents),
+                        "workflows": None if workflows is None else list(workflows),
                         "at": after[0],
                         "id": after[1],
                         "limit": params.limit + 1,
@@ -1986,7 +2009,8 @@ class PostgresConnections:
         ``connection.assign_target_not_found`` for a target the caller may not read, the answer an
         unknown one gets (the API layer's read, ``TargetConnections``). A session or a key.
 
-        Ordered by connection id; the cursor is the last id read."""
+        Ordered by connection id over the ones the caller may read, as ``list_connections`` pages
+        (oaf-api#186); the cursor is the last id read."""
         self._admit("list_target_connections", ctx)
         if self._targets is None:
             logger.error("listTargetConnections with no target reader bound; 503")
@@ -1999,6 +2023,7 @@ class PostgresConnections:
             except ApiError:
                 continue  # an id that names no connection names nothing here either
         after = _id_cursor(params, ctx)
+        readable = await self._readable_ids(ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             assigned = {
                 r.connection_id
@@ -2016,11 +2041,14 @@ class PostgresConnections:
                 await conn.execute(
                     text(
                         f"SELECT {_COLUMNS} FROM {SCHEMA}.connections WHERE id = ANY(:ids) "
+                        "AND (CAST(:readable AS uuid[]) IS NULL "
+                        "OR id = ANY(CAST(:readable AS uuid[]))) "
                         "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) "
                         "ORDER BY id LIMIT :limit"
                     ),
                     {
                         "ids": sorted(assigned | named_ids),
+                        "readable": readable,
                         "after": after,
                         "limit": params.limit + 1,
                     },

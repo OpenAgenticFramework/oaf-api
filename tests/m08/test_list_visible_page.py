@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from oaf_kernel.context import TenantContext
 from oaf_kernel.ids import from_uuid
 from oaf_kernel.pagination import MAX_LIMIT, PageParams
 
@@ -72,11 +73,63 @@ def test_one_page_reads_at_most_one_maximum_page_of_rows() -> None:
     assert service._LIST_SCAN == MAX_LIMIT + 1
 
 
+async def _pages(
+    h: RealWorkflowsHarness, ctx: TenantContext, state: str | None = None, q: str | None = None
+) -> list[tuple[list[str], str | None]]:
+    """Every page of one, as its ids and its cursor, following the cursors to the end."""
+    pages: list[tuple[list[str], str | None]] = []
+    cursor: str | None = None
+    for _ in range(30):
+        page = await h.service.list_workflows(ctx, state, q, PageParams(limit=1, cursor=cursor))
+        cursor = page.next_cursor
+        pages.append(([w.id for w in page.items], cursor))
+        if cursor is None:
+            return pages
+    raise AssertionError("the cursors never end")
+
+
+async def test_hidden_workflows_change_no_page_and_no_cursor(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However many workflows are hidden from the caller, past the scan bound too, its pages and
+    cursors are what they were without them, and M1 decides only the caller's (oaf-api#186)."""
+    monkeypatch.setattr(service, "_LIST_SCAN", 3)
+    ana = await harness.context("t1", "session", "builder")
+    bea = await harness.context("t1", "session", "builder")
+    viewer = await harness.context("t1", "session", "viewer")
+    mine = [(await harness.service.create_workflow(bea, f"flow {i}")).id for i in range(2)]
+    filters: list[tuple[str | None, str | None]] = [(None, None), ("draft", None), (None, "flow")]
+    before = [await _pages(harness, bea, *f) for f in filters]
+    assert [ids for ids, _ in before[0]] == [[mine[0]], [mine[1]]]
+
+    hidden = [(await harness.service.create_workflow(ana, f"flow a{i}")).id for i in range(8)]
+    # Half of them before the caller's own.
+    harness.su.execute("SET session_replication_role = replica")
+    harness.su.execute(
+        "UPDATE m08_workflows.workflows SET created_at = created_at - interval '1 day' "
+        "WHERE id = ANY(%s)",
+        ([harness.row_id(w) for w in hidden[:4]],),
+    )
+    harness.su.execute("SET session_replication_role = DEFAULT")
+    decided: list[int] = []
+    filter_authorized = harness.service._authorizer.filter_authorized
+
+    async def counting(ctx: Any, action: str, targets: Any) -> Any:
+        decided.append(len(targets))
+        return await filter_authorized(ctx, action, targets)
+
+    monkeypatch.setattr(harness.service._authorizer, "filter_authorized", counting)
+    assert [await _pages(harness, bea, *f) for f in filters] == before
+    assert max(decided) == 2
+    assert await _pages(harness, viewer) == [([], None)]
+
+
 async def test_past_the_scan_bound_a_short_page_carries_a_cursor_that_reaches_the_rest(
     harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``_LIST_SCAN`` rows read: past them the page is answered short and its cursor, the last row
-    read, still leads to the caller's workflow without skipping it."""
+    """Rows whose access ended after M1 named them are read past, ``_LIST_SCAN`` rows at most:
+    then the page is answered short and its cursor, the last row read, still leads to the caller's
+    workflow without skipping it."""
     monkeypatch.setattr(service, "_LIST_SCAN", 5)
     ana = await harness.context("t1", "session", "builder")
     bea = await harness.context("t1", "session", "builder")
@@ -90,7 +143,11 @@ async def test_past_the_scan_bound_a_short_page_carries_a_cursor_that_reaches_th
         decided.append(len(targets))
         return await filter_authorized(ctx, action, targets)
 
+    async def everything(ctx: Any, action: str, kind: str) -> None:
+        return None
+
     monkeypatch.setattr(harness.service._authorizer, "filter_authorized", counting)
+    monkeypatch.setattr(harness.service._authorizer, "reach", everything)
 
     first = await harness.service.list_workflows(bea, None, None, PageParams(limit=1))
     assert first.items == [] and first.next_cursor is not None

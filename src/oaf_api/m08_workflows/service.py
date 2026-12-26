@@ -466,6 +466,8 @@ class Authorizes(Protocol):
         self, ctx: TenantContext, action: str, targets: list[Target]
     ) -> list[Target]: ...
 
+    async def reach(self, ctx: TenantContext, action: str, kind: str) -> frozenset[str] | None: ...
+
     async def register_resource(self, ctx: TenantContext, ref: TargetRef) -> None: ...
 
     async def thread_principal(self, ctx: TenantContext) -> "RunPrincipal": ...
@@ -562,9 +564,9 @@ def _settings(row: Any) -> WorkflowSettings:
     return WorkflowSettings.model_validate(row.settings)
 
 
-#: How many rows one ``listWorkflows`` page reads, at most, while looking for the workflows its
-#: caller may read (``list_workflows``). M1 decides each row on its own, so this bounds what one
-#: request costs: one page of ``MAX_LIMIT``, the most a single ``LIMIT`` read before the rounds.
+#: How many rows one ``listWorkflows`` page reads, at most (``list_workflows``). M1 decides each row
+#: on its own, so this bounds what one request costs: one page of ``MAX_LIMIT``, the most a single
+#: ``LIMIT`` read before the rounds.
 _LIST_SCAN = MAX_LIMIT + 1
 
 
@@ -1065,14 +1067,12 @@ class PostgresWorkflows:
     ) -> WorkflowPage:
         """``listWorkflows``: the rows the caller may read, oldest first by ``(created_at, id)``.
 
-        Who may read a workflow is M1's decision (``filter_authorized``), taken on rows already
-        read, so one ``LIMIT`` would answer a short or empty page, with a cursor, while the
-        caller's workflows sat further down (a builder with five workflows behind sixty of a
-        colleague's saw none). The rows are read in rounds of ``limit + 1`` until ``limit + 1``
-        readable ones are found or the rows run out; the cursor is then the last workflow shown.
-        At most ``_LIST_SCAN`` rows are read: past that the page is answered short and its
-        cursor is the last row read, so the next page starts after every row already decided
-        and nothing is skipped or repeated."""
+        What the caller may read is part of the statement (M1's ``reach``), so neither a page nor
+        its cursor depends on a workflow the caller may not see (oaf-api#186). M1 still decides
+        each row read (``filter_authorized``). A row it drops, whose access ended since ``reach``
+        was read, is made up for by reading on, in rounds of ``limit + 1``, at most ``_LIST_SCAN``
+        rows per page. Only past that many such rows is a page short, with a cursor at the last
+        row read, and that row too was one ``reach`` named."""
         self._admit("list_workflows", ctx)
         await self._authorizer.authorize(ctx, READ)
         after = _keyset(params, ctx)
@@ -1086,6 +1086,10 @@ class PostgresWorkflows:
             values["q"] = (
                 "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
             )
+        readable = await self._authorizer.reach(ctx, READ, RESOURCE_KIND)
+        if readable is not None:
+            clauses.append("id = ANY(CAST(:readable AS uuid[]))")
+            values["readable"] = [to_uuid(workflow_id, "wf") for workflow_id in readable]
         shown: list[Any] = []
         last_read: Any = None
         more = False
