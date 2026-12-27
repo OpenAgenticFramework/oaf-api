@@ -542,10 +542,12 @@ async def backfill_frozen_generations(engine: AsyncEngine) -> tuple[int, str]:
         if generation is None:
             raise ReleaseRecordError("no release generation is current: run oaf-release-record")
         # Each module writes its own tables (the schema boundary): M6's, then M8's.
+        from oaf_api.m06_agents.frozen_backfill import backfill_content_hash
         from oaf_api.m06_agents.frozen_backfill import backfill_generation as agents
         from oaf_api.m08_workflows.frozen_backfill import backfill_generation as workflows
 
         rows = await agents(conn, generation) + await workflows(conn, generation)
+        await backfill_content_hash(conn)
     return rows, generation
 
 

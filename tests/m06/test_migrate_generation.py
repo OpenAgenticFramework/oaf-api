@@ -21,6 +21,7 @@ from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m05_tools import PlatformPackage
 from oaf_kernel.contracts.m06_agents import AgentVersionRef
 from oaf_kernel.contracts.m07_engines import EngineDescriptor
+from oaf_kernel.db import create_engine, maintenance_transaction
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
@@ -33,6 +34,7 @@ from oaf_api.m05_tools.release_generations import (
     backfill_frozen_generations,
     record_release_generation,
 )
+from oaf_api.m06_agents.frozen_backfill import backfill_content_hash
 from oaf_api.m06_agents.migrate import AgentMigrations
 from oaf_api.m06_agents.types import (
     AgentDraftChange,
@@ -258,6 +260,32 @@ async def test_migrate_makes_a_new_version_on_the_target_and_leaves_the_old_one_
     [audited] = _audits(world, "agent.generation_migrated")
     assert audited["source_version"] == 1 and audited["version"] == 2
     assert (audited["source_generation"], audited["target_generation"]) == (world.g1, world.g2)
+
+
+async def test_a_migrated_version_leaves_the_draft_unchanged(world: World) -> None:
+    """oaf-api#132: the new version comes from the source's draft, so an agent nobody edited does
+    not read as changed after a migration, nor when that version is backfilled on an upgrade."""
+    harness = world.harness
+    ctx = await harness.context("t1", "session", "builder")
+    agent, revision = await _published(world, ctx)
+    await world.migrations.migrate(ctx, agent, 1, revision)
+    assert (await harness.service.get_agent(ctx, agent)).unpublished_changes is False
+
+    harness.su.execute("SET session_replication_role = replica")
+    # Less the tools and examples ``_published`` planted in the version and not in the draft.
+    harness.su.execute(
+        "UPDATE m06_agents.agent_versions SET content_hash = NULL, "
+        'definition = definition || \'{"tools": [], "examples": []}\'::jsonb'
+    )
+    harness.su.execute("SET session_replication_role = DEFAULT")
+    assert (await harness.service.get_agent(ctx, agent)).unpublished_changes is True
+    owner = create_engine(harness.install.url("oaf_owner", harness.database))
+    try:
+        async with maintenance_transaction(owner) as conn:
+            assert await backfill_content_hash(conn) == 1
+    finally:
+        await owner.dispose()
+    assert (await harness.service.get_agent(ctx, agent)).unpublished_changes is False
 
 
 async def test_a_refused_migration_names_every_missing_piece_and_creates_nothing(
