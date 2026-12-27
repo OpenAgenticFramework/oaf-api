@@ -3705,7 +3705,20 @@ def test_the_checked_in_m09_artefact_is_the_snapshot_this_release_carries() -> N
         "0004f_web_access",
         "0004g_web_access_backfill",
         "0004h_narrow_bypass_reads",
+        "0004i_claim_is_current_tenant",
     ], sorted(chain.revisions)
+    # 0004i (oaf-orchestrator#30): A20 replaced in place, and nothing else.
+    parents, claim = chain.revisions["0004i_claim_is_current_tenant"]
+    assert parents == ("0004h_narrow_bypass_reads",), parents
+    assert {
+        sig: (fn.security_definer, fn.volatility, fn.body_digest) for sig, fn in claim.items()
+    } == {
+        "oaf.claim_is_current(uuid,bigint)": (
+            True,
+            "s",
+            "exact-v1:79dbe3b0caf3b610f237ee3604fbe06973c49bb4b47e61b73f30bb67a9e0740e",
+        ),
+    }, claim
     # 0004h (OpenAgenticFramework#229): grants alone, so no definer.
     assert chain.revisions["0004h_narrow_bypass_reads"] == (("0004g_web_access_backfill",), {})
     # 0004g (OpenAgenticFramework#176): an explicit listed_only row for every workspace M9

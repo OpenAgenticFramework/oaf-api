@@ -13,6 +13,9 @@ from oaf_api.db.guard.manifest import (
     EMITTING_MODULES,
     M01_LINK_AND_BOUND_JOB,
     M01_SIGNUP,
+    M09_CLAIM_TENANT,
+    M09_ENGINE_DEFINERS,
+    M09_LONG_LIVED,
     OAF_0001,
     OAF_0003,
     OAF_0012,
@@ -273,6 +276,17 @@ def test_a_later_grant_is_owed_only_once_its_revision_has_run() -> None:
     assert pin.grantees_due(lambda rev: rev != M01_SIGNUP) == pin.executable_by - {
         "oaf_invitation_accept"
     }
+
+
+def test_a20_is_owed_the_body_its_database_has_reached() -> None:
+    """oaf-orchestrator#30: an install still at M9's 0004h owes 0003n's body, one at 0004i the new
+    one, and the callers are the same two logins at both."""
+    pin = next(p for p in DEFINERS if p.signature == "oaf.claim_is_current(uuid,bigint)")
+    order = [M09_ENGINE_DEFINERS, M09_LONG_LIVED, M09_CLAIM_TENANT]
+    for n, expected in enumerate(order, start=1):
+        assert pin.due_migration(lambda rev, n=n: rev in order[:n]) == expected
+    assert pin.executable_by == {"oaf_app", "oaf_worker"}
+    assert pin.granted_later == ()
 
 
 def test_a_later_grant_must_name_a_pinned_grantee() -> None:
