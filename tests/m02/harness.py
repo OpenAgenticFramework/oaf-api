@@ -88,6 +88,7 @@ from oaf_api.auth_app import create_auth_app
 from oaf_api.m01_identity.authorize import PostgresAuthorizer
 from oaf_api.m01_identity.credentials import DefinerFailed
 from oaf_api.m01_identity.resolver import PostgresContextResolver
+from oaf_api.m01_identity.service import Identity
 from oaf_api.m01_identity.sessions import SECURE_COOKIE
 from oaf_api.m02_tenancy.access import SupportGrantRequestMail
 from oaf_api.m02_tenancy.export import ExportSources
@@ -822,6 +823,18 @@ class RealM02Harness:
 
     async def resolve(self, value: SecretStr) -> TenantContext:
         return await self.m01.resolve_bearer(value)
+
+    async def rotate_key(self, ctx: TenantContext) -> SecretStr:
+        # M1's service over this harness's M2 and the real audit log, whose entry is what is read.
+        identity = Identity(
+            self.engine,
+            self.service,
+            self.m01.registry,
+            self._audit,
+            self.m01.email,
+            self.m01.origins,
+        )
+        return (await identity.rotate_current_api_key(ctx)).value
 
     async def declare_actions(self, specs: Sequence[ActionSpec]) -> None:
         await self.m01.declare_actions(specs)
