@@ -8,10 +8,6 @@ planted), and release 2's ``M05AssignmentWritesSuite`` (slice 1c) over the same 
 writes registered (``RealAssignmentWritesHarness``).
 ``M06AssignmentsSuite`` and ``M08AssignmentsSuite`` run in ``test_m06_assignments_real.py`` and
 ``test_m08_assignments_real.py``, over those modules' harnesses and the real M5.
-
-One name of ``M05AssignmentReadsSuite`` is deselected by name against oaf-kernel#334
-(``conftest.PHASE_4_DEFERRED``): it gives a builder API key ``connection.read`` by a share, which
-M1 cannot hold. ``tests/m05/test_assignments.py`` runs every other line of it.
 """
 
 from collections.abc import AsyncIterator
