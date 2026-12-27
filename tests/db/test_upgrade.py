@@ -118,6 +118,23 @@ UPGRADE_FROM: dict[str, dict[str, set[str]]] = {
         "m12_outside_doors": {"0004_expression_preview_scopes"},
         "m17_setup": {"0006_upgrade_registers_tokens"},
     },
+    # The release before oaf-api#20 replaced six revoking definers in place. Heads read from the
+    # v2026.12.42 commit's (2f0c5e4) revision graph.
+    "v2026.12.42": {
+        "oaf": {"0034_narrow_sweep_reads"},
+        "m01_identity": {"0054_narrow_bypass_reads"},
+        "m18_files": {"0012_narrow_bypass_reads"},
+        "m02_tenancy": {"0034_narrow_bypass_reads"},
+        "m03_vault": {"0027_narrow_bypass_reads"},
+        "m13_observability": {"0016_narrow_bypass_reads"},
+        "m04_providers": {"0009_narrow_bypass_reads"},
+        "m05_tools": {"0030_narrow_bypass_reads"},
+        "m06_agents": {"0023_narrow_bypass_reads"},
+        "m15_assistant": {"0011_narrow_bypass_reads"},
+        "m08_workflows": {"0014_narrow_bypass_reads"},
+        "m12_outside_doors": {"0005_narrow_bypass_reads"},
+        "m17_setup": {"0006_upgrade_registers_tokens"},
+    },
 }
 
 

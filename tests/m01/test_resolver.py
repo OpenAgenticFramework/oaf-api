@@ -6,6 +6,7 @@
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
 import pytest
@@ -202,10 +203,9 @@ async def test_identity_poll_drops_the_admission_on_the_revoked_event_that_exist
 ) -> None:
     """M1's poll reaching ``apply_events``, proven on a real event rather than a planted row.
 
-    ``identity.invitation.revoked`` is the only emitted ``identity.*`` type ending in
-    ``.revoked``; that no credential-revoked event exists is oaf-api#178. The tenant is suspended
-    in M2's stub only, with no outbox row and no direct invalidation, so the one thing that can
-    change the answer is M1's poll dropping the admission and forcing a fresh lookup.
+    The tenant is suspended in M2's stub only, with no outbox row and no direct invalidation, so
+    the one thing that can change the answer is M1's poll dropping the admission and forcing a
+    fresh lookup.
     """
     session = await _admitted_admin(harness)
     invitation = await harness.invite("new@example.com", "viewer")
@@ -216,6 +216,53 @@ async def test_identity_poll_drops_the_admission_on_the_revoked_event_that_exist
     harness.tenancy.states[harness.tenant("A")] = "suspended"
     assert await _code(harness.resolve(session)) is None  # still the cached admission
     assert await harness.resolver.poll_identity_outbox() >= 1
+    assert await _code(harness.resolve(session)) == "tenant.suspended"
+
+
+async def _logs_out(harness: RealM01Harness) -> None:
+    await harness.logout(await harness.login("bo@example.com"))
+
+
+async def _logs_out_everywhere(harness: RealM01Harness) -> None:
+    await harness.logout_everywhere(await harness.login("bo@example.com"))
+
+
+async def _is_removed(harness: RealM01Harness) -> None:
+    ctx = await harness.member_context("adm@example.com", "A")
+    await harness.remove_member(ctx, harness.membership("bo@example.com", "A"))
+
+
+@pytest.mark.parametrize("revoke", [_logs_out, _logs_out_everywhere, _is_removed])
+async def test_every_way_a_credential_ends_drops_the_tenants_admissions(
+    harness: RealM01Harness, revoke: Callable[[RealM01Harness], Awaitable[None]]
+) -> None:
+    """oaf-api#20: the real operation, its own event and the real poll. Another tenant's admission
+    stays cached, so the drop is the one tenant's and not the whole cache's."""
+    session = await _admitted_admin(harness)
+    await harness.member("bo@example.com", "A", "builder")
+    await harness.member("cy@example.com", "B", "admin")
+    elsewhere = await harness.login("cy@example.com")
+    await harness.resolve(elsewhere)
+    await harness.resolver.poll_identity_outbox()  # everything before the revocation
+    await harness.resolve(session)
+    await harness.resolve(elsewhere)
+
+    await revoke(harness)
+    harness.tenancy.states[harness.tenant("A")] = "suspended"
+    harness.tenancy.states[harness.tenant("B")] = "suspended"
+    assert await _code(harness.resolve(session)) is None  # still the cached admission
+    assert await harness.resolver.poll_identity_outbox() >= 1
+    assert await _code(harness.resolve(session)) == "tenant.suspended"
+    assert await _code(harness.resolve(elsewhere)) is None
+
+
+async def test_a_key_rotation_drops_the_tenants_admissions(harness: RealM01Harness) -> None:
+    """Rotation ends the presenting key under a type that does not end in ``.revoked``."""
+    session = await _admitted_admin(harness)
+    harness.tenancy.states[harness.tenant("A")] = "suspended"
+    harness.resolver.apply_events([("identity.api_key.created", harness.tenant("A"))])
+    assert await _code(harness.resolve(session)) is None  # ends nothing, drops nothing
+    harness.resolver.apply_events([("identity.api_key.rotated", harness.tenant("A"))])
     assert await _code(harness.resolve(session)) == "tenant.suspended"
 
 

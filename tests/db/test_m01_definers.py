@@ -105,6 +105,19 @@ def _link(
     )
 
 
+def _revoked_events(su: psycopg.Connection) -> list[tuple[uuid.UUID, str, dict[str, str], str]]:
+    """``(tenant, type, payload, actor id)`` of every ``.revoked`` row, in the order written."""
+    return su.execute(
+        "SELECT tenant_id, type, payload, actor ->> 'id' FROM m01_identity.outbox "
+        "WHERE type LIKE '%.revoked' ORDER BY id"
+    ).fetchall()
+
+
+def _session_ended(tenant: uuid.UUID, user: uuid.UUID, scope: str) -> tuple[object, ...]:
+    ref = f"usr_{user.hex}"
+    return (tenant, "identity.session.revoked", {"user_id": ref, "scope": scope}, ref)
+
+
 def _revoked(su: psycopg.Connection, value: SecretStr) -> bool:
     row = su.execute(
         "SELECT revoked FROM oaf.credentials WHERE hash = %s", (bearer_hash(value),)
@@ -449,6 +462,11 @@ def test_revoke_tenant_credentials_only_while_deleting_its_own_tenant(
     app.commit()
     assert _revoked(superuser, caller) and _revoked(superuser, key)
     assert _revoked(superuser, outgoing) and not _revoked(superuser, elsewhere)
+    by = f"ten_{T_A.hex}"
+    assert _revoked_events(superuser) == [
+        (T_A, "identity.tenant_credentials.revoked", {}, by),
+        (T_B, "identity.delegation.revoked", {"acting_tenant_id": by}, by),
+    ]
     assert superuser.execute("SELECT tenant_id, state FROM oaf.jobs ORDER BY state").fetchall() == [
         (T_A, "cancelled"),
         (T_B, "queued"),
@@ -469,6 +487,67 @@ def test_revoke_all_sessions_is_oaf_auths_and_sessions_only(
     assert auth.execute("SELECT oaf.revoke_all_sessions(%s)", (U_OWNER,)).fetchone() == (2,)
     auth.commit()
     assert [_revoked(superuser, v) for v in (s1, s2, key, other)] == [True, True, False, False]
+    # One row per tenant a session ended in, and none for a call that ends nothing.
+    ended = [_session_ended(t, U_OWNER, "everywhere") for t in (T_A, T_B)]
+    assert _revoked_events(superuser) == ended
+    assert auth.execute("SELECT oaf.revoke_all_sessions(%s)", (U_OWNER,)).fetchone() == (0,)
+    auth.commit()
+    assert _revoked_events(superuser) == ended
+
+
+def test_a_rolled_back_revocation_leaves_no_event(
+    superuser: psycopg.Connection, connect: object, seed_credential: SeedCredential
+) -> None:
+    session = seed_credential("session", T_A, U_OWNER)
+    auth = connect("oaf_auth")  # type: ignore[operator]
+    assert auth.execute("SELECT oaf.revoke_all_sessions(%s)", (U_OWNER,)).fetchone() == (1,)
+    auth.rollback()
+    assert not _revoked(superuser, session)
+    assert _revoked_events(superuser) == []
+
+
+def test_a_password_reset_is_named_as_the_scope(
+    superuser: psycopg.Connection, connect: object, seed_credential: SeedCredential
+) -> None:
+    """The scope is read from the reset token this transaction spent, for its own user only."""
+    seed_credential("session", T_A, U_OWNER)
+    seed_credential("session", T_A, U_OTHER)
+    _user(superuser, U_OWNER, "owner@example.com")
+    superuser.execute(
+        "INSERT INTO m01_identity.email_tokens (hash, user_id, purpose, expires_at) "
+        "VALUES (%s, %s, 'password_reset', now() + interval '1 hour')",
+        (_hash("reset"), U_OWNER),
+    )
+    auth = connect("oaf_auth")  # type: ignore[operator]
+    auth.execute("UPDATE m01_identity.email_tokens SET used_at = now()")
+    for user in (U_OWNER, U_OTHER):
+        auth.execute("SELECT oaf.revoke_all_sessions(%s)", (user,))
+    auth.commit()
+    assert _revoked_events(superuser) == [
+        _session_ended(T_A, U_OWNER, "password_reset"),
+        _session_ended(T_A, U_OTHER, "everywhere"),
+    ]
+
+
+def test_only_the_revoking_definers_owner_writes_a_revoked_event(
+    superuser: psycopg.Connection, connect: object
+) -> None:
+    """No application role can name a tenant and put a row in its outbox, and the owner itself
+    writes no other type."""
+    call = "SELECT m01_identity.write_revoked_event(%s, %s, '{}', '{}')"
+    for role in APPLICATION_ROLES:
+        conn = connect(role)  # type: ignore[operator]
+        with pytest.raises(errors.InsufficientPrivilege):
+            conn.execute(call, (T_A, "identity.session.revoked"))
+        conn.rollback()
+    superuser.execute("SET ROLE oaf_owner")
+    try:
+        for tenant, type_ in ((None, "identity.session.revoked"), (T_A, "identity.member.added")):
+            with pytest.raises(errors.InvalidParameterValue):
+                superuser.execute(call, (tenant, type_))
+    finally:
+        superuser.execute("RESET ROLE")
+    assert superuser.execute("SELECT count(*) FROM m01_identity.outbox").fetchone() == (0,)
 
 
 def test_revoke_tenant_credentials_for_takes_the_target_from_this_transactions_delete_row(
@@ -500,6 +579,11 @@ def test_revoke_tenant_credentials_for_takes_the_target_from_this_transactions_d
         superuser.execute("SELECT oaf.revoke_tenant_credentials_for(%s)", (row,))
     assert _revoked(superuser, buyer) and _revoked(superuser, outgoing)
     assert not _revoked(superuser, publisher)
+    by = f"ten_{T_A.hex}"
+    assert _revoked_events(superuser) == [
+        (T_B, "identity.tenant_credentials.revoked", {}, by),
+        (t_c, "identity.delegation.revoked", {"acting_tenant_id": f"ten_{T_B.hex}"}, by),
+    ]
 
 
 def test_mint_buyer_api_key_only_from_this_transactions_publisher_create_row(
@@ -721,6 +805,12 @@ def test_install_and_grant_delegations_and_their_revocation(
     assert superuser.execute(
         "SELECT bool_and(revoked) FROM oaf.credentials WHERE kind = 'delegation'"
     ).fetchone() == (True,)
+    # Both rows are the buyer's, where the delegation was admitted, whichever side revoked it.
+    payload = {"acting_tenant_id": f"ten_{T_A.hex}"}
+    assert _revoked_events(superuser) == [
+        (T_B, "identity.delegation.revoked", payload, f"ten_{T_B.hex}"),
+        (T_B, "identity.delegation.revoked", payload, f"ten_{T_A.hex}"),
+    ]
 
 
 # ---------------------------------------------------------------------------------- the purges
@@ -998,9 +1088,12 @@ def test_revoke_session_family_revokes_only_that_familys_sessions(
         assert _revoked_hash(superuser, digest), digest
     for digest in (kept, no_family, key):
         assert not _revoked_hash(superuser, digest), digest
-    # Already revoked: counted once, not again.
+    # Already revoked: counted once, not again, and no second event.
     assert auth.execute("SELECT oaf.revoke_session_family(%s)", (stolen,)).fetchone() == (0,)
     auth.commit()
+    assert _revoked_events(superuser) == [
+        _session_ended(tenant, U_OWNER, "logout") for tenant in (T_A, T_B)
+    ]
     with pytest.raises(errors.InvalidParameterValue):
         auth.execute("SELECT oaf.revoke_session_family(NULL)")
     auth.rollback()
@@ -1039,9 +1132,13 @@ def test_revoke_session_ignores_non_session_kind_and_refuses_malformed_hash(
             auth.execute("SELECT oaf.revoke_session(%s)", (malformed,))
         auth.rollback()
     assert not _revoked_hash(superuser, target), "nothing above touched the session"
+    assert _revoked_events(superuser) == []
 
-    assert auth.execute("SELECT oaf.revoke_session(%s)", (target,)).fetchone() == (True,)
-    auth.commit()
+    # Twice: the second still answers that the session exists, and writes no second event.
+    for _ in range(2):
+        assert auth.execute("SELECT oaf.revoke_session(%s)", (target,)).fetchone() == (True,)
+        auth.commit()
+    assert _revoked_events(superuser) == [_session_ended(T_A, U_OWNER, "logout")]
     assert _revoked_hash(superuser, target)
     assert not _revoked_hash(superuser, sibling), "one row, not its family"
     app = connect("oaf_app")  # type: ignore[operator]

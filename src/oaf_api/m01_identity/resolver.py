@@ -19,10 +19,10 @@ keeps: deletion revoked every other credential). Internal calls forward the ``(h
 and come in here directly; they never parse a value.
 
 Admissions are cached per process, keyed by ``(hash, tenant)`` (ADR 0014 *open bug class*: every key
-includes the tenant), for ``ttl`` seconds, and dropped on ``tenancy.tenant.*`` and
-``identity.*.revoked`` events. A cached admission only saves this lookup: every later transaction
-of the request derives the tenant from the live credential again, so a revoked credential is
-refused at its first data access whatever the cache holds.
+includes the tenant), for ``ttl`` seconds, and dropped on ``tenancy.tenant.*`` events and on the
+``identity.*`` events that end a credential. A cached admission only saves this lookup: every later
+transaction of the request derives the tenant from the live credential again, so a revoked
+credential is refused at its first data access whatever the cache holds.
 
 **What drives the invalidation** (oaf-api#145): :meth:`PostgresContextResolver.refresh_forever`,
 started by the lifespan of each process that holds a cache -- ``create_app`` and
@@ -31,18 +31,21 @@ instance and there is one instance per process: a separate worker or sweeper pol
 would invalidate only its own. Several pollers do not interfere -- both readers are ``STABLE`` and
 each cursor lives on its own instance.
 
-**What this does not cover** (oaf-api#178). The invalidation is only as good as the events that
-exist:
+**Which events drop what** (oaf-api#20):
 
-* no credential-revoked event is emitted at all -- the one ``identity.*`` type ending in
-  ``.revoked`` is ``identity.invitation.revoked``, which is an invitation and not a credential. So
-  polling does **not** shorten the window for a revoked session, API key or delegation. That window
-  is closed instead by ``scope_transaction``, which refuses a hash the database does not know
-  before the caller's body runs a query.
-* a deletion's ``tenancy.tenant.deleted`` (A61 and A62 write it; they are called since oaf-api#125)
-  reaches this cache through the poll, like any ``tenancy.tenant.*``; in the process that performed
-  the deletion M2 also announces it at once (``notify_changes_to``). Its credentials are revoked
-  in the same transaction, so ``scope_transaction`` refuses them at their next data access too.
+* **an identity event drops its own tenant's admissions**: every type ending in ``.revoked``, and
+  the two changes that end a credential under another name, ``identity.member.removed`` (the
+  member's sessions in that tenant) and ``identity.api_key.rotated`` (the replaced key). Revoking a
+  session, a delegation or a tenant's credentials writes its ``.revoked`` row inside the definer
+  that revokes, in the tenant the credential reaches (m01_identity/0055), so no path revokes
+  without it. The event names no credential, so the whole tenant is dropped;
+* **a tenancy event drops everything, and that is the intended design.** M2's ``read_outbox``
+  answers no tenant, and mapping an event to one would grant this process a read across every
+  tenant's outbox. Tenant lifecycle changes are rare and a dropped admission costs one lookup.
+
+It leaves out a run's or a job's credential, which its own claim or end revokes with no event. As
+for every kind, ``scope_transaction`` refuses a revoked one before the caller's body runs a query,
+whatever this cache holds.
 
 What polling genuinely closes is tenant **state**: ``scope_transaction`` never asks it, so a
 suspended tenant admitted from this cache has nothing else to catch it.
@@ -128,6 +131,9 @@ from oaf_api.m12_outside_doors.gateway import operation_of
 from oaf_api.settings import ADMISSION_ENV
 
 logger = logging.getLogger(__name__)
+
+#: Identity events that end a credential under a type not ending in ``.revoked``.
+_ENDS_A_CREDENTIAL = frozenset({"identity.member.removed", "identity.api_key.rotated"})
 
 MCP_PREFIX = "/v1/mcp"
 DEFAULT_TTL = 5.0
@@ -434,7 +440,9 @@ class PostgresContextResolver:
         for event_type, tenant_id in events:
             if event_type.startswith("tenancy.tenant."):
                 self.invalidate_tenant(tenant_id)
-            elif event_type.startswith("identity.") and event_type.endswith(".revoked"):
+            elif event_type in _ENDS_A_CREDENTIAL or (
+                event_type.startswith("identity.") and event_type.endswith(".revoked")
+            ):
                 # A revoked credential's hash is not in the event: drop the tenant's admissions.
                 self.invalidate_tenant(tenant_id)
 

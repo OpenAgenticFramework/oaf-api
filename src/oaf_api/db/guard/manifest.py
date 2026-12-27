@@ -2381,6 +2381,9 @@ M01_USER_DIRECTORY = "m01_identity/0051_operator_user_directory"
 # ``oaf.current_session_enrolment_required()``, so a workspace that requires two-factor holds its
 # unenrolled members to enrolment instead of to a code prompt they cannot answer.
 M01_TWO_FACTOR_SINCE = "m01_identity/0053_two_factor_required_since"
+# oaf-api#20: revoking sessions, delegations or a tenant's credentials writes its event. Six
+# definers replaced in place, and the one that writes the rows across the tenant wall.
+M01_REVOKED_EVENTS = "m01_identity/0055_revoked_events"
 # The operator's workspace directory (``listWorkspaceDirectory``): every workspace with its member
 # count and owner ids, read only, behind the operator check.
 M02_WORKSPACE_DIRECTORY = "m02_tenancy/0033_operator_ws_directory"
@@ -4073,7 +4076,26 @@ DEFINERS: tuple[DefinerPin, ...] = (
         1,
         M01_RESET_TOKEN,
     ),
-    _pin("oaf.revoke_tenant_credentials()", OWNER, {APP}, "v", 1, M01_DEFINERS),  # A8
+    # oaf-api#20. Writes one ``identity.*.revoked`` row in the tenant it is given, so its only
+    # executor is the owner of the six definers below that revoke (A8, A11, A42, A44, A127, A128):
+    # no application role may name a tenant to it. Its owner gains no grant.
+    _pin(
+        "m01_identity.write_revoked_event(uuid,text,jsonb,jsonb)",
+        MEMBERSHIP_EVENTS,
+        {OWNER},
+        "v",
+        1,
+        M01_REVOKED_EVENTS,
+    ),
+    _pin(
+        "oaf.revoke_tenant_credentials()",
+        OWNER,
+        {APP},
+        "v",
+        1,
+        M01_REVOKED_EVENTS,
+        replaces=M01_DEFINERS,
+    ),  # A8
     # A11. ``oaf_setup_writer`` joins its grantees from m01_identity/0018: A132 revokes the
     # recovered operator's sessions through this function rather than carrying a second copy of
     # that statement (oaf-api#242).
@@ -4083,8 +4105,9 @@ DEFINERS: tuple[DefinerPin, ...] = (
         {AUTH, SETUP_WRITER},
         "v",
         1,
-        M01_DEFINERS,
+        M01_REVOKED_EVENTS,
         granted_later={SETUP_WRITER: M01_FIRST_ADMIN},
+        replaces=M01_DEFINERS,
     ),  # A11
     _pin("oaf.mint_buyer_api_key(uuid)", CROSSMINT, {APP}, "v", 1, M01_TENANT_BOUND),  # A22
     # A24's three-argument form: replaced in place by 0011, then dropped by 0012 when the form
@@ -4112,15 +4135,47 @@ DEFINERS: tuple[DefinerPin, ...] = (
     _pin(
         "oaf.mint_restore_session(uuid,text,uuid,uuid)", MINTING, {AUTH}, "v", 1, M01_FAMILY
     ),  # A24
-    _pin("oaf.revoke_session_family(uuid)", OWNER, {AUTH}, "v", 1, M01_FAMILY),  # A127
-    _pin("oaf.revoke_session(text)", OWNER, {AUTH}, "v", 1, M01_FAMILY),  # A128
+    _pin(
+        "oaf.revoke_session_family(uuid)",
+        OWNER,
+        {AUTH},
+        "v",
+        1,
+        M01_REVOKED_EVENTS,
+        replaces=M01_FAMILY,
+    ),  # A127
+    _pin(
+        "oaf.revoke_session(text)",
+        OWNER,
+        {AUTH},
+        "v",
+        1,
+        M01_REVOKED_EVENTS,
+        replaces=M01_FAMILY,
+    ),  # A128
     # Restore sessions are admitted to the restore and reads only, whatever the tenant's state
     # (oaf-api#210): the predicate authorize and M1's writes ask.
     _pin("oaf.current_credential_is_restore()", OPERATOR_CHECK, {APP}, "s", 1, M01_RESTORE),
     _pin("oaf.mint_delegation_for_grant(text,uuid)", MINTING, {APP}, "v", 1, M01_TENANT_BOUND),
     _pin("oaf.mint_install_delegation(text,uuid)", MINTING, {APP}, "v", 1, M01_TENANT_BOUND),
-    _pin("oaf.revoke_delegations(uuid,uuid)", OWNER, {APP}, "v", 1, M01_DEFINERS),  # A42
-    _pin("oaf.revoke_tenant_credentials_for(uuid)", OWNER, {TENANCY}, "v", 1, M01_DEFINERS),
+    _pin(
+        "oaf.revoke_delegations(uuid,uuid)",
+        OWNER,
+        {APP},
+        "v",
+        1,
+        M01_REVOKED_EVENTS,
+        replaces=M01_DEFINERS,
+    ),  # A42
+    _pin(
+        "oaf.revoke_tenant_credentials_for(uuid)",
+        OWNER,
+        {TENANCY},
+        "v",
+        1,
+        M01_REVOKED_EVENTS,
+        replaces=M01_DEFINERS,
+    ),  # A44
     _pin(
         "oaf.purge_tenant_authority_rows(uuid)",
         OWNER,

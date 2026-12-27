@@ -12,8 +12,8 @@ together. The same seam as ``TenancyReads``, for events rather than reads.
 
 ``read_outbox`` returns no tenant on purpose -- "No payload leaves here" -- and A78, which maps an
 event to its tenant, is granted to ``oaf_maint`` alone. So a consumer of this cannot be told *which*
-tenant changed, and the only invalidation it can drive is a whole-cache one. oaf-api#178 carries the
-grant question that would make it per-tenant.
+tenant changed, and the invalidation it drives is a whole-cache one. That is the intended design
+(oaf-api#20): these events are rare, and a per-tenant answer would cost a read across tenants.
 """
 
 import uuid

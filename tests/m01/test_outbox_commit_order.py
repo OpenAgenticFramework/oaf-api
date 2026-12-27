@@ -84,8 +84,7 @@ OUTBOXES = (
             "VALUES (%s, %s, '{}'::jsonb, '{}'::jsonb)"
         ),
         event_id="event_id",
-        # The only ``identity.*.revoked`` type the module emits (oaf-api#178); the cache drops the
-        # tenant's admissions on it.
+        # An ``identity.*.revoked`` type: the cache drops the tenant's admissions on it.
         late_type="identity.invitation.revoked",
         early_type="identity.member.added",
         poll=_poll_identity,
