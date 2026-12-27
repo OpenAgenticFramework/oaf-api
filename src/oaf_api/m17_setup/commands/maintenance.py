@@ -822,6 +822,9 @@ def networks_to_move(
 DATABASE_IMAGES = frozenset(
     {"postgres", "library/postgres", "pgvector/pgvector", "openagenticframework/oaf-postgres"}
 )
+#: Their last path components. An image with one of these under any other path, such as a mirror's
+#: ``host/project/postgres``, may be the database or somebody else's build: refused, not guessed.
+_DATABASE_NAMES = frozenset(name.rpartition("/")[2] for name in DATABASE_IMAGES)
 
 
 def image_repository(image: str) -> str:
@@ -846,18 +849,31 @@ def split_services(config: dict[str, Any]) -> tuple[list[str], list[str]]:
     services = config.get("services")
     if not isinstance(services, dict) or not services:
         raise MaintenanceError("the resolved compose file declares no services")
-    database = sorted(
-        name
-        for name, body in services.items()
+    holds_data = {
+        name: str(body.get("image", ""))
+        for name, body in sorted(services.items())
         if isinstance(body, dict)
-        and image_repository(str(body.get("image", ""))) in DATABASE_IMAGES
         and any(
             isinstance(mount, dict) and mount.get("target") == POSTGRES_DATA
             for mount in body.get("volumes") or []
         )
-    )
+    }
+    database = [n for n, image in holds_data.items() if image_repository(image) in DATABASE_IMAGES]
+    unsure = [
+        f"{name} ({image})"
+        for name, image in holds_data.items()
+        if name not in database and image_repository(image).rpartition("/")[2] in _DATABASE_NAMES
+    ]
+    if unsure:
+        raise MaintenanceError(
+            f"cannot tell whether {', '.join(unsure)} is the install's database: it has the "
+            "name of a database image under an unknown path, and nothing is stopped on a guess. "
+            f"Name the image by one of {', '.join(sorted(DATABASE_IMAGES))}, directly after the "
+            "registry host if there is one"
+        )
     if len(database) != 1:
-        raise MaintenanceError(f"expected one database service, the compose file has {database}")
+        found = ", ".join(f"{name} ({holds_data[name]})" for name in database) or "none"
+        raise MaintenanceError(f"expected one database service, the compose file has {found}")
     return database, sorted(n for n in services if n not in database)
 
 

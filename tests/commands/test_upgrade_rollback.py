@@ -234,6 +234,58 @@ def test_an_image_merely_named_like_postgres_is_not_the_database(image: str) -> 
         split_services(_config(db={**PG, "image": image}))
 
 
+@pytest.mark.parametrize("second", [None, "postgres:16"])
+@pytest.mark.parametrize(
+    "image",
+    [
+        "mirror.local/project/postgres:16",
+        "mirror.local:5000/hub/library/postgres:16@sha256:" + "a" * 64,
+        "mirror.local/project/pgvector/pgvector:0.8.0-pg16",
+        "mirror.local/project/openagenticframework/oaf-postgres:1",
+        "project/postgres:16",
+    ],
+)
+def test_a_database_image_under_a_nested_path_is_refused_by_name(
+    image: str, second: str | None
+) -> None:
+    """oaf-api#30: a database pulled through a mirror that nests it was not recognised, so with a
+    second, plainly named database beside it that one was taken and the real one stopped. Alone or
+    beside another, the refusal names the service and its image."""
+    services: dict[str, dict[str, Any]] = {"db": {**PG, "image": image}, "api": {"image": "a"}}
+    if second is not None:
+        services["other"] = {**PG, "image": second}
+    with pytest.raises(MaintenanceError) as refused:
+        split_services(_config(**services))
+    assert f"db ({image})" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "postgres-exporter:1",
+        "mirror.local/project/postgres-exporter:1",
+        "pgvector/pgvector-tools:1",
+        "mirror.local/project/pgvector/pgvector-tools:1",
+    ],
+)
+def test_a_tool_named_like_the_database_does_not_stand_in_its_way(image: str) -> None:
+    config = _config(db=PG, tool={**PG, "image": image})
+    assert split_services(config) == (["db"], ["tool"])
+
+
+def test_a_nested_image_that_holds_no_data_is_not_a_database() -> None:
+    """secrets-init runs the database's image without its data directory, mirrored or not."""
+    config = _config(db=PG, **{"secrets-init": {"image": "mirror.local/project/postgres:16"}})
+    assert split_services(config) == (["db"], ["secrets-init"])
+
+
+def test_two_databases_are_refused_with_both_named() -> None:
+    with pytest.raises(MaintenanceError) as refused:
+        split_services(_config(a=PG, b={**PG, "image": PGVECTOR}))
+    assert "a (postgres:16)" in str(refused.value)
+    assert f"b ({PGVECTOR})" in str(refused.value)
+
+
 @pytest.mark.parametrize(
     "config",
     [_config(api={"image": "oaf-api"}), _config(a=PG, b=PG), {"services": {}}, {}],
