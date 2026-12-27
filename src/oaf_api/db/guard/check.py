@@ -1526,12 +1526,10 @@ def _check_triggers(conn: Connection, manifest: Manifest, delivery: _Delivery) -
     functions: dict[str, tuple[TriggerPin, str | None]] = {}
     for pin in manifest.triggers:
         # Owed from the revision that created it; a replacement in place changes only the body.
-        if delivery.done(pin.migration):
-            revision = pin.migration
-        elif pin.replaces is not None and delivery.done(pin.replaces):
-            revision = pin.replaces
-        else:
+        owed = [r for r in pin.revisions if delivery.done(r)]
+        if not owed:
             continue
+        revision = owed[0]
         where = f"trigger {pin.table}.{pin.name}"
         schema, _, table = pin.table.partition(".")
         rows = _rows(
@@ -1633,7 +1631,7 @@ def check(conn: Connection, manifest: Manifest, *, phase: int) -> list[str]:
             for privileges in tables.values()
             for rev in privileges.values()
         ]
-        + [t.migration for t in manifest.triggers]
+        + [rev for t in manifest.triggers for rev in t.revisions]
         + _landing_migrations(manifest),
     )
     return [

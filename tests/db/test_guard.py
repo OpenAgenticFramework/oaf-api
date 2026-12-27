@@ -1115,14 +1115,86 @@ def test_a_frozen_row_trigger_is_owed_its_old_body_until_its_replacement_has_run
         if p.function
         in ("m06_agents.frozen_definition_immutable()", "m08_workflows.frozen_workflow_immutable()")
     ]
-    assert sorted({(p.replaces, p.migration) for p in frozen}) == [
-        ("m06_agents/0006_agents_phase3", "m06_agents/0017_frozen_release_generation"),
-        ("m08_workflows/0001_workflows", "m08_workflows/0010_frozen_release_generation"),
+    assert sorted({p.revisions for p in frozen}) == [
+        (
+            "m06_agents/0024_version_content_hash",
+            "m06_agents/0017_frozen_release_generation",
+            "m06_agents/0006_agents_phase3",
+        ),
+        ("m08_workflows/0010_frozen_release_generation", "m08_workflows/0001_workflows"),
     ]
     for pin in frozen:
-        old = _trigger_function_digest(pin, pin.replaces)
-        new = _trigger_function_digest(pin, pin.migration)
-        assert old is not None and new is not None and old != new, pin
+        bodies = [_trigger_function_digest(pin, revision) for revision in pin.revisions]
+        assert None not in bodies and len(set(bodies)) == len(bodies), pin
+
+
+def test_every_trigger_pin_of_one_function_names_the_same_revisions() -> None:
+    """The live check compares a function's body once, against the first pin that names it
+    (``_check_triggers``), so a second trigger on the same function with other revisions would
+    never be compared. The frozen-definition function has two: versions and test snapshots."""
+    by_function: dict[str, set[tuple[str | None, ...]]] = {}
+    for pin in MANIFEST.triggers:
+        by_function.setdefault(pin.function, set()).add(pin.revisions)
+    assert {f: r for f, r in by_function.items() if len(r) > 1} == {}
+    shared = [
+        p.table
+        for p in MANIFEST.triggers
+        if p.function == "m06_agents.frozen_definition_immutable()"
+    ]
+    assert sorted(shared) == ["m06_agents.agent_test_snapshots", "m06_agents.agent_versions"]
+
+
+_FROZEN = "m06_agents.frozen_definition_immutable()"
+_FROZEN_STAGES = (
+    "0006_agents_phase3",
+    "0017_frozen_release_generation",
+    "0024_version_content_hash",
+)
+
+
+def _frozen_body(revision: str) -> str:
+    """``revision``'s own text of the frozen-definition function, as a replacement."""
+    module = importlib.import_module(f"oaf_api.m06_agents.migrations.versions.{revision}")
+    texts: list[str] = []
+    for value in vars(module).values():
+        texts += [value] if isinstance(value, str) else []
+        texts += [v for v in value if isinstance(v, str)] if isinstance(value, tuple) else []
+    (found,) = [t for t in texts if t.startswith("CREATE") and f"FUNCTION {_FROZEN} RETURNS" in t]
+    return found.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+
+
+@pytest.mark.parametrize("stage", _FROZEN_STAGES)
+def test_a_frozen_row_trigger_owes_exactly_the_body_of_the_newest_revision_that_ran(
+    superuser: psycopg.Connection, owner_conn: Connection, stage: str
+) -> None:
+    """oaf-api#132: with only 0006 run, with 0017, and at 0024, the database owes that revision's
+    body and is refused either of the others; and a trigger missing or disabled is refused at
+    every one of them."""
+
+    def found() -> list[str]:
+        return [
+            f
+            for f in _findings(owner_conn)
+            if f.startswith((f"trigger function {_FROZEN}", "trigger m06_agents."))
+            and "frozen_definition_immutable" in f
+        ]
+
+    superuser.execute("UPDATE m06_agents.alembic_version SET version_num = %s", (stage,))
+    for body in _FROZEN_STAGES:
+        superuser.execute(_frozen_body(body))
+        assert found() == (
+            []
+            if body == stage
+            else [f"trigger function {_FROZEN}: body does not match what m06_agents/{stage} wrote"]
+        ), body
+
+    superuser.execute(_frozen_body(stage))
+    for table in ("agent_versions", "agent_test_snapshots"):
+        on = f"m06_agents.{table}"
+        superuser.execute(f"ALTER TABLE {on} DISABLE TRIGGER frozen_definition_immutable")
+        assert f"trigger {on}.frozen_definition_immutable: enabled='D' (pinned 'O')" in found()
+        superuser.execute(f"DROP TRIGGER frozen_definition_immutable ON {on}")
+        assert f"trigger {on}.frozen_definition_immutable: in the manifest but missing" in found()
 
 
 def test_guard_passes_the_fixture_with_its_trigger(
@@ -4943,17 +5015,19 @@ def test_every_replacement_chain_is_oldest_first() -> None:
     chain of each pin must be strictly increasing; a chain that crosses modules has no such order
     and must not have earlier revisions to misorder."""
     checked = 0
-    for pin in MANIFEST.definers:
+    pins: list[tuple[str, DefinerPin | TriggerPin]] = [(p.signature, p) for p in MANIFEST.definers]
+    pins += [(f"{t.table}.{t.name}", t) for t in MANIFEST.triggers]
+    for where, pin in pins:
         if pin.replaces is None:
-            assert pin.replaces_earlier == (), pin.signature
+            assert pin.replaces_earlier == (), where
             continue
         chain = (*pin.replaces_earlier, pin.replaces, pin.migration)
         modules = {rev.partition("/")[0] for rev in chain}
         if len(modules) > 1:
-            assert pin.replaces_earlier == (), (pin.signature, chain)
+            assert pin.replaces_earlier == (), (where, chain)
             continue
         names = [rev.partition("/")[2] for rev in chain]
-        assert names == sorted(set(names)), (pin.signature, chain)
+        assert names == sorted(set(names)), (where, chain)
         checked += 1
     assert checked >= 40, checked
 

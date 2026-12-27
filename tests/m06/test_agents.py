@@ -7,17 +7,17 @@ The tests the ticket names (oaf-api#291), plus the controls each one needs to me
 """
 
 import uuid
-from collections.abc import Awaitable
 
 import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m04_providers import ModelDefaults, ModelRef
 from oaf_kernel.contracts.m06_agents import AgentEngineSettings, AgentVersionRef
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import to_uuid
+from oaf_kernel.ids import new_id, to_uuid
 from oaf_kernel.pagination import PageParams
 
-from oaf_api.m06_agents.types import Agent, AgentDraftChange, AgentModelChoice, EngineChoice
+from oaf_api.m06_agents.service import _hash_content
+from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from tests.m06.harness import (
     MINIMAL,
     STUB_MODEL,
@@ -328,86 +328,96 @@ async def test_the_created_by_filter_shows_no_agent_the_list_would_not(
     ]
 
 
-async def test_a_listed_row_that_cannot_be_compared_does_not_refuse_the_page(
+async def test_a_version_with_no_content_hash_shows_unpublished_changes(
     harness: RealAgentsHarness,
 ) -> None:
-    """oaf-api#125: a published agent whose live version validates but cannot be compared (its
-    ``git`` setting stored as ``true``, not an object) lists with ``unpublished_changes`` true
-    (the contract's badge errs "once too often, never once too few", M06-agents.md item 5), and
-    the rest of the page still answers. The control: the same page lists the healthy agent."""
-    ctx, broken = await _publishable(harness)
-    agent = await harness.service.get_agent(ctx, broken)
-    await harness.service.publish_agent(ctx, broken, agent.revision)
-    healthy = await harness.service.create_agent(ctx, "Healthy", None)
-    # Versions are immutable behind a trigger; planted past it, as a bad stored row would be.
+    """oaf-api#132: a live version whose ``content_hash`` was never recorded answers
+    ``unpublished_changes`` true from every operation ("once too often, never once too few",
+    M06-agents.md item 5), and publishing again clears it. The control: a healthy published agent
+    on the same page answers false."""
+    ctx, bare = await _publishable(harness)
+    agent = await harness.service.get_agent(ctx, bare)
+    await harness.service.publish_agent(ctx, bare, agent.revision)
+    second, healthy = await _publishable(harness)
+    other = await harness.service.get_agent(second, healthy)
+    await harness.service.publish_agent(second, healthy, other.revision)
+    # Versions are immutable behind a trigger; planted past it.
     harness.su.execute("SET session_replication_role = replica")
     harness.su.execute(
-        "UPDATE m06_agents.agent_versions SET definition = jsonb_set(definition, "
-        "'{engine_settings,git}', 'true'::jsonb, true) WHERE agent_id = %s",
-        (to_uuid(broken, "agt"),),
+        "UPDATE m06_agents.agent_versions SET content_hash = NULL WHERE agent_id = %s",
+        (to_uuid(bare, "agt"),),
     )
     harness.su.execute("SET session_replication_role = DEFAULT")
 
-    page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
-    assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
+    async def listed() -> dict[str, bool]:
+        page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+        return {a.id: a.unpublished_changes for a in page.items}
+
+    assert await listed() == {bare: True, healthy: False}
+    opened = await harness.service.get_agent(ctx, bare)
+    assert opened.unpublished_changes is True
+    written = await harness.service.update_agent_draft(
+        ctx, bare, opened.revision, AgentDraftChange(prompt="Answer briefly.")
+    )
+    assert written.unpublished_changes is True
+    rolled = await harness.service.rollback_agent(ctx, bare, 1)
+    assert rolled.unpublished_changes is True
+
+    again = await harness.service.get_agent(ctx, bare)
+    await harness.service.publish_agent(ctx, bare, again.revision)
+    assert (await harness.service.get_agent(ctx, bare)).unpublished_changes is False
+    assert await listed() == {bare: False, healthy: False}
 
 
-async def test_a_live_version_that_cannot_be_compared_never_refuses_a_read_or_a_write(
-    harness: RealAgentsHarness, caplog: pytest.LogCaptureFixture
+async def test_every_draft_field_shows_unpublished_changes_and_undoing_it_clears_them(
+    harness: RealAgentsHarness,
 ) -> None:
-    """oaf-api#134: a live version that validates but cannot be compared (its ``git`` setting is
-    not an object) answers ``unpublished_changes`` true, with a warning, from ``getAgent``,
-    ``updateAgentDraft`` and ``rollbackAgent`` as from ``listAgents``. The control: before the row
-    is damaged the same read answers false."""
+    """oaf-api#132: the hash covers the avatar and the choices publish resolves (a run time equal
+    to its default, a ``use_tenant`` fallback), not only what the frozen definition can tell apart,
+    and not the draft revision: putting the old value back reads as unchanged. ``getAgent``,
+    ``updateAgentDraft`` and ``listAgents`` agree at each step."""
     ctx, agent_id = await _publishable(harness)
     agent = await harness.service.get_agent(ctx, agent_id)
     await harness.service.publish_agent(ctx, agent_id, agent.revision)
-    assert (await harness.service.get_agent(ctx, agent_id)).unpublished_changes is False
-    harness.su.execute("SET session_replication_role = replica")
-    harness.su.execute(
-        "UPDATE m06_agents.agent_versions SET definition = jsonb_set(definition, "
-        "'{engine_settings,git}', 'true'::jsonb, true) WHERE agent_id = %s",
-        (to_uuid(agent_id, "agt"),),
-    )
-    harness.su.execute("SET session_replication_role = DEFAULT")
+    avatar = harness.files.allow(ctx, new_id("fil"))
 
-    async def warned(call: Awaitable[Agent]) -> Agent:
-        caplog.clear()
-        answered = await call
-        assert answered.unpublished_changes is True
-        assert "unpublished_changes not computed" in caplog.text
-        return answered
-
-    opened = await warned(harness.service.get_agent(ctx, agent_id))
-    await warned(
-        harness.service.update_agent_draft(
-            ctx, agent_id, opened.revision, AgentDraftChange(prompt="Changed")
+    async def edit(**change: object) -> bool:
+        now = await harness.service.get_agent(ctx, agent_id)
+        written = await harness.service.update_agent_draft(
+            ctx,
+            agent_id,
+            now.revision,
+            AgentDraftChange(**change),  # type: ignore[arg-type]
         )
-    )
-    await warned(harness.service.rollback_agent(ctx, agent_id, 1))
+        opened = await harness.service.get_agent(ctx, agent_id)
+        page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
+        answers = {written.unpublished_changes, opened.unpublished_changes}
+        answers |= {a.unpublished_changes for a in page.items}
+        assert len(answers) == 1, (change, answers)
+        return answers.pop()
+
+    assert await edit(avatar_file_id=avatar) is True
+    assert await edit(avatar_file_id=None) is False
+    assert await edit(max_run_time=900) is True  # the default, which publish would resolve to
+    assert await edit(max_run_time=None) is False
+    assert await edit(fallback=[]) is True  # what the default, ``use_tenant``, resolved to here
+    assert await edit(fallback="use_tenant") is False
+    assert await edit(prompt="Changed") is True
+
+    now = await harness.service.get_agent(ctx, agent_id)
+    await harness.service.publish_agent(ctx, agent_id, now.revision)
+    assert (await harness.service.get_agent(ctx, agent_id)).unpublished_changes is False
 
 
-async def test_a_live_version_that_does_not_validate_shows_unpublished_changes(
-    harness: RealAgentsHarness,
-) -> None:
-    """oaf-api#125: a published agent whose live version no longer validates cannot be compared,
-    so ``getAgent`` and ``listAgents`` both answer ``unpublished_changes`` true ("once too often,
-    never once too few", M06-agents.md item 5) rather than refusing the read. The control: a
-    healthy published agent on the same page answers false."""
-    ctx, broken = await _publishable(harness)
-    agent = await harness.service.get_agent(ctx, broken)
-    await harness.service.publish_agent(ctx, broken, agent.revision)
-    healthy = await harness.service.create_agent(ctx, "Healthy", None)
-    harness.su.execute("SET session_replication_role = replica")
-    harness.su.execute(
-        "UPDATE m06_agents.agent_versions SET definition = '{}'::jsonb WHERE agent_id = %s",
-        (to_uuid(broken, "agt"),),
-    )
-    harness.su.execute("SET session_replication_role = DEFAULT")
-
-    assert (await harness.service.get_agent(ctx, broken)).unpublished_changes is True
-    page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
-    assert {a.id: a.unpublished_changes for a in page.items} == {broken: True, healthy.id: False}
+def test_the_content_hash_is_stored_so_its_formula_does_not_move() -> None:
+    """oaf-api#132: a change here marks every published agent as changed. A field at null, false or
+    an empty list is not hashed, so a field added later does not either."""
+    content = {"name": "A", "creativity": 0.5, "connections": ["c2", "c1"], "summary_only": True}
+    pinned = "sha256:60ebb7cdf6208873584738c57ae6128e1ba0c5bbdc4d1026c36465d270199ab2"
+    assert _hash_content(content) == pinned
+    unset = {"new_text": None, "new_flag": False, "new_list": [], "connections": ["c1", "c2"]}
+    assert _hash_content({**content, **unset}) == pinned
+    assert _hash_content({**content, "summary_only": False}) != pinned
 
 
 @pytest.mark.parametrize(

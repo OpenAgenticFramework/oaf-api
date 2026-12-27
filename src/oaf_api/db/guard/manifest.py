@@ -372,6 +372,17 @@ class TriggerPin:
     # owed from ``replaces`` on, with the body ``replaces`` wrote until ``migration`` has run and
     # the body ``migration`` wrote from then (OpenAgenticFramework#34: the frozen-row triggers).
     replaces: str | None = None
+    # Earlier revisions still, **oldest first**, as ``DefinerPin.replaces_earlier``: ``replaces``
+    # is the one immediately before ``migration``, and these are the ones before that.
+    replaces_earlier: tuple[str, ...] = ()
+
+    @property
+    def revisions(self) -> tuple[str | None, ...]:
+        """Every revision that wrote the function's body, newest first. The newest one that has
+        run is the one body a database owes; with none run the trigger is not due yet."""
+        if self.replaces is None:
+            return (self.migration,)
+        return (self.migration, self.replaces, *reversed(self.replaces_earlier))
 
 
 @dataclass(frozen=True)
@@ -6994,9 +7005,11 @@ TRIGGERS += tuple(
         timing="BEFORE",
         events=events,
         function="m06_agents.frozen_definition_immutable()",
-        # OpenAgenticFramework#34: the backfill's one update is admitted from here on.
-        migration="m06_agents/0017_frozen_release_generation",
-        replaces=M06_TABLES,
+        # The backfills' updates: a missing generation from 0017 on (OpenAgenticFramework#34), a
+        # version's missing content hash from 0024 on (oaf-api#132).
+        migration="m06_agents/0024_version_content_hash",
+        replaces="m06_agents/0017_frozen_release_generation",
+        replaces_earlier=(M06_TABLES,),
     )
     for table, events in _M06_FROZEN_EVENTS
 )

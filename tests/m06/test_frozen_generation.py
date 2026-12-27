@@ -19,10 +19,12 @@ import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.contracts.m06_agents import AgentVersionRef
 from oaf_kernel.contracts.m07_engines import EngineDescriptor
-from oaf_kernel.db import create_engine
+from oaf_kernel.db import create_engine, maintenance_transaction
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import to_uuid
+from oaf_kernel.ids import new_id, to_uuid
+from oaf_kernel.pagination import PageParams
 from pydantic import SecretStr
+from sqlalchemy.exc import ProgrammingError
 
 from oaf_api.app import create_app, create_internal_app
 from oaf_api.m05_tools.release_generations import (
@@ -31,6 +33,7 @@ from oaf_api.m05_tools.release_generations import (
     backfill_frozen_generations,
 )
 from oaf_api.m06_agents.export import export_agents
+from oaf_api.m06_agents.frozen_backfill import backfill_content_hash
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from oaf_api.settings import Settings
 from tests.dbsupport import clear_release_generations
@@ -269,6 +272,177 @@ async def test_a_frozen_row_admits_only_the_one_backfill_update(
             (OLD, row),
         )
         assert done.rowcount == 1
+
+
+async def _as_before_hashes(harness: RealAgentsHarness) -> None:
+    """Every version as an older release left it: no ``content_hash``."""
+    harness.su.execute("SET session_replication_role = replica")
+    harness.su.execute("UPDATE m06_agents.agent_versions SET content_hash = NULL")
+    harness.su.execute("SET session_replication_role = DEFAULT")
+
+
+def _hashes(harness: RealAgentsHarness) -> dict[Any, str | None]:
+    return dict(harness.su.execute("SELECT agent_id, content_hash FROM m06_agents.agent_versions"))
+
+
+async def test_a_content_hash_is_filled_once_and_only_by_the_migrate_login(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#132: the trigger admits ``content_hash`` from null to a value and nothing beside
+    it, whoever writes. No login a service runs as may update the column at all: only the tables'
+    owner and ``oaf_maint``, the backup and restore login that is a member of it."""
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await _draft(harness, ctx, MINIMAL)
+    await _publish(harness, ctx, agent)
+    row = to_uuid(agent, "agt")
+
+    def update(change: str) -> int:
+        return harness.su.execute(
+            f"UPDATE m06_agents.agent_versions SET {change} WHERE agent_id = %s", (row,)
+        ).rowcount
+
+    def refused(change: str) -> None:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege, match="immutable"):
+            update(change)
+
+    fill = f"content_hash = '{OLD}'"
+    refused(fill)  # publish recorded one: another value
+    refused("content_hash = NULL")
+    await _as_before_hashes(harness)
+    for beside in (
+        'definition = definition || \'{"name": "other"}\'::jsonb',
+        "version = 7",
+        "created_by = 'other'",
+        "created_at = now() + interval '1 day'",
+        f"release_generation = '{NEW}'",
+    ):
+        refused(f"{fill}, {beside}")
+    assert update(fill) == 1  # the control: the backfill's own update
+    refused(f"content_hash = '{NEW}'")
+    refused("content_hash = NULL")
+
+    may = harness.su.execute(
+        "SELECT rolname FROM pg_roles WHERE NOT rolsuper AND rolname ~ '^(oaf|m[0-9]{2})_' "
+        "AND has_column_privilege(oid, 'm06_agents.agent_versions', 'content_hash', 'UPDATE') "
+        "ORDER BY 1"
+    ).fetchall()
+    assert may == [("oaf_maint",), ("oaf_owner",)]
+
+
+async def test_the_backfill_tells_an_untouched_agent_from_an_edited_one(
+    harness: RealAgentsHarness,
+) -> None:
+    """oaf-api#132: agents published before the hash was recorded. After the upgrade an agent
+    nobody edited reads as unchanged, whatever publish resolved for it; one edited, its avatar
+    included, reads as changed until the edit is undone; one whose content cannot be told
+    (a ``use_tenant`` fallback, the default, written since) reads as changed. A second
+    run finds nothing."""
+    _bind(harness)
+    _plant(harness, NEW, MINIMAL)
+    ctx = await harness.context("t1", "session", "builder")
+    service = harness.service
+
+    async def edit(agent: str, **change: Any) -> None:
+        revision = (await service.get_agent(ctx, agent)).revision
+        await service.update_agent_draft(ctx, agent, revision, AgentDraftChange(**change))
+
+    async def published(**extra: Any) -> str:
+        agent = await _draft(harness, ctx, MINIMAL)
+        if extra:
+            await edit(agent, **extra)
+        await _publish(harness, ctx, agent)
+        return agent
+
+    untouched = await published()
+    resolved = await published(max_run_time=900, idle_pause=600)
+    rewritten = await published(fallback=[], max_run_time=900)
+    await edit(rewritten, prompt="frozen")  # the same text again: a new revision, no change
+    edited = await published(fallback=[])
+    await edit(edited, prompt="changed")
+    avatar = await published(fallback=[])
+    await edit(avatar, avatar_file_id=harness.files.allow(ctx, new_id("fil")))
+    unknown = await published()
+    await edit(unknown, prompt="frozen")
+    other = await harness.context("t2", "session", "builder")
+    elsewhere = await _draft(harness, other, MINIMAL)
+    await _publish(harness, other, elsewhere)
+    at_publish = _hashes(harness)
+    assert None not in at_publish.values()
+    await _as_before_hashes(harness)
+
+    async def shown() -> set[str]:
+        agents = (untouched, resolved, rewritten, edited, avatar, unknown)
+        opened = {a for a in agents if (await service.get_agent(ctx, a)).unpublished_changes}
+        page = await service.list_agents(ctx, None, None, PageParams(limit=50))
+        assert {a.id for a in page.items if a.unpublished_changes} == opened
+        return opened
+
+    assert await shown() == {untouched, resolved, rewritten, edited, avatar, unknown}
+    owner = _owner(harness)
+    try:
+        async with maintenance_transaction(owner) as conn:
+            assert await backfill_content_hash(conn) == 6
+        # The same hash publish recorded, edited since or not.
+        assert _hashes(harness) == {**at_publish, to_uuid(unknown, "agt"): None}
+        assert await shown() == {edited, avatar, unknown}
+        assert not (await service.get_agent(other, elsewhere)).unpublished_changes
+        await edit(edited, prompt="frozen")
+        await edit(avatar, avatar_file_id=None)
+        assert await shown() == {unknown}
+        async with maintenance_transaction(owner) as conn:
+            assert await backfill_content_hash(conn) == 0
+    finally:
+        await owner.dispose()
+    forced = harness.su.execute(
+        "SELECT bool_and(relforcerowsecurity) FROM pg_class WHERE oid IN "
+        "('m06_agents.agents'::regclass, 'm06_agents.agent_versions'::regclass)"
+    ).fetchone()
+    assert forced == (True,)
+
+
+async def test_the_migrate_step_fills_the_content_hash(harness: RealAgentsHarness) -> None:
+    """The command ``migrate-api`` already ends with is what runs it (oaf-api#132)."""
+    _bind(harness)
+    _plant(harness, NEW, MINIMAL)
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await _draft(harness, ctx, MINIMAL)
+    await _publish(harness, ctx, agent)
+    await _as_before_hashes(harness)
+    owner = _owner(harness)
+    try:
+        await backfill_frozen_generations(owner)
+    finally:
+        await owner.dispose()
+    assert (await harness.service.get_agent(ctx, agent)).unpublished_changes is False
+
+
+async def test_a_content_hash_backfill_the_wall_would_filter_is_an_error(
+    harness: RealAgentsHarness,
+) -> None:
+    """A login the tenant wall still applies to must not see no rows and report success."""
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await _draft(harness, ctx, MINIMAL)
+    await _publish(harness, ctx, agent)
+    await _as_before_hashes(harness)
+
+    class WallLeftUp:
+        """The connection, less the statements that lift the wall."""
+
+        def __init__(self, conn: Any) -> None:
+            self.conn = conn
+
+        async def execute(self, statement: Any, *args: Any) -> Any:
+            if "NO FORCE" in str(statement):
+                return None
+            return await self.conn.execute(statement, *args)
+
+    owner = _owner(harness)
+    try:
+        with pytest.raises(ProgrammingError, match="row-level security"):
+            async with maintenance_transaction(owner) as conn:
+                await backfill_content_hash(WallLeftUp(conn))  # type: ignore[arg-type]
+    finally:
+        await owner.dispose()
 
 
 def test_the_api_process_binds_release_generations_for_agents_and_workflows(

@@ -281,7 +281,8 @@ class AgentMigrations:
             source = (
                 await conn.execute(
                     text(
-                        f"SELECT definition, release_generation FROM {SCHEMA}.agent_versions "
+                        "SELECT definition, release_generation, content_hash "
+                        f"FROM {SCHEMA}.agent_versions "
                         "WHERE agent_id = :a AND version = :v"
                     ),
                     {"a": row.id, "v": version},
@@ -329,7 +330,13 @@ class AgentMigrations:
 
         # 5. the version, under publish's lock and If-Match.
         new_version, revision, created_at, before, after = await self._write(
-            ctx, agent_id, if_match, candidate, target.generation, overridden=bool(overridden)
+            ctx,
+            agent_id,
+            if_match,
+            candidate,
+            target.generation,
+            source.content_hash,
+            overridden=bool(overridden),
         )
         if overridden:
             await agents._record(
@@ -594,13 +601,15 @@ class AgentMigrations:
         if_match: int | None,
         candidate: FrozenAgent,
         generation: str,
+        content_hash: str | None,
         *,
         overridden: bool,
     ) -> tuple[int, int, Any, Any, Any]:
         """``publishAgent``'s step 3 for a definition already frozen: the lifecycle lock, the
         agent's row ``FOR UPDATE`` (children ``FOR SHARE``), ``If-Match`` again, the generation
         lock shared and the target re-checked under it, M4's provider hold, then the version, its
-        child pins, and the agent moved to it."""
+        child pins, and the agent moved to it. ``content_hash`` is the source version's: both
+        come from the same draft."""
         agents = self._agents
         children = [c.id for c in candidate.child_agents]
         async with scoped_transaction(self._engine, ctx) as conn:
@@ -632,8 +641,8 @@ class AgentMigrations:
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.agent_versions (tenant_id, agent_id, version, "
-                        "definition, created_by, release_generation) "
-                        "VALUES (:t, :a, :v, :d, :by, :g) RETURNING created_at"
+                        "definition, created_by, release_generation, content_hash) "
+                        "VALUES (:t, :a, :v, :d, :by, :g, :h) RETURNING created_at"
                     ),
                     {
                         "t": _ten(ctx),
@@ -642,6 +651,7 @@ class AgentMigrations:
                         "d": _json(candidate.model_dump(mode="json")),
                         "by": ctx.actor.id,
                         "g": generation,
+                        "h": content_hash,
                     },
                 )
             ).one()

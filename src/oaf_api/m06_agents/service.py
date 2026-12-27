@@ -953,15 +953,17 @@ def _changed_fields(
     )
 
 
-#: The definition of the version a caller who may not see the draft is shown (``_shown_version``):
-#: the live one, or for a stopped agent the one that was live.
-_SHOWN_DEFINITION = (
-    f"(SELECT v.definition FROM {SCHEMA}.agent_versions v "
+#: The version a caller who may not see the draft is shown (``_shown_version``), as the ``FROM``
+#: and ``WHERE`` of a read of ``v`` beside ``agents``: the live one, or for a stopped agent the one
+#: that was live.
+_SHOWN_VERSION = (
+    f"FROM {SCHEMA}.agent_versions v "
     f"WHERE v.tenant_id = {SCHEMA}.agents.tenant_id AND v.agent_id = {SCHEMA}.agents.id "
     f"AND v.version = CASE WHEN {SCHEMA}.agents.state = 'published' "
     f"AND {SCHEMA}.agents.current_version IS NOT NULL THEN {SCHEMA}.agents.current_version "
-    f"ELSE {SCHEMA}.agents.last_live_version END)"
+    f"ELSE {SCHEMA}.agents.last_live_version END"
 )
+_SHOWN_DEFINITION = f"(SELECT v.definition {_SHOWN_VERSION})"
 
 #: ``agents_naming_connection``'s one statement: each agent whose draft names connection ``:c``
 #: (``draft_hit``: its connections or its ``git`` setting's) or whose shown version does
@@ -987,29 +989,28 @@ _NAMING_CONNECTION = text(
 
 def _listing(where: str, search: bool, drafts: str = "TRUE") -> str:
     """``listAgents``'s one statement: the agents ``where`` keeps that the caller is shown, each
-    with ``shown_definition`` and ``live_definition``. ``drafts`` is the SQL condition for the
+    with ``shown_definition`` and ``shown_content_hash``. ``drafts`` is the SQL condition for the
     agents whose draft the caller may see: those are always shown, any other only when it has a
     shown version. With ``search``, the name the caller is shown must match ``:q``: the draft's
     (``q_draft``) or the shown version's (``q_shown``). All of it is decided before ``LIMIT``, so a
     row left out never counts towards a page.
 
-    The shown version is read once per row: while the agent is published it is the live version, so
-    ``live_definition`` needs no second read of ``agent_versions``. ``OFFSET 0`` keeps the outer
-    filter out of ``listed``: pushed down into it, the filter would read ``_SHOWN_DEFINITION``
-    again, two lookups per row instead of one. The inner ``ORDER BY`` lets the ``(tenant_id,
-    created_at, id)`` index hand rows over in page order, so ``LIMIT`` still ends the scan early
-    instead of reading every agent before a sort."""
+    The shown version is read once per row, its definition and its hash together: while the agent
+    is published it is the live version. The lateral's ``LIMIT 1`` keeps it one lookup by key per
+    row, never a join over every version. ``OFFSET 0`` keeps the outer filter out of ``listed``.
+    The inner ``ORDER BY`` lets the ``(tenant_id, created_at, id)`` index hand rows over in page
+    order, so ``LIMIT`` still ends the scan early instead of reading every agent before a sort."""
     q_draft = q_shown = "TRUE"
     if search:
         q_draft = "name ILIKE :q"
         q_shown = "COALESCE(shown_definition -> 'configuration' ->> 'name' ILIKE :q, FALSE)"
     return (
-        "SELECT *, CASE WHEN state = 'published' AND current_version IS NOT NULL "
-        f"THEN shown_definition END AS live_definition, {q_draft} AS q_draft, "
-        f"{q_shown} AS q_shown "
-        f"FROM (SELECT {_AGENT_COLUMNS}, {_SHOWN_DEFINITION} AS shown_definition, "
+        f"SELECT *, {q_draft} AS q_draft, {q_shown} AS q_shown "
+        f"FROM (SELECT {_AGENT_COLUMNS}, shown_definition, shown_content_hash, "
         f"{drafts} AS sees_draft "
-        f"FROM {SCHEMA}.agents{where} ORDER BY created_at, id OFFSET 0) listed "
+        f"FROM {SCHEMA}.agents LEFT JOIN LATERAL (SELECT v.definition AS shown_definition, "
+        f"v.content_hash AS shown_content_hash {_SHOWN_VERSION} LIMIT 1) shown ON TRUE"
+        f"{where} ORDER BY created_at, id OFFSET 0) listed "
         f"WHERE CASE WHEN sees_draft THEN {q_draft} "
         f"ELSE shown_definition IS NOT NULL AND {q_shown} END "
         "ORDER BY created_at, id LIMIT :limit"
@@ -1040,8 +1041,9 @@ _PUBLIC_FIELD: dict[str, str] = {}
 
 
 def _summary(row: Any) -> AgentSummary:
-    """One ``listAgents`` row, from the agent's row and its live definition (``live_definition``,
-    read with it), so a page costs one statement rather than a ``getAgent`` per agent."""
+    """One ``listAgents`` row, from the agent's row and the version read with it (the live one
+    while the agent is published), so a page costs one statement rather than a ``getAgent`` per
+    agent."""
     return AgentSummary(
         id=from_uuid(row.id, "agt"),
         name=row.name,
@@ -1051,8 +1053,9 @@ def _summary(row: Any) -> AgentSummary:
         created_by=row.created_by,
         unpublished_changes=(
             row.state == "published"
-            and row.live_definition is not None
-            and _unpublished(row, row.live_definition)
+            and row.current_version is not None
+            and row.shown_definition is not None
+            and _unpublished(row, row.shown_content_hash)
         ),
         updated_at=row.updated_at,
     )
@@ -2419,8 +2422,8 @@ class PostgresAgents:
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.agent_versions (tenant_id, agent_id, version, "
-                        "definition, created_by, release_generation) "
-                        "VALUES (:t, :a, :v, :d, :by, :g) RETURNING created_at"
+                        "definition, created_by, release_generation, content_hash) "
+                        "VALUES (:t, :a, :v, :d, :by, :g, :h) RETURNING created_at"
                     ),
                     {
                         "t": _ten(ctx),
@@ -2429,6 +2432,7 @@ class PostgresAgents:
                         "d": _json(frozen.model_dump(mode="json")),
                         "by": ctx.actor.id,
                         "g": frozen.release_generation,
+                        "h": _content_hash(current),
                     },
                 )
             ).one()
@@ -4836,7 +4840,7 @@ async def _with_unpublished(conn: AsyncConnection, row: Any, agent: Agent) -> Ag
     live = (
         await conn.execute(
             text(
-                f"SELECT definition FROM {SCHEMA}.agent_versions "
+                f"SELECT content_hash FROM {SCHEMA}.agent_versions "
                 "WHERE agent_id = :a AND version = :v"
             ),
             {"a": row.id, "v": row.current_version},
@@ -4844,7 +4848,7 @@ async def _with_unpublished(conn: AsyncConnection, row: Any, agent: Agent) -> Ag
     ).first()
     if live is None:
         return agent
-    return agent.model_copy(update={"unpublished_changes": _unpublished(row, live.definition)})
+    return agent.model_copy(update={"unpublished_changes": _unpublished(row, live.content_hash)})
 
 
 def _shown_version(row: Any) -> int | None:
@@ -4887,34 +4891,96 @@ async def _as_published(conn: AsyncConnection, row: Any) -> Agent:
     return Agent.model_validate(values)
 
 
-def _unpublished(row: Any, definition: Any) -> bool:
-    """Whether a published agent's draft differs from its live version's ``definition``,
-    compared as ``approval_view`` compares them (its fields and the knowledge set): the one rule
-    every answer of ``unpublished_changes`` comes from.
+def _unpublished(row: Any, live_hash: str | None) -> bool:
+    """Whether a published agent's draft differs from its live version, whose ``content_hash`` is
+    ``live_hash``: the one rule every answer of ``unpublished_changes`` comes from. A version with
+    no hash recorded answers ``True`` (M06-agents.md, item 5).
 
-    A draft and a live version that cannot be compared answer ``True`` and log a warning: the badge
-    is a hint, never a reason to refuse the read or the write that asked for it, and it errs "once
-    too often, never once too few" (M06-agents.md, item 5). Broad on purpose: stored data that
-    validates can still fail the comparison (a live version whose ``git`` setting is not an object
-    is an ``AttributeError`` in ``_published_view``)."""
+    A draft that cannot be hashed also answers ``True`` and logs a warning: the badge is a hint,
+    never a reason to refuse the page that asked for it."""
+    if live_hash is None:
+        return True
     try:
-        frozen = FrozenAgent.model_validate(definition)
-        draft = _draft_view(_agent(row, None))
-        published = _published_view(frozen, draft)
-        knowledge = row.knowledge_set_id
-        draft_set = None if knowledge is None else from_uuid(knowledge, "kset")
-        return draft_set != frozen.knowledge_set_id or any(
-            published.get(name) != draft[name] for name in _DRAFT_FIELDS
-        )
+        return _content_hash(row) != live_hash
     except Exception as exc:
         # The error's type only: a validation error's text repeats the agent's own content.
         logger.warning(
-            "unpublished_changes not computed: agent %s cannot be compared with version %s (%s)",
+            "unpublished_changes not computed: the draft of agent %s cannot be hashed (%s)",
             from_uuid(row.id, "agt"),
-            row.current_version,
             type(exc).__name__,
         )
         return True
+
+
+def _content_hash(row: Any) -> str:
+    """The ``content_hash`` of the draft in ``row``: what publish records on the version and
+    ``unpublished_changes`` compares. Everything a draft write can set, the avatar and the
+    knowledge set included, and not the draft revision: publish itself moves that, so it stays in
+    ``_content_digest``, which binds an approval to one revision."""
+    return _hash_content(_draft_content(row))
+
+
+def _draft_content(row: Any) -> dict[str, Any]:
+    knowledge = row.knowledge_set_id
+    return {
+        **_draft_json(_agent(row, None)),
+        "knowledge_set_id": None if knowledge is None else from_uuid(knowledge, "kset"),
+    }
+
+
+def _hash_content(content: dict[str, Any]) -> str:
+    """Stored on every version, so changing it turns ``unpublished_changes`` on for every
+    published agent. A field left at null, false or an empty list is not hashed, so a field added
+    later leaves the hash of an agent that does not use it alone. Connections and runner labels
+    are sets: their order says nothing."""
+    kept = {k: v for k, v in content.items() if v is not None and v is not False and v != []}
+    for name in ("connections", "runner_labels"):
+        if name in kept:
+            kept[name] = sorted(set(kept[name]))
+    return f"sha256:{hashlib.sha256(_canonical(kept).encode()).hexdigest()}"
+
+
+def published_content_hash(row: Any, definition: Any, *, untouched: bool) -> str | None:
+    """The ``content_hash`` of a live version published before it was recorded, from its frozen
+    ``definition`` and the draft in ``row``; ``None`` when it cannot be determined.
+
+    Publish resolves a few of the draft's choices, so a value that would freeze to what the
+    version holds is taken as the draft's. A ``use_tenant`` fallback cannot be checked that way (the
+    tenant's list may have moved), so it is taken only when the draft is ``untouched`` since."""
+    try:
+        frozen = FrozenAgent.model_validate(definition)
+        content = _draft_content(row)
+        published = _published_view(frozen, content)
+        if content["fallback"] == "use_tenant" and not untouched:
+            return None
+        if untouched and content["engine"]["engine_id"] == frozen.engine_id:
+            # Only ``migrateAgentGeneration`` freezes another version of the draft's engine.
+            published["engine"] = content["engine"]
+        git = (frozen.engine_settings.__pydantic_extra__ or {}).get(GIT_SETTING) or {}
+        if {*content["connections"], *filter(None, [git.get("connection_id")])} == set(
+            frozen.bound_connection_ids
+        ):
+            published["connections"] = content["connections"]
+        if content["max_run_time"] == frozen.limits.max_run_time_s:
+            published["max_run_time"] = content["max_run_time"]
+        if content["idle_pause"] == frozen.limits.idle_pause_s:
+            published["idle_pause"] = content["idle_pause"]
+        return _hash_content(
+            {
+                **content,
+                **published,
+                "specialisation": frozen.configuration.specialisation,
+                "avatar_file_id": frozen.configuration.avatar_file_id,
+                "knowledge_set_id": frozen.knowledge_set_id,
+            }
+        )
+    except Exception as exc:
+        logger.warning(
+            "content_hash not determined for the live version of agent %s (%s)",
+            from_uuid(row.id, "agt"),
+            type(exc).__name__,
+        )
+        return None
 
 
 def _draft_json(agent: Agent) -> dict[str, Any]:
