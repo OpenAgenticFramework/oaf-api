@@ -50,7 +50,7 @@ from sqlalchemy.engine import Connection
 
 from oaf_api.db.bootstrap import apply_database_grants, ensure_extensions, roster
 from oaf_api.db.guard.check import check
-from oaf_api.db.guard.manifest import CURRENT_PHASE, MANIFEST, ROLES
+from oaf_api.db.guard.manifest import CURRENT_PHASE, M09_DEFINER, MANIFEST, ROLES
 from oaf_api.db.guard.migration_text import module_scripts
 from tests.dbsupport import TEMPLATE_DB, Install, admin, migrate_cli, sa_engine, shipped_modules
 
@@ -472,3 +472,47 @@ def test_a_later_grant_is_owed_only_once_its_revision_has_run(
     assert _a110_findings(owner_conn) == [
         f"definer {A110}: executable by ['oaf_app'] (pinned ['oaf_app', 'oaf_invitation_accept'])"
     ]
+
+
+CURRENT_TENANT = "oaf.current_tenant()"
+
+
+def test_m9s_definer_owner_may_ask_for_the_tenant_and_nothing_wider(
+    superuser: psycopg.Connection, owner_conn: Connection
+) -> None:
+    """oaf/0035 (oaf-orchestrator#30): A20 takes its caller's tenant from ``oaf.current_tenant()``,
+    as its owner. The grant is owed once that revision has run and is a finding before it."""
+
+    def findings() -> list[str]:
+        try:
+            found = check(owner_conn, MANIFEST, phase=CURRENT_PHASE)
+        finally:
+            owner_conn.rollback()
+        return [f for f in found if f.startswith(f"definer {CURRENT_TENANT}:")]
+
+    def stamp(revision: str) -> None:
+        assert (
+            superuser.execute(
+                "UPDATE oaf.alembic_version SET version_num = %s", (revision,)
+            ).rowcount
+            == 1
+        )
+
+    acl = superuser.execute(
+        "SELECT a.privilege_type, a.is_grantable FROM pg_proc p, aclexplode(p.proacl) a "
+        "WHERE p.oid = %s::regprocedure AND a.grantee = %s::regrole",
+        (CURRENT_TENANT, M09_DEFINER),
+    ).fetchall()
+    assert acl == [("EXECUTE", False)]
+    assert findings() == []
+
+    head = superuser.execute("SELECT version_num FROM oaf.alembic_version").fetchone()
+    assert head is not None
+    stamp("0034_narrow_sweep_reads")
+    (early,) = findings()
+    assert "executable by" in early and M09_DEFINER in early
+    superuser.execute(f"REVOKE EXECUTE ON FUNCTION {CURRENT_TENANT} FROM {M09_DEFINER}")
+    assert findings() == []
+    stamp(head[0])
+    (missing,) = findings()
+    assert "executable by" in missing and M09_DEFINER in missing

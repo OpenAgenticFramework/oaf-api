@@ -1,6 +1,6 @@
 {
   "module": "m09_orchestrator",
-  "generated_from": "7cfef1bad3f1f2a44ce9d8de241a561fd565a375",
+  "generated_from": "8bb5a28e66ee9041a6c461ac9b4de91ca259d34f",
   "normalisation": "exact-v1",
   "revisions": {
     "0001_runs_and_events": {
@@ -475,6 +475,20 @@
         "0004g_web_access_backfill"
       ],
       "definers": {}
+    },
+    "0004i_claim_is_current_tenant": {
+      "parents": [
+        "0004h_narrow_bypass_reads"
+      ],
+      "definers": {
+        "oaf.claim_is_current(uuid,bigint)": {
+          "security_definer": true,
+          "language": "plpgsql",
+          "volatility": "s",
+          "proconfig": "search_path=pg_catalog",
+          "body_digest": "exact-v1:79dbe3b0caf3b610f237ee3604fbe06973c49bb4b47e61b73f30bb67a9e0740e"
+        }
+      }
     }
   }
 }

@@ -1238,6 +1238,8 @@ M09_TRIGGERED_STARTS = "m09_orchestrator/0003h_triggered_starts"
 M11_TRIGGERS = "m11_triggers/0001_triggers"
 # The two context functions A14 asks, granted to its owner in the chains that own them.
 OAF_M11_TENANT = "oaf/0024_triggers_definer_tenant"
+# oaf-orchestrator#30: M9's definer owner may call ``oaf.current_tenant()``, for A20's branch.
+OAF_M09_TENANT = "oaf/0035_orchestrator_definer_tenant"
 M01_M11_KIND = "m01_identity/0033_triggers_definer_kind"
 M11_DEFINERS = "m11_triggers/0002_oaf_definers"
 # oaf-triggers#1 slice 3: the webhook handler (``oaf_worker``) reads its firing's tenant through
@@ -1307,6 +1309,9 @@ M09_RUN_RELEASE_GENERATION = "m09_orchestrator/0004e_run_release_generation"
 # and A15 replaced in place so a card's deadline rejects the card and records its host without
 # moving the run. Owner, grantee, configuration, volatility and result of both unchanged.
 M09_WEB_ACCESS = "m09_orchestrator/0004f_web_access"
+# oaf-orchestrator#30 (0004i): A20 replaced in place, a caller with a tenant credential answered
+# about that tenant's runs only.
+M09_CLAIM_TENANT = "m09_orchestrator/0004i_claim_is_current_tenant"
 # oaf-triggers#16 (0004): M11's A76 replaced in place (dropped and created again: its result gains
 # ``subject_id``, the stopped watcher's id) and M11's A77, owned by its event-job role.
 M11_ALERT_READER = "m11_triggers/0004_watcher_alert_reader"
@@ -3681,6 +3686,7 @@ DEFINERS: tuple[DefinerPin, ...] = (
             LINK_AUDIT,
             M11_DEFINER,
             TRIGGERS_WORKER,
+            M09_DEFINER,
         },
         "s",
         1,
@@ -3691,6 +3697,7 @@ DEFINERS: tuple[DefinerPin, ...] = (
             M18_OWNER: OAF_M18_LINK,
             LINK_AUDIT: OAF_M18_LINK,
             M11_DEFINER: OAF_M11_TENANT,
+            M09_DEFINER: OAF_M09_TENANT,
             # The trigger service's firing login: M11's walls, under a firing job's credential
             # (oaf-triggers#24).
             TRIGGERS_WORKER: OAF_TRIGGERS_LOGINS,
@@ -5255,19 +5262,22 @@ DEFINERS: tuple[DefinerPin, ...] = (
         },
     ),
     # Granted to the listener login as well as the worker's: oaf-runner calls it through the
-    # internal listener (ADR 0020), which runs as oaf_app. A boolean about one run, no tenant data.
+    # internal listener (ADR 0020), which runs as oaf_app. A boolean about one run: any run for a
+    # caller with no tenant credential (the listener), and since 0004i (oaf-orchestrator#30) only
+    # its own tenant's for a caller with one.
     # Replaced in place at 0003n (oaf-orchestrator#7) to call a ``waiting`` run's claim current
     # while its lease is live (a wait that kept its box), the lease read on ``clock_timestamp()``
     # rather than ``now()``; owner, grantees and volatility unchanged.
-    # A database before 0003n owes 0002's body.
+    # A database before 0003n owes 0002's body, and one before 0004i owes 0003n's.
     _pin(
         "oaf.claim_is_current(uuid,bigint)",
         M09_DEFINER,
         {APP, WORKER},
         "s",
         1,
-        M09_LONG_LIVED,
-        replaces=M09_ENGINE_DEFINERS,
+        M09_CLAIM_TENANT,
+        replaces=M09_LONG_LIVED,
+        replaces_earlier=(M09_ENGINE_DEFINERS,),
     ),  # A20
     # A21, phase 1 at 0002. Replaced in place at 0003j (oaf-orchestrator#54) to refuse every
     # session user but the run worker's, which 0003j grants it, and to sweep one worker at a time;
