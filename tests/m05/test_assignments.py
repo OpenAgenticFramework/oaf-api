@@ -12,7 +12,7 @@ reach, over the real database (``tests/m05/assignments_harness.py``).
   ``connection_assignments`` and M1's run scope is never asked, whatever a run reads;
 * ``ConnectionInfo`` of an unrestricted connection is byte for byte what it was;
 * the public view's two new fields;
-* the lists: every line of the suite name deselected against oaf-kernel#334 that M1 can hold.
+* the lists: who may read them, as M1 decides, and a workspace that is not the connection's.
 """
 
 import asyncio
@@ -343,9 +343,8 @@ def _params(cursor: str | None = None) -> Any:
 async def test_assignments_are_listed_for_who_may_read_the_connection(
     h: RealAssignmentsHarness,
 ) -> None:
-    """``test_a_connections_assignments_are_listed_only_for_who_may_read_it`` (oaf-kernel#334),
-    every line but giving an API key a share of ``connection.read``, which M1 cannot hold: the key
-    is refused before and after, as M1 decides."""
+    """``test_a_connections_assignments_are_listed_only_for_who_may_read_it``, with the refusals
+    compared whole. M1 cannot give an API key a share, so the key is refused before and after."""
     owner = await h.context("t1", "session", "builder")
     admin = await h.context("t1", "session", "admin")
     conn = await h.create_connection(owner, "http_bearer", name=NAME, restricted=True)

@@ -378,13 +378,23 @@ _UPDATE_KEY_ROLE = text(
     "RETURNING id, name, role, created_at, expires_at, last_used_at, revoked_at"
 )
 _REVOKE_KEY = text("SELECT oaf.revoke_api_key(CAST(:id AS uuid))")
-_ROTATE_KEY = text("SELECT api_key_id, credential, expires_at FROM oaf.rotate_api_key()")
-# A94 answers with the id, the value and the expiry; the successor's name and role are inherited
-# rather than returned, so they are read back from the row it wrote. In the same transaction and
-# behind the same wall, so this cannot see another tenant's key.
-_ROTATED_KEY = text(
-    "SELECT id, name, role, created_at, expires_at, last_used_at, revoked_at "
-    "FROM m01_identity.api_keys WHERE id = CAST(:id AS uuid)"
+# The presenting key's name and role, which its successor inherits and A94 does not return. Read
+# before the rotation, because the credential this transaction runs under is dead after it, and
+# locked as A94 locks it, so a role change cannot land between the two.
+_ROTATING_KEY = text(
+    "SELECT name, role FROM m01_identity.api_keys WHERE id = oaf.current_credential_id() FOR UPDATE"
+)
+# A94 and its event in **one statement** (oaf-api#201). The tenant wall derives the tenant from the
+# presenting credential, which A94 revokes; a statement reads the database as it was when it
+# started, so the insert is still admitted here and would be refused in a statement of its own.
+_ROTATE_KEY = text(
+    "WITH rotated AS MATERIALIZED "
+    "(SELECT api_key_id, credential, expires_at FROM oaf.rotate_api_key()), "
+    "announced AS (INSERT INTO m01_identity.outbox (tenant_id, type, actor, payload) "
+    "SELECT oaf.current_tenant(), 'identity.api_key.rotated', CAST(:actor AS jsonb), "
+    "jsonb_build_object('api_key_id', 'key_' || replace(CAST(r.api_key_id AS text), '-', ''), "
+    "'expires_at', r.expires_at) FROM rotated r) "
+    "SELECT api_key_id, credential, expires_at FROM rotated"
 )
 _INSERT_KEY = text(
     "INSERT INTO m01_identity.api_keys (tenant_id, id, name, role, expires_at, created_by) "
@@ -1510,30 +1520,33 @@ class Identity:
 
         ``api_key`` only. A session has ``createApiKey``; rotation exists for a buyer's no-human
         key, which has no session to mint with.
+
+        **Nothing after A94 may use this transaction's credential**, which A94 has just revoked
+        (oaf-api#201): the name and role are read before it and the event is written in its own
+        statement. The audit entry is written before the commit, on its own connection, where the
+        old key is still live. Not after, as the other operations do: this caller has no other
+        credential, so a failed entry must undo the rotation rather than lose the new key.
         """
         self._kinds(ctx, KEY_ONLY)
         await self._active(ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             caller = await self._caller(conn, KEY_ONLY)
+            inherited = (await conn.execute(_ROTATING_KEY)).first()
+            if inherited is None:
+                raise err("auth.unauthenticated")
+            actor = {"kind": ctx.actor.kind, "id": ctx.actor.id}
             try:
-                row = (await conn.execute(_ROTATE_KEY)).one()
+                row = (await conn.execute(_ROTATE_KEY, {"actor": _json(actor)})).one()
             except DBAPIError as exc:
                 raise _key_definer_error(exc) or exc from exc
             key_id = api_key_id(row.api_key_id)
-            successor = (await conn.execute(_ROTATED_KEY, {"id": str(row.api_key_id)})).one()
-            await self._event(
-                conn,
-                ctx,
-                caller,
-                "identity.api_key.rotated",
-                {"api_key_id": key_id, "expires_at": row.expires_at.isoformat()},
-                ("api_key", key_id),
-            )
-        await self._record(ctx, caller)
+            payload = {"api_key_id": key_id, "expires_at": row.expires_at.isoformat()}
+            caller.events.append(("identity.api_key.rotated", payload, "api_key", key_id))
+            await self._record(ctx, caller)
         return ApiKeyCreated(
             api_key_id=key_id,
-            name=successor.name,
-            role=cast(Role, successor.role),
+            name=inherited.name,
+            role=cast(Role, inherited.role),
             expires_at=row.expires_at,
             value=SecretStr(row.credential),
         )

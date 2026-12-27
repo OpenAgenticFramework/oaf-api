@@ -308,7 +308,11 @@ UI_ORIGIN = "https://ui.example.com"
 INVITATION_MARGIN = timedelta(milliseconds=500)
 # M9's lease (contract M09 section 2, *Phase 2 values*): what A12 claims for and A74 renews by.
 RUN_LEASE = timedelta(seconds=30)
-_OPERATIONS = {"listMembers": ("GET", "/v1/members"), "createApiKey": ("POST", "/v1/api-keys")}
+_OPERATIONS = {
+    "listMembers": ("GET", "/v1/members"),
+    "createApiKey": ("POST", "/v1/api-keys"),
+    "rotateCurrentApiKey": ("POST", "/v1/api-keys/current/rotation"),
+}
 # The suite names the reset purpose by the contract's first spelling; M13's template is this.
 _TEMPLATE = {"verify_email": "verify_email", "reset_password": "password_reset"}
 _HASHES: dict[str, str] = {}

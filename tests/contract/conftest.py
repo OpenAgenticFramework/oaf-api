@@ -56,16 +56,11 @@ TASK_18_NAMES = frozenset(
 # ``test_m17_real.py`` none either: oaf-api#33 turned on its two runner-check names and moved
 # ``test_no_operation_takes_tenant_id`` to that runner's own list of what it does not build, with
 # the reason (the kernel's operation set lacks ``getLastUpgradeCheck``). oaf-api#29 turned on three
-# of M13's four ``record_link_audit`` names with A104 (the fourth waits on oaf-kernel#148),
-# oaf-api#37 M13's stalled-purge name (the alert names wait on oaf-kernel#154 and #157), and
-# oaf-api#429 the three M03 webhook names.
+# of M13's four ``record_link_audit`` names with A104, oaf-api#37 M13's stalled-purge name, and
+# oaf-api#429 the three M03 webhook names. Kernel f36d990 (oaf-kernel#67) fixed the suite's own
+# faults in the fourth ``record_link_audit`` name and the three alert names, which run since.
 _PUBLISHER_KEYS = "oaf-api#81"  # Phase 5 Task 6a: publisher signing keys (M3)
-_FILES = "oaf-api#29"  # Task 1: files and links (M18), with M13's record_link_audit in its pair
 _HEALTH_TELEMETRY = "oaf-api#36"  # Task 10: platform health and OpenTelemetry export (M13)
-# The M13 suite's job-credential table test contradicts R38 on the outbox (found by oaf-api#37).
-_JOB_TABLES = "oaf-kernel#154"
-# The M13 suite's alert tests plant subject ids no contract mints (found in review of oaf-api#423).
-_PLANTED_IDS = "oaf-kernel#157"
 # M11's tenancy consumer: both M2 names need a module's ``on_tenant_lifecycle`` definer and
 # triggers, which only oaf-triggers ships; no oaf-api ticket owns running them here yet.
 _M11_CONSUMER = "oaf-triggers#2"
@@ -86,26 +81,6 @@ PHASE_2_DEFERRED: dict[str, dict[str, str]] = {
         "test_job_credential_reaches_secrets_only_through_listed_tables": _PUBLISHER_KEYS,
     },
     "test_m13_real.py": {
-        # Its body compares ``proargtypes::regtype[]::text`` with ``{text}``; an oidvector is
-        # 0-based, so Postgres 16 prints ``[0:0]={text}`` for any one-argument function and the
-        # test fails against the real A104 whatever it does (oaf-kernel#148). Turned on with the
-        # kernel pin that carries the fix; its three siblings run.
-        "test_record_link_audit_cannot_record_another_actor": _FILES,
-        # oaf-api#37 turned on the stalled-purge warning. This one reads
-        # ``m13_observability.outbox`` as ``oaf_worker``, which rulings R33 and R38 forbid (the
-        # worker reaches an outbox only through its reader definer;
-        # ``tests/events/test_worker.py`` pins that). Turned on when the suite measures the
-        # outbox's admission of a job some other way (oaf-kernel#154); the three other tables'
-        # half is asserted in ``tests/m13/test_alerts.py``.
-        "test_job_credential_writes_audit_and_alerts_only_through_listed_tables": _JOB_TABLES,
-        # Both plant ``wfl_planted`` / ``wat_planted``; a subject is a generated id of its kind
-        # (``wf_``/``trg_`` and 32 hex, oaf-api#423 review), so they are refused. Turned on when
-        # the suite plants real ids (oaf-kernel#157); the same behaviour runs with real ids in
-        # ``tests/m13/test_alerts.py`` and ``tests/events/test_worker.py``.
-        **dict.fromkeys(
-            ("test_alert_raised_for_each_condition", "test_alert_delivered_on_rule_channel"),
-            _PLANTED_IDS,
-        ),
         # oaf-api#36 turned on the two telemetry-settings names. The cross-service trace needs the
         # API's routes instrumented, a follow-up that ticket records.
         "test_trace_spans_services_with_traceparent": _HEALTH_TELEMETRY,
@@ -155,12 +130,6 @@ PHASE_4_DEFERRED: dict[str, dict[str, str]] = {
             _CHAT_APPROVALS,
         ),
         "test_alert_delivered_on_workflow_channel": _WORKFLOW_ALERTS,
-    },
-    # OpenAgenticFramework#671 (oaf-api#695): one step of this name gives a builder API key
-    # ``connection.read`` by a share, which M1 cannot hold for a key (shares name users and teams).
-    # Every other line of it runs in ``tests/m05/test_assignment_lists.py``.
-    "test_assignments_real.py": {
-        "test_a_connections_assignments_are_listed_only_for_who_may_read_it": "oaf-kernel#334",
     },
 }
 

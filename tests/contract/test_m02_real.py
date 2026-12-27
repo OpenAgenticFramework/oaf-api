@@ -64,6 +64,7 @@ BUILT = frozenset(
         "test_create_buyer_refused_unless_operator_made_caller_a_publisher",
         "test_create_buyer_creates_the_buyers_key_not_the_publishers",
         "test_publisher_cannot_mint_buyer_key_after_creation",
+        "test_buyer_key_rotates_itself_and_rotation_is_audited_in_buyers_log",
         "test_sign_up_tenant_created_with_owner_and_key_without_credential",
         # --- reading the caller's own tenant ---
         "test_tenant_sees_only_its_own_row",
@@ -247,9 +248,6 @@ BUILT = frozenset(
 #
 # The tenth, ``test_identity_refusal_get_export``, starts an export to build its case-3 object and
 # stayed off until oaf-api#31 built exports; it is on now.
-#
-# oaf-api#16, the key's own rotation route:
-#   test_buyer_key_rotates_itself_and_rotation_is_audited_in_buyers_log
 #
 # oaf-api#15, the sign-up key's internal call:
 #   test_sign_up_key_wrapped_by_m3_internal_call_and_stored_in_signup_transaction

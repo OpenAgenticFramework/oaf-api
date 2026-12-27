@@ -46,8 +46,9 @@ def test_phase2_deferrals_are_the_kernels_new_names() -> None:
     fourth waits on oaf-kernel#148): 14 then. oaf-api#36 turned on M13's two telemetry-settings
     names: 12 then. oaf-api#37 turned on the stalled-purge warning (its three alert names wait on
     oaf-kernel#154 and oaf-kernel#157): 11 then. oaf-api#429 turned on M03's three webhook names
-    (A91, ``verify_webhook_signature``): 8 now."""
-    assert sum(len(v) for v in PHASE_2_DEFERRED.values()) == 8
+    (A91, ``verify_webhook_signature``): 8 then. Kernel f36d990 (oaf-kernel#67) fixed the four M13
+    names that waited on the suite itself: 4 now."""
+    assert sum(len(v) for v in PHASE_2_DEFERRED.values()) == 4
 
 
 def test_phase3_deferrals_name_real_tests() -> None:
@@ -104,5 +105,5 @@ def test_phase4_deferrals_are_counted() -> None:
     that turns names on lowers this count. Two are the Telegram adapter's; oaf-api#556's kernel
     pin (ea402d2, carrying oaf-kernel#247) added the workflow-channel delivery name, the third.
     oaf-api#695 added the fourth, an M05 assignments name whose API-key share M1 cannot hold
-    (oaf-kernel#334)."""
-    assert sum(len(v) for v in PHASE_4_DEFERRED.values()) == 4
+    (oaf-kernel#334); kernel f36d990 dropped that share and the name runs: 3 now."""
+    assert sum(len(v) for v in PHASE_4_DEFERRED.values()) == 3
