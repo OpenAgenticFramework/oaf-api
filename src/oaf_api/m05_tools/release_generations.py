@@ -289,6 +289,15 @@ class PostgresReleaseGenerations:
         its stored manifest (OpenAgenticFramework#35: a migration checks each re-pinned tool
         against the target generation's copy). Empty when that copy, with that digest, is not
         stored."""
+        return frozenset(await self.package_tool_schemas(ctx, package))
+
+    async def package_tool_schemas(
+        self, ctx: TenantContext, package: PlatformPackage
+    ) -> dict[tuple[str, int], dict[str, Any]]:
+        """Each tool one stored platform package copy declares, keyed by ``(tool_id,
+        schema_version)``, with its manifest entry (``input_schema`` and ``output_schema`` among
+        it): what a migration compares when the target has moved a tool on (oaf-api#205). Empty
+        when that copy, with that digest, is not stored."""
         _admit(ctx)
         async with scoped_transaction(self._engine, ctx) as conn:
             row = (
@@ -307,13 +316,13 @@ class PostgresReleaseGenerations:
                 )
             ).one_or_none()
         if row is None:
-            return frozenset()
+            return {}
         manifest = row.manifest if isinstance(row.manifest, dict) else json.loads(row.manifest)
-        return frozenset(
-            (str(t["name"]), int(t["schema_version"]))
+        return {
+            (str(t["name"]), int(t["schema_version"])): t
             for t in manifest.get("tools", [])
             if isinstance(t, dict) and "name" in t and "schema_version" in t
-        )
+        }
 
 
 # --- the step -------------------------------------------------------------------------------------

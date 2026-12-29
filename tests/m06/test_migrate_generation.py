@@ -57,16 +57,28 @@ MINIMAL_20_BARE = MINIMAL.model_copy(
     }
 )
 TOOL = "oaf.echo"
+#: ``oaf.echo``'s schemas at schema version 1, as the stored copies declare them.
+ECHO_IN = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+ECHO_OUT = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+ECHO_1 = {"schema_version": 1, "input_schema": ECHO_IN, "output_schema": ECHO_OUT}
 
 
 def _engines(*descriptors: EngineDescriptor) -> dict[str, Any]:
     return {"engines": [d.model_dump(mode="json") for d in descriptors]}
 
 
-def _package(su: Any, version: str, digest_byte: str, tools: dict[str, int]) -> PlatformPackage:
-    """A stored ``oaf/builtin`` copy declaring ``tools``, written as install would store it."""
+def _package(
+    su: Any, version: str, digest_byte: str, tools: dict[str, int | dict[str, Any]]
+) -> PlatformPackage:
+    """A stored ``oaf/builtin`` copy declaring ``tools`` (a schema version, or a whole manifest
+    entry), written as install would store it."""
     digest = "sha256:" + digest_byte * 64
-    manifest = {"tools": [{"name": n, "schema_version": v} for n, v in tools.items()]}
+    manifest = {
+        "tools": [
+            {"name": n, **(v if isinstance(v, dict) else {"schema_version": v})}
+            for n, v in tools.items()
+        ]
+    }
     su.execute(
         "INSERT INTO m05_tools.installation_packages (publisher, name, version, identity_digest, "
         "manifest, archive_object, signature_objects, certificate_objects, installed_by, signer) "
@@ -94,14 +106,25 @@ class World:
 
     async def build(self) -> None:
         su = self.harness.su
-        self.b1 = _package(su, "1.0.0", "1", {TOOL: 1})
-        self.b2 = _package(su, "1.1.0", "2", {TOOL: 1})
+        self.b1 = _package(su, "1.0.0", "1", {TOOL: ECHO_1})
+        self.b2 = _package(su, "1.1.0", "2", {TOOL: ECHO_1})
         su.commit()
         self.g1 = (
             await record_release_generation(self.owner, _engines(MINIMAL), [self.b1])
         ).generation
         self.g2 = (
             await record_release_generation(self.owner, _engines(MINIMAL, MINIMAL_11), [self.b2])
+        ).generation
+
+    async def with_echo_2(self, entry: dict[str, Any], digest_byte: str = "4") -> str:
+        """A current generation whose builtin copy declares ``oaf.echo`` only at schema version 2,
+        as ``entry`` describes it."""
+        moved = _package(
+            self.harness.su, "3.0.0", digest_byte, {TOOL: {"schema_version": 2, **entry}}
+        )
+        self.harness.su.commit()
+        return (
+            await record_release_generation(self.owner, _engines(MINIMAL, MINIMAL_11), [moved])
         ).generation
 
     async def g3(self) -> str:
@@ -621,4 +644,39 @@ async def test_a_version_row_carries_its_generation_and_its_candidates_tests_sta
     candidate = (await _candidate_of(world, ctx, agent, 1)).migration_candidate
     assert candidate is not None and candidate.status == "outdated"
     assert len(harness.m9.started) == 2
+    assert _count(world, "agent_versions", agent) == 1
+
+
+async def test_a_tool_moved_on_compatibly_is_pinned_at_its_new_schema_version(world: World) -> None:
+    """oaf-api#205: the target declares ``oaf.echo`` only at schema version 2, which takes the
+    same input and adds an output field, so the move pins it there instead of refusing."""
+    harness = world.harness
+    ctx = await harness.context("t1", "session", "builder")
+    agent, revision = await _published(world, ctx)
+    out = {**ECHO_OUT, "properties": {**ECHO_OUT["properties"], "links": {"type": "array"}}}
+    target = await world.with_echo_2({"input_schema": ECHO_IN, "output_schema": out})
+    made, _ = await world.migrations.migrate(ctx, agent, 1, revision)
+    assert made.definition.release_generation == target
+    pin = made.definition.tools[0].pin
+    assert (pin.tool_id, pin.schema_version, pin.package_version) == (TOOL, 2, "3.0.0")
+    # The other publisher's pin is copied as it was.
+    assert made.definition.tools[1].pin.schema_version == 2
+
+
+async def test_a_tool_whose_input_changed_is_still_a_gap_that_says_so(world: World) -> None:
+    harness = world.harness
+    ctx = await harness.context("t1", "session", "builder")
+    agent, revision = await _published(world, ctx)
+    changed = {**ECHO_IN, "required": ["text", "lang"]}
+    await world.with_echo_2({"input_schema": changed, "output_schema": ECHO_OUT})
+    code, details = await _code(world.migrations.migrate(ctx, agent, 1, revision))
+    assert code == "agent.migration_refused"
+    assert details["missing"] == [
+        {
+            "kind": "tool",
+            "name": TOOL,
+            "detail": "oaf/builtin 3.0.0 has oaf.echo at schema version 2, which changed what it "
+            "takes or what it gives back since schema version 1",
+        }
+    ]
     assert _count(world, "agent_versions", agent) == 1
