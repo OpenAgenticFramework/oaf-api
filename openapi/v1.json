@@ -1309,6 +1309,30 @@
         "title": "AgentPage",
         "type": "object"
       },
+      "AgentRobot": {
+        "description": "One agent's robot: its id and seed, and nothing else.",
+        "properties": {
+          "avatar_seed": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
+          },
+          "id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "avatar_seed"
+        ],
+        "title": "AgentRobot",
+        "type": "object"
+      },
       "AgentRobotSeeds": {
         "description": "``suggestAgentRobots``' answer: seeds whose robots no live agent of the workspace uses now,\neach a different robot. Not reserved. Fewer than asked only in a nearly full workspace.",
         "properties": {
@@ -1327,6 +1351,23 @@
           "seeds"
         ],
         "title": "AgentRobotSeeds",
+        "type": "object"
+      },
+      "AgentRobots": {
+        "description": "``lookupAgentRobots``' answer: the robot of each agent named that is the caller's\nworkspace's, deleted ones included, in the order named. An id naming no agent of the\nworkspace is left out.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentRobot"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AgentRobots",
         "type": "object"
       },
       "AgentSummary": {
@@ -9210,6 +9251,28 @@
           "expires_at"
         ],
         "title": "Lock",
+        "type": "object"
+      },
+      "LookupAgentRobotsRequest": {
+        "additionalProperties": false,
+        "description": "``lookupAgentRobots``' body: the agents whose robots a screen draws.",
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "LookupAgentRobotsRequest",
         "type": "object"
       },
       "MaintenanceRecord": {
@@ -21395,6 +21458,58 @@
           }
         },
         "summary": "Suggest Agent Robots",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/robots": {
+      "post": {
+        "description": "The robot (`avatar_seed`) of each agent named, up to 100, so a screen draws every agent\nwith its own robot: a run, an approval or a diagram may name an agent the caller cannot\nread, or one deleted since. Answers the id and the seed and nothing else, for every agent\nof the caller's workspace named, readable or not, deleted ones included; an id naming no\nagent of the workspace is left out. A read: nothing is written. Any member of the\nworkspace may ask, as for `listAgents`.",
+        "operationId": "lookupAgentRobots",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LookupAgentRobotsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRobots"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Lookup Agent Robots",
         "tags": [
           "agents"
         ]

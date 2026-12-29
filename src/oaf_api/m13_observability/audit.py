@@ -292,6 +292,47 @@ async def record_maintenance_entry(conn: AsyncConnection, entry: AuditEntry) -> 
     await conn.execute(_INSERT_INSTALLATION, parameters)
 
 
+# A tenant entry written by a maintenance command: no credential, so no run either (``run_id`` is
+# left null rather than read through ``_CURRENT_RUN``).
+_INSERT_MAINTENANCE_TENANT = text(
+    "INSERT INTO m13_observability.audit_entries "
+    "(tenant_id, actor_kind, actor_id, source, action, target_kind, target_id, before, after, "
+    " at, request_id) "
+    "VALUES (:tenant_id, :actor_kind, :actor_id, :source, :action, :target_kind, :target_id, "
+    "        CAST(:before AS jsonb), CAST(:after AS jsonb), :at, :request_id)"
+)
+
+
+async def record_maintenance_tenant_entries(
+    conn: AsyncConnection, entries: Sequence[AuditEntry]
+) -> None:
+    """Tenant entries, each in its own workspace's log, written by a maintenance command under
+    the migrate login on a connection it already holds, so they commit with its change or not at
+    all (``oaf-agent-robots --apply``).
+
+    That login owns ``audit_entries`` but holds no credential, and the table forces the tenant
+    wall on its owner too (``0001``), so no entry could pass the wall. The wall is lifted for
+    these inserts alone and forced again before this returns, in the caller's transaction, as
+    M6's frozen backfill does for its own table; nothing is read while it is down.
+    The rules are the no-credential branch's: a tenant entry only, no secret in a snapshot, and
+    the row attributed to the system whatever the entry names.
+    """
+    if not entries:
+        return
+    for entry in entries:
+        _require_scope(entry, "tenant")
+        _refuse_secret(entry)
+    table = "m13_observability.audit_entries"
+    await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+    for entry in entries:
+        parameters = _parameters(entry)
+        parameters["tenant_id"] = to_uuid(str(entry.tenant_id), "ten")
+        parameters["source"] = "system"
+        parameters["actor_kind"] = SYSTEM_ACTOR_KIND
+        await conn.execute(_INSERT_MAINTENANCE_TENANT, parameters)
+    await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+
+
 class PostgresAuditLog:
     """M13's ``AuditLog`` over Postgres. One instance per process."""
 

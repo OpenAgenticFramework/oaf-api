@@ -21,8 +21,10 @@ path brings a deleted row back to life. A violation would be a write that skippe
 to surface, not to retry.
 
 **Only live agents count**: a deleted agent (``state = 'deleted'``, the row kept) frees its robot.
-A row whose ``robot_key`` is still null (made before this release, until ``oaf-agent-robots
---apply`` fills it) counts with the key of its seed, computed here.
+
+**A null** ``robot_key`` **is outside the index and still guarded here**: a row made before seeds
+were stored (until ``oaf-agent-robots --fill-keys``, or ``--apply`` where it shares its robot, has
+written it) counts with the key of its seed, computed here, so its robot is never chosen again.
 """
 
 from typing import Any

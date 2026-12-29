@@ -56,7 +56,7 @@ from oaf_api.db.guard.check import check
 from oaf_api.db.guard.manifest import CURRENT_PHASE, M09_DEFINER, MANIFEST, ROLES
 from oaf_api.db.guard.migration_text import module_scripts
 from oaf_api.m06_agents.robot_backfill import resolve_robots
-from oaf_api.m06_agents.robot_key import ROBOT_KEYS
+from oaf_api.m06_agents.robot_key import robot_key
 from tests.dbsupport import TEMPLATE_DB, Install, admin, migrate_cli, sa_engine, shipped_modules
 
 # Each module's heads at a start point. A module absent here had shipped no migrations then.
@@ -462,75 +462,95 @@ def _plant_agents(database: str, tenant: uuid.UUID, count: int) -> None:
         )
 
 
-async def _apply_robots(url: str) -> None:
+async def _robots(url: str, *, apply: bool = False, fill_keys: bool = False) -> None:
     engine = create_engine(url)
     try:
-        await resolve_robots(engine, apply=True)
+        await resolve_robots(engine, apply=apply, fill_keys=fill_keys)
     finally:
         await engine.dispose()
 
 
-def test_the_unique_robot_index_is_refused_until_every_agent_has_its_own_robot(
+def _agent_robots(database: str) -> list[tuple[str, int | None, bool]]:
+    """Every planted agent's seed, key and whether it is live, deleted ones first."""
+    with admin(database) as c:
+        return c.execute(
+            "SELECT avatar_seed, robot_key, state <> 'deleted' FROM m06_agents.agents "
+            "ORDER BY state <> 'deleted', avatar_seed, robot_key"
+        ).fetchall()
+
+
+def test_the_unique_robot_index_is_refused_while_two_agents_hold_one_key(
     install: Install, empty_db: str, tmp_path: Path
 ) -> None:
-    """``m06_agents/0026``: refused while a live agent has no robot key in a workspace that is not
-    full, and while two share one, naming the command and leaving the database at ``0025``; made
-    once ``oaf-agent-robots --apply`` has run. A deleted agent counts for neither."""
+    """``m06_agents/0026``: refused while two live agents of a workspace hold one robot key, naming
+    the command and leaving the database at ``0025`` with the wall forced; made once
+    ``oaf-agent-robots --apply`` has run. A deleted agent counts for nothing."""
     _migrate_to(install, empty_db, _at_robot_seeds(), tmp_path)
     url = install.url("oaf_owner", empty_db)
     for tenant in (uuid.uuid4(), uuid.uuid4()):
         _plant_agents(empty_db, tenant, 3)
     with admin(empty_db) as c:
         # One robot for all six, three in each workspace; one of each workspace is deleted.
-        c.execute("UPDATE m06_agents.agents SET avatar_seed = 'agt_one'")
+        c.execute(
+            "UPDATE m06_agents.agents SET avatar_seed = 'agt_one', robot_key = %s",
+            (robot_key("agt_one"),),
+        )
         c.execute(
             "UPDATE m06_agents.agents SET state = 'deleted', deleted_at = now() "
             "WHERE id IN (SELECT DISTINCT ON (tenant_id) id FROM m06_agents.agents "
             "ORDER BY tenant_id, id)"
         )
 
-    unkeyed = migrate_cli(url)
+    refused = migrate_cli(url)
 
-    assert unkeyed.returncode != 0
-    assert "shared robots: 0, live agents with no robot key: 4" in unkeyed.stderr
-    assert 'Run "oaf-agent-robots --dry-run"' in unkeyed.stderr
+    assert refused.returncode != 0
+    assert "cannot be made unique yet (shared robots: 2)" in refused.stderr
+    assert 'Run "oaf-agent-robots --dry-run"' in refused.stderr
     assert _robot_schema(empty_db) == ("0025_agent_robot_seed", False, True)
 
-    with admin(empty_db) as c:
-        c.execute("UPDATE m06_agents.agents SET robot_key = 7")
-    shared = migrate_cli(url)
-
-    assert shared.returncode != 0
-    assert "shared robots: 2, live agents with no robot key: 0" in shared.stderr
-    assert _robot_schema(empty_db) == ("0025_agent_robot_seed", False, True)
-
-    with admin(empty_db) as c:
-        c.execute("UPDATE m06_agents.agents SET robot_key = NULL")
-    asyncio.run(_apply_robots(url))
+    asyncio.run(_robots(url, apply=True))
     applied = migrate_cli(url)
 
     assert applied.returncode == 0, applied.stderr
     assert _robot_schema(empty_db) == ("0026_agent_robot_key_unique", True, True)
 
 
-def test_only_a_full_workspace_may_keep_agents_with_no_robot_key(
+def test_the_unique_robot_index_is_made_over_agents_with_no_key_and_changes_none(
     install: Install, empty_db: str, tmp_path: Path
 ) -> None:
-    """``m06_agents/0026`` with ``ROBOT_KEYS`` live agents in one workspace, every robot there is:
-    keys may be null there, since the API writes none. One agent fewer and it is refused."""
+    """``m06_agents/0026`` over the rows ``0025`` left, two of them drawing one robot: a null key
+    refuses nothing and no row is touched. ``--fill-keys`` then keys the robot no two share, and
+    ``--apply`` the rest, with the index in place."""
     _migrate_to(install, empty_db, _at_robot_seeds(), tmp_path)
     url = install.url("oaf_owner", empty_db)
-    tenant = uuid.uuid4()
-    _plant_agents(empty_db, tenant, ROBOT_KEYS - 1)
+    _plant_agents(empty_db, uuid.uuid4(), 3)
+    with admin(empty_db) as c:
+        c.execute("UPDATE m06_agents.agents SET avatar_seed = 'agt_one'")
+        c.execute(
+            "UPDATE m06_agents.agents SET avatar_seed = 'agt_two' "
+            "WHERE id = (SELECT id FROM m06_agents.agents ORDER BY id LIMIT 1)"
+        )
+    one, two = robot_key("agt_one"), robot_key("agt_two")
+    assert one != two
+    before = _agent_robots(empty_db)
 
-    short = migrate_cli(url)
+    upgraded = migrate_cli(url)
 
-    assert short.returncode != 0
-    assert f"live agents with no robot key: {ROBOT_KEYS - 1})" in short.stderr
-    _plant_agents(empty_db, tenant, 1)
-    full = migrate_cli(url)
-    assert full.returncode == 0, full.stderr
+    assert upgraded.returncode == 0, upgraded.stderr
     assert _robot_schema(empty_db) == ("0026_agent_robot_key_unique", True, True)
+    assert _agent_robots(empty_db) == before
+
+    asyncio.run(_robots(url, fill_keys=True))
+    assert _agent_robots(empty_db) == [
+        ("agt_one", None, True),
+        ("agt_one", None, True),
+        ("agt_two", two, True),
+    ]
+    asyncio.run(_robots(url, apply=True))
+    rows = _agent_robots(empty_db)
+    assert all(key == robot_key(seed) for seed, key, _ in rows if key is not None)
+    assert len({key for _, key, _ in rows}) == 3 and None not in {key for _, key, _ in rows}
+    assert ("agt_one", one, True) in rows and ("agt_two", two, True) in rows
 
 
 A110 = "m01_identity.write_membership_events(uuid)"
