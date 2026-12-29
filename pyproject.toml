@@ -43,6 +43,10 @@ oaf-release-record = "oaf_api.m05_tools.release_generations:main"
 # After oaf-release-record (OpenAgenticFramework#34): the current generation on every frozen
 # version and test snapshot recorded before generations existed.
 oaf-frozen-generation-backfill = "oaf_api.m05_tools.release_generations:backfill_main"
+# Robots that do not repeat in a workspace (M06 robot seed): count the agents made before seeds
+# were stored that draw the same robot (the default writes nothing); --apply gives each newer one
+# a free robot. Run by an operator, as the migrate login, after the dry run's counts were agreed.
+oaf-agent-robots = "oaf_api.m06_agents.robot_backfill:main"
 
 # oaf-migrate (oaf-kernel) finds the bootstrap step and the post-upgrade guard here.
 [project.entry-points."oaf_kernel.migrate_hooks"]

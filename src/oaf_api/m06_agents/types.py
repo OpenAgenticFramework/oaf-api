@@ -78,7 +78,9 @@ __all__ = [
     "NewerToolVersion",
     "NewerVersions",
     "NewerVersion",
+    "AgentRobotSeeds",
     "CopyAgentRequest",
+    "SuggestAgentRobotsRequest",
     "AgentVersionSummary",
     "AgentVersionPage",
     "CreateAgentRequest",
@@ -160,6 +162,40 @@ MAX_ALLOWED_HOSTS = 50
 MAX_TEXT = 20_000
 #: The avatar is an M18 file id (``fil_``); the bound is the kernel's id shape, not a guess.
 AvatarFileId = Field(default=None, min_length=1, max_length=80)
+#: The text the agent's robot is drawn from (``robot_key.py``): 1 to 64 ASCII letters, digits, ``_``
+#: or ``-``, as the column's ``CHECK`` says. Never shown; a client sends back only a seed the API
+#: gave it.
+SEED_PATTERN = r"^[A-Za-z0-9_-]+$"
+SEED_MAX = 64
+
+
+def _no_default(schema: dict[str, Any]) -> None:
+    """Drop the ``default`` an absent member would otherwise document: absent means unchanged (or
+    "the API picks"), and ``null`` is refused, so a ``"default": null`` would describe neither."""
+    schema.pop("default", None)
+
+
+# Absent members default to this, and only an absent member can have it: an explicit ``null`` is
+# refused by the member's type, which is not nullable. ``model_fields_set`` says what was sent.
+_ABSENT: Any = None
+
+
+def proposed_seed(description: str) -> Any:
+    """A seed a request may propose: absent, or a seed; never ``null``."""
+    return Field(
+        default=_ABSENT,
+        min_length=1,
+        max_length=SEED_MAX,
+        pattern=SEED_PATTERN,
+        description=description,
+        json_schema_extra=_no_default,
+    )
+
+
+_TAKEN_RULE = (
+    "If that robot is already used by another live agent of the workspace, the API stores a free "
+    "one instead and answers it: compare the answer's `avatar_seed` with the one sent."
+)
 
 
 class AgentToolChoice(BaseModel):
@@ -292,6 +328,11 @@ class Agent(BaseModel):
     #: The agent's picture: an M18 file (``fil_``) the reader can fetch through ``getFile`` and
     #: ``downloadFileContent``. The id and nothing else -- M6 stores no image and serves no bytes.
     avatar_file_id: str | None = AvatarFileId
+    #: The seed of the agent's robot, drawn when it has no picture (``robot_key.py``). Metadata:
+    #: not draft content, so changing it never makes ``unpublished_changes`` true and every reader
+    #: sees the new robot at once. No two live agents of a workspace draw the same robot at
+    #: 16 or 20 px, while the workspace has fewer than 20,928 of them.
+    avatar_seed: str = Field(min_length=1, max_length=SEED_MAX, pattern=SEED_PATTERN)
     background_knowledge: str | None = None
     prompt: str
     guidelines: str | None = None
@@ -373,6 +414,8 @@ class AgentSummary(BaseModel):
     #: The agent's picture: an M18 file (``fil_``) the reader can fetch through ``getFile`` and
     #: ``downloadFileContent``. The id and nothing else -- M6 stores no image and serves no bytes.
     avatar_file_id: str | None = AvatarFileId
+    #: ``getAgent``'s ``avatar_seed``: the agent's robot, the same for every reader.
+    avatar_seed: str = Field(min_length=1, max_length=SEED_MAX, pattern=SEED_PATTERN)
     #: Who made the agent: the actor ``createAgent`` recorded (a ``usr_…`` or ``key_…`` id).
     created_by: str
     #: A published agent whose draft differs from its live version, by ``getAgent``'s rule;
@@ -488,11 +531,35 @@ class StopAgentRequest(BaseModel):
 
 
 class CopyAgentRequest(BaseModel):
-    """``copyAgent``'s body: the copy's name, or the original's with " (copy)"."""
+    """``copyAgent``'s body: the copy's name, or the original's with " (copy)", and optionally the
+    copy's robot. The copy never keeps the original's robot."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    avatar_seed: str = proposed_seed(
+        "The copy's robot, as `suggestAgentRobots` offered it. Left out, or the original's own, "
+        "the API picks a free one. " + _TAKEN_RULE
+    )
+
+
+class SuggestAgentRobotsRequest(BaseModel):
+    """``suggestAgentRobots``' body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(ge=1, le=12)
+    differ_from: str = proposed_seed(
+        "A seed (the agent's current one): every suggestion then has another hue and another "
+        "head than its robot."
+    )
+
+
+class AgentRobotSeeds(BaseModel):
+    """``suggestAgentRobots``' answer: seeds whose robots no live agent of the workspace uses now,
+    each a different robot. Not reserved. Fewer than asked only in a nearly full workspace."""
+
+    seeds: list[Annotated[str, Field(min_length=1, max_length=SEED_MAX, pattern=SEED_PATTERN)]]
 
 
 class AgentPage(BaseModel):
@@ -560,6 +627,10 @@ class CreateAgentRequest(BaseModel):
         # reader -- and that is the assistant's own recovery path when a specialisation is refused.
         json_schema_extra={"enum": [*SPECIALISATION_IDS, None]},
     )
+    avatar_seed: str = proposed_seed(
+        "The new agent's robot, as `suggestAgentRobots` offered it. Left out, the API picks a "
+        "free one. " + _TAKEN_RULE
+    )
 
 
 class AgentDraftChange(BaseModel):
@@ -582,6 +653,11 @@ class AgentDraftChange(BaseModel):
     #: An M18 file (``fil_``) the caller can read, checked with M18 before anything is written
     #: (the same check a knowledge file source gets); ``null`` clears the avatar.
     avatar_file_id: str | None = AvatarFileId
+    avatar_seed: str = proposed_seed(
+        "Another robot for the agent (Another robot, or back to the previous one). Not draft "
+        "content: no new version is needed and `unpublished_changes` does not change. `null` is "
+        "refused. " + _TAKEN_RULE
+    )
     background_knowledge: str | None = Field(default=None, max_length=MAX_TEXT)
     prompt: str | None = None
     guidelines: str | None = None

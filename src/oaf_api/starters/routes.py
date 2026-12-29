@@ -53,7 +53,9 @@ def starters_router(starters: Starters) -> APIRouter:
         drafts are written in the request's language. A refused value is ``request.validation``
         whose ``details`` name the ``field`` and the ``reason``."""
         language = cast(Language, _language(accept_language))
-        return await starters.use_starter(ctx, slug, body.values, language)
+        return await starters.use_starter(
+            ctx, slug, body.values, language, avatar_seed=body.avatar_seed
+        )
 
     return router
 

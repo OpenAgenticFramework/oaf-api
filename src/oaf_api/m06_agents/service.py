@@ -202,6 +202,7 @@ from oaf_api.m06_agents.locks import (
     release_lock_if,
     store_lock_if,
 )
+from oaf_api.m06_agents.robots import hold_robots, pick_seed, suggest_seeds
 from oaf_api.m06_agents.specialisations import SPECIALISATIONS, seed_for
 from oaf_api.m06_agents.types import (
     AGENT_ACTIONS,
@@ -212,6 +213,7 @@ from oaf_api.m06_agents.types import (
     AgentMemory,
     AgentModelChoice,
     AgentPage,
+    AgentRobotSeeds,
     AgentSummary,
     AgentTool,
     AgentToolChoice,
@@ -283,6 +285,9 @@ OPERATION_ACTIONS: dict[str, str] = {
     "stopAgent": STOP,
     "copyAgent": COPY,
     "deleteAgent": DELETE,
+    # Free robots for the New agent dialog and "Another robot": a person's create or edit, with
+    # no target, the right ``createAgent`` asks for.
+    "suggestAgentRobots": EDIT,
 }
 
 #: The reads of section 3 whose Kinds column lists ``run (on-behalf-of)`` and that read the
@@ -368,6 +373,9 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     "classify_change": frozenset({"run"}),
     "copy_agent": _PUBLIC,
     "delete_agent": _PUBLIC,
+    # ``suggestAgentRobots``: a person's screen, or their API key. No assistant tool wraps it; the
+    # assistant's creates get a free robot from ``createAgent`` itself.
+    "suggest_robots": _PUBLIC,
     "list_versions": _WITH_DELEGATION,
     "get_version": _ASSISTED_READ,
     "newer_versions_of_draft": _PUBLIC,
@@ -482,6 +490,8 @@ _AGENT_COLUMNS = (
     "memory_conversation, memory_notes, notes_scope, summary_only, "
     # The rest of the profile (slice 3 of oaf-api#47; the avatar, oaf-api#487).
     "avatar_file_id, "
+    # The robot's seed and key (``robots.py``): metadata, read with the row, never draft content.
+    "avatar_seed, robot_key, "
     "specialisation, role, purpose, background_knowledge, examples, reasoning_strategy, "
     "creativity, max_tokens, fallback, runner_labels, allowed_hosts, output_schema, max_steps, "
     "max_spend, long_lived, idle_pause_s, "
@@ -508,6 +518,7 @@ _SETTABLE: dict[str, tuple[str, ...]] = {
     "role": ("role",),
     "purpose": ("purpose",),
     "avatar_file_id": ("avatar_file_id",),
+    "avatar_seed": ("avatar_seed", "robot_key"),
     "background_knowledge": ("background_knowledge",),
     "examples": ("examples",),
     "reasoning_strategy": ("reasoning_strategy",),
@@ -886,6 +897,7 @@ def _agent(row: Any, lock: Lock | None) -> Agent:
         role=row.role,
         purpose=row.purpose,
         avatar_file_id=_avatar_of(row),
+        avatar_seed=row.avatar_seed,
         background_knowledge=row.background_knowledge,
         prompt=row.prompt,
         guidelines=row.guidelines,
@@ -1050,6 +1062,7 @@ def _summary(row: Any) -> AgentSummary:
         state=row.state,
         current_version=row.current_version,
         avatar_file_id=_avatar_of(row),
+        avatar_seed=row.avatar_seed,
         created_by=row.created_by,
         unpublished_changes=(
             row.state == "published"
@@ -1748,7 +1761,13 @@ class PostgresAgents:
         return EnginePage(items=[_public_engine(d) for d in self._engines.descriptors()])
 
     async def create_agent(
-        self, ctx: TenantContext, name: str, specialisation: str | None, *, language: str = "en"
+        self,
+        ctx: TenantContext,
+        name: str,
+        specialisation: str | None,
+        *,
+        language: str = "en",
+        avatar_seed: str | None = None,
     ) -> Agent:
         """A new draft, with the caller holding its edit lock (slice amendment S0-5).
 
@@ -1771,6 +1790,10 @@ class PostgresAgents:
         one. The limits are Gaps 4's: 50 steps, and a run time left to the default of the agent's
         kind (15 minutes one-shot, 24 hours long-lived), resolved when it is frozen, so turning a
         draft long-lived later moves its default with it.
+
+        **Its robot is one no live agent of the workspace uses** (``robots.pick_seed``):
+        ``avatar_seed`` when its robot is free, else a free one, chosen and written under the
+        workspace's robot lock. Every way of making an agent but ``copyAgent`` comes through here.
         """
         self._admit("create_agent", ctx)
         await self._authorizer.authorize(ctx, EDIT)
@@ -1808,18 +1831,22 @@ class PostgresAgents:
         descriptors = tuple(self._engines.descriptors())
         only = _default_engine(descriptors)
         async with scoped_transaction(self._engine, ctx) as conn:
+            robot_seed, robot = await pick_seed(conn, _ten(ctx), avatar_seed)
             row = (
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.agents (tenant_id, name, specialisation, "
                         "prompt, guidelines, examples, model_provider_id, model_name, "
-                        "max_steps, engine_id, engine_version, created_by) "
+                        "max_steps, engine_id, engine_version, avatar_seed, robot_key, "
+                        "created_by) "
                         "VALUES (:t, :name, :spec, :prompt, :guidelines, :examples, :provider, "
-                        ":model, :max_steps, :engine_id, :engine_version, :by) "
+                        ":model, :max_steps, :engine_id, :engine_version, :seed, :robot, :by) "
                         f"RETURNING {_AGENT_COLUMNS}"
                     ),
                     {
                         "t": _ten(ctx),
+                        "seed": robot_seed,
+                        "robot": robot,
                         "name": name,
                         "spec": specialisation,
                         "prompt": "" if seed is None else seed.prompt,
@@ -1853,6 +1880,20 @@ class PostgresAgents:
         await self._authorizer.register_resource(ctx, TargetRef(kind=RESOURCE_KIND, id=agent.id))
         await self._record(ctx, "agents.agent.created", agent.id, None, agent)
         return agent
+
+    async def suggest_robots(
+        self, ctx: TenantContext, count: int, differ_from: str | None = None
+    ) -> AgentRobotSeeds:
+        """``suggestAgentRobots``: up to ``count`` seeds whose robots no live agent of the
+        caller's workspace uses now, each a different robot and, with ``differ_from``, each with
+        another hue and another head than that seed's robot (``robots.suggest_seeds``). Checked as
+        ``createAgent`` is: ``agent.edit`` with no target. Nothing is reserved or written; the
+        answer says only that some agent uses a robot, never which."""
+        self._admit("suggest_robots", ctx)
+        await self._authorizer.authorize(ctx, EDIT)
+        async with scoped_transaction(self._engine, ctx) as conn:
+            seeds = await suggest_seeds(conn, _ten(ctx), count, differ_from)
+        return AgentRobotSeeds(seeds=seeds)
 
     async def readable_revision(self, ctx: TenantContext, agent_id: str) -> int:
         """The agent's draft revision for a caller who may read it (``agent.read``), whether or
@@ -2110,8 +2151,13 @@ class PostgresAgents:
         sent: Mapping[str, Any],
         ledger_key: str | None,
     ) -> Agent:
-        """``update_agent_draft``'s transaction, once every check that needs no row has passed."""
+        """``update_agent_draft``'s transaction, once every check that needs no row has passed.
+
+        A new ``avatar_seed`` takes the workspace's robot lock before the row lock (``robots.py``)
+        and is stored only if its robot is free; otherwise a free one is, and answered."""
         async with scoped_transaction(self._engine, ctx) as conn:
+            if "avatar_seed" in changes:
+                await hold_robots(conn, _ten(ctx))
             row = await self._load(conn, agent_id, for_update=True)
             lock_taken = await self._held_by_caller(conn, ctx, row.id)
             self._fresh(row, if_match)
@@ -2122,7 +2168,13 @@ class PostgresAgents:
                 hosts_added = await self._assistant_hosts(
                     conn, row.id, before, changes, approved=approved
                 )
-            assignments, values = _assignments(changes)
+            robot: int | None = None
+            if "avatar_seed" in changes:
+                # Under the lock taken above: the pick holds it again, which is a no-op.
+                changes["avatar_seed"], robot = await pick_seed(
+                    conn, _ten(ctx), changes["avatar_seed"], exclude=row.id
+                )
+            assignments, values = _assignments(changes, robot=robot)
             values["id"] = row.id
             updated = (
                 await conn.execute(
@@ -3273,18 +3325,30 @@ class PostgresAgents:
             revision=int(row.draft_revision),
         )
 
-    async def copy_agent(self, ctx: TenantContext, agent_id: str, name: str | None) -> Agent:
+    async def copy_agent(
+        self,
+        ctx: TenantContext,
+        agent_id: str,
+        name: str | None,
+        *,
+        avatar_seed: str | None = None,
+    ) -> Agent:
         """``copyAgent``: a new draft of the caller's with the original's draft content; the
         original is untouched. The copy names the same knowledge set, which is not owned by any
         one agent's lifetime (``knowledge_sets`` has no foreign key to ``agents``), so deleting the
         original never reaches it. ``agent.copy`` is not shareable: the copy is the caller's own,
         so reading the original's draft is the only standing it needs there: ``agent.read`` and
-        edit or test rights on it (``may_copy``), since the copy is the draft."""
+        edit or test rights on it (``may_copy``), since the copy is the draft.
+
+        **The copy never keeps the original's robot**: ``avatar_seed`` when its robot is free and
+        it is not the original's seed, else a free one (``robots.pick_seed``)."""
         self._admit("copy_agent", ctx)
         if not await self.may_copy(ctx, agent_id):
             raise ApiError("auth.forbidden", status=403)
         async with scoped_transaction(self._engine, ctx) as conn:
             original = await self._load(conn, agent_id)
+            proposed = None if avatar_seed == original.avatar_seed else avatar_seed
+            robot_seed, robot = await pick_seed(conn, _ten(ctx), proposed)
             row = (
                 await conn.execute(
                     text(
@@ -3296,7 +3360,7 @@ class PostgresAgents:
                         "max_spend, memory_conversation, memory_notes, notes_scope, "
                         "output_schema, runner_labels, allowed_hosts, knowledge_set_id, "
                         "knowledge_mode, summary_only, long_lived, idle_pause_s, input_schema, "
-                        "created_by) "
+                        "avatar_seed, robot_key, created_by) "
                         "SELECT tenant_id, COALESCE(:name, left(name || ' (copy)', 120)), "
                         "specialisation, role, purpose, avatar_file_id, prompt, "
                         "background_knowledge, guidelines, examples, model_provider_id, "
@@ -3305,10 +3369,17 @@ class PostgresAgents:
                         "bound_connection_ids, max_steps, max_run_time_s, max_spend, "
                         "memory_conversation, memory_notes, notes_scope, output_schema, "
                         "runner_labels, allowed_hosts, knowledge_set_id, knowledge_mode, "
-                        "summary_only, long_lived, idle_pause_s, input_schema, :by "
+                        "summary_only, long_lived, idle_pause_s, input_schema, :seed, :robot, "
+                        ":by "
                         f"FROM {SCHEMA}.agents WHERE id = :id RETURNING {_AGENT_COLUMNS}"
                     ),
-                    {"name": name, "by": ctx.actor.id, "id": original.id},
+                    {
+                        "name": name,
+                        "by": ctx.actor.id,
+                        "id": original.id,
+                        "seed": robot_seed,
+                        "robot": robot,
+                    },
                 )
             ).one()
             now = self.now()
@@ -4608,7 +4679,9 @@ def _keyset(params: PageParams, ctx: TenantContext) -> tuple[str, str] | None:
     return at, identifier
 
 
-def _assignments(changes: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _assignments(
+    changes: dict[str, Any], *, robot: int | None = None
+) -> tuple[str, dict[str, Any]]:
     """The ``SET`` clause for the draft fields a request carried, and its bound values.
 
     Every column name comes from ``_SETTABLE`` and every value is bound, so a request body decides
@@ -4662,6 +4735,12 @@ def _assignments(changes: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             # here the conversion cannot fail for a value that reached the statement.
             parts.append("avatar_file_id = :avatar_file_id")
             values["avatar_file_id"] = None if value is None else to_uuid(value, "fil")
+        elif field == "avatar_seed":
+            # Chosen free by ``_write_draft`` (``robots.pick_seed``), with its key: the two are
+            # always written together.
+            parts += ["avatar_seed = :avatar_seed", "robot_key = :robot_key"]
+            values["avatar_seed"] = value
+            values["robot_key"] = robot
         elif field == "memory":
             parts += [
                 "memory_conversation = :memory_conversation",
@@ -4818,6 +4897,8 @@ _DRAFT_FIELDS = (
 _NOT_DRAFT = frozenset(
     {
         "id",
+        # The robot is metadata (``robots.py``): never content a version freezes or hashes.
+        "avatar_seed",
         "state",
         "current_version",
         "first_published_at",

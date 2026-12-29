@@ -976,7 +976,9 @@ def test_the_document_has_the_operations_this_suite_believes_it_has() -> None:
     # with its own test below; revokeAgentHostGrant, a DELETE taking an agent id, with a case in
     # the write suite; and M09's getWebAccess and updateWebAccess, a GET (row above) and a PUT,
     # neither taking an id.
-    assert len(every) == 341, sorted(every)
+    # Plus suggestAgentRobots (M06 robot seed), a POST with no id: free robots of the caller's
+    # own workspace, read behind the tenant wall.
+    assert len(every) == 342, sorted(every)
     assert len(operations("get")) == 130, [o.operation_id for o in operations("get")]
 
     # Every exemption names an operation the document still has, and a parameter that operation

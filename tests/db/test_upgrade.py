@@ -45,6 +45,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from oaf_kernel.ids import from_uuid
 from psycopg import sql
 from sqlalchemy.engine import Connection
 
@@ -395,6 +396,41 @@ def test_a_two_factor_policy_already_on_starts_its_grace_at_the_upgrade(
             "WHERE oid = 'm01_identity.tenant_auth_policy'::regclass"
         ).fetchone()
     assert started == {on: True, off: False}
+    assert forced == (True,)
+
+
+def test_every_agent_keeps_its_robot_through_the_seed_backfill(
+    install: Install, empty_db: str, tmp_path: Path
+) -> None:
+    """``m06_agents/0025``: every agent there before gets its own id as its seed, the text the UI
+    hashed until then, so no robot changes; ``robot_key`` stays null for ``oaf-agent-robots``.
+    Run as the migrate login over rows of two workspaces: the table forces the tenant wall on its
+    owner too, so a backfill that left the wall up would change no row and the ``NOT NULL`` after
+    it would fail. The wall is forced again afterwards."""
+    start = {**_current_heads(), "m06_agents": {"0024_version_content_hash"}}
+    _migrate_to(install, empty_db, start, tmp_path)
+    ids = [uuid.uuid4() for _ in range(3)]
+    tenants = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
+    with admin(empty_db) as c:
+        for agent_id, tenant in zip(ids, tenants, strict=True):
+            c.execute(
+                "INSERT INTO m06_agents.agents (id, tenant_id, name, created_by) "
+                "VALUES (%s, %s, 'A', %s)",
+                (agent_id, tenant, "usr_" + "0" * 32),
+            )
+
+    result = migrate_cli(install.url("oaf_owner", empty_db))
+
+    assert result.returncode == 0, result.stderr
+    with admin(empty_db) as c:
+        seeds = dict(
+            c.execute("SELECT id, avatar_seed FROM m06_agents.agents WHERE robot_key IS NULL")
+        )
+        forced = c.execute(
+            "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
+            "WHERE oid = 'm06_agents.agents'::regclass"
+        ).fetchone()
+    assert seeds == {i: from_uuid(i, "agt") for i in ids}
     assert forced == (True,)
 
 

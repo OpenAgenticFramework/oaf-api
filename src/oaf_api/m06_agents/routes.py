@@ -43,6 +43,7 @@ from oaf_api.m06_agents.types import (
     Agent,
     AgentDraftChange,
     AgentPage,
+    AgentRobotSeeds,
     AgentVersion,
     AgentVersionPage,
     CopyAgentRequest,
@@ -56,6 +57,7 @@ from oaf_api.m06_agents.types import (
     RollbackAgentRequest,
     SpecialisationPage,
     StopAgentRequest,
+    SuggestAgentRobotsRequest,
 )
 from oaf_api.m12_outside_doors.gateway import ApiGateway
 
@@ -204,10 +206,26 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         ``specialisation`` seeds it in the request's language (``Accept-Language``: Spanish when
         it prefers ``es``, English otherwise)."""
         agent = await agents.create_agent(
-            ctx, body.name, body.specialisation, language=_language(accept_language)
+            ctx,
+            body.name,
+            body.specialisation,
+            language=_language(accept_language),
+            avatar_seed=body.avatar_seed,
         )
         response.headers["ETag"] = _etag(agent.revision)
         return agent
+
+    @router.post(
+        "/agents/robot-seeds", operation_id="suggestAgentRobots", response_model=AgentRobotSeeds
+    )
+    async def suggest_agent_robots(ctx: Ctx, body: SuggestAgentRobotsRequest) -> AgentRobotSeeds:
+        """Seeds for robots no live agent of the workspace uses now, each a different robot: what
+        the New agent dialog and "Another robot" offer. With `differ_from`, each has another hue
+        and another head than that seed's robot. Nothing is reserved: if another agent takes one
+        before it is saved, `createAgent`, `copyAgent` and `updateAgentDraft` store a free one
+        instead and answer it. Fewer than `count` only in a nearly full workspace (20,928 live
+        agents draw every robot there is)."""
+        return await agents.suggest_robots(ctx, body.count, body.differ_from)
 
     @router.get(
         "/agents/{agent_id}",
@@ -383,7 +401,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         ctx: Ctx, agent_id: AgentIdPath, body: CopyAgentRequest, response: Response
     ) -> Agent:
         """A new draft of the caller's, whose lock the caller holds; the original is untouched."""
-        agent = await agents.copy_agent(ctx, agent_id, body.name)
+        agent = await agents.copy_agent(ctx, agent_id, body.name, avatar_seed=body.avatar_seed)
         response.headers["ETag"] = _etag(agent.revision)
         return agent
 

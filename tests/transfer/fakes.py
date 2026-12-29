@@ -58,12 +58,19 @@ class FakeAgents:
         return found
 
     async def create_agent(
-        self, ctx: TenantContext, name: str, specialisation: str | None, *, language: str = "en"
+        self,
+        ctx: TenantContext,
+        name: str,
+        specialisation: str | None,
+        *,
+        language: str = "en",
+        avatar_seed: str | None = None,
     ) -> Agent:
         self._maybe_refuse("create_agent")
         agent = Agent(
             id=new_id("agt"),
             name=name,
+            avatar_seed=avatar_seed or "rbt_" + "0" * 16,
             specialisation=specialisation,
             prompt="",
             state="draft",

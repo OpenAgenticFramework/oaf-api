@@ -114,6 +114,8 @@ def agent(
         "max_run_time": 900,
         "state": "draft",
         "revision": 3,
+        # The robot is metadata: an export leaves it out, as it leaves out the picture.
+        "avatar_seed": "rbt_" + "1" * 16,
         "created_by": USER,
         "created_at": NOW,
         "updated_at": NOW,

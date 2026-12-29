@@ -15,7 +15,12 @@ from typing import Any, Literal
 from oaf_kernel.contracts.m08_workflows import WorkflowGraph, WorkflowSettings
 from pydantic import BaseModel, ConfigDict, Field
 
-from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, AgentState
+from oaf_api.m06_agents.types import (
+    AgentDraftChange,
+    AgentModelChoice,
+    AgentState,
+    proposed_seed,
+)
 
 __all__ = [
     "AgentDraft",
@@ -119,6 +124,13 @@ class UseStarterRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     values: dict[str, Any] = Field(max_length=50)
+    #: The robot picked in the form, for a starter that makes exactly one agent; ignored otherwise.
+    avatar_seed: str = proposed_seed(
+        "The robot of the agent this starter makes, as `suggestAgentRobots` offered it, for a "
+        "starter that makes exactly one agent (ignored otherwise). Left out, the API picks a free "
+        "one. If that robot is already used by another live agent of the workspace, a free one is "
+        "stored instead: `agents[].avatar_seed` says which."
+    )
 
 
 class UsedAgent(BaseModel):
@@ -129,6 +141,8 @@ class UsedAgent(BaseModel):
     name: str
     state: AgentState
     reused: bool
+    #: The agent's robot, as ``getAgent`` answers it.
+    avatar_seed: str
 
 
 class UsedStarter(BaseModel):

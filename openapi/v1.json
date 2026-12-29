@@ -212,6 +212,13 @@
             ],
             "title": "Avatar File Id"
           },
+          "avatar_seed": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
+          },
           "background_knowledge": {
             "anyOf": [
               {
@@ -570,6 +577,7 @@
         "required": [
           "id",
           "name",
+          "avatar_seed",
           "prompt",
           "state",
           "revision",
@@ -701,6 +709,14 @@
               }
             ],
             "title": "Avatar File Id"
+          },
+          "avatar_seed": {
+            "description": "Another robot for the agent (Another robot, or back to the previous one). Not draft content: no new version is needed and `unpublished_changes` does not change. `null` is refused. If that robot is already used by another live agent of the workspace, the API stores a free one instead and answers it: compare the answer's `avatar_seed` with the one sent.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
           },
           "background_knowledge": {
             "anyOf": [
@@ -1293,6 +1309,26 @@
         "title": "AgentPage",
         "type": "object"
       },
+      "AgentRobotSeeds": {
+        "description": "``suggestAgentRobots``' answer: seeds whose robots no live agent of the workspace uses now,\neach a different robot. Not reserved. Fewer than asked only in a nearly full workspace.",
+        "properties": {
+          "seeds": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "title": "Seeds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "seeds"
+        ],
+        "title": "AgentRobotSeeds",
+        "type": "object"
+      },
       "AgentSummary": {
         "description": "One row of ``listAgents``.\n\n``created_by`` and ``unpublished_changes`` (oaf-api#125) and ``avatar_file_id`` (oaf-ui#231)\nare ``getAgent``'s own values for the same agent, so a list need not open each agent to show\nwho made it, that its draft has moved on from what runs, or its picture.",
         "properties": {
@@ -1308,6 +1344,13 @@
               }
             ],
             "title": "Avatar File Id"
+          },
+          "avatar_seed": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
           },
           "created_by": {
             "title": "Created By",
@@ -1358,6 +1401,7 @@
           "id",
           "name",
           "state",
+          "avatar_seed",
           "created_by",
           "updated_at"
         ],
@@ -5261,8 +5305,16 @@
       },
       "CopyAgentRequest": {
         "additionalProperties": false,
-        "description": "``copyAgent``'s body: the copy's name, or the original's with \" (copy)\".",
+        "description": "``copyAgent``'s body: the copy's name, or the original's with \" (copy)\", and optionally the\ncopy's robot. The copy never keeps the original's robot.",
         "properties": {
+          "avatar_seed": {
+            "description": "The copy's robot, as `suggestAgentRobots` offered it. Left out, or the original's own, the API picks a free one. If that robot is already used by another live agent of the workspace, the API stores a free one instead and answers it: compare the answer's `avatar_seed` with the one sent.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
+          },
           "name": {
             "anyOf": [
               {
@@ -5305,6 +5357,14 @@
         "additionalProperties": false,
         "description": "``createAgent``'s body. ``specialisation`` (one of ``listAgentSpecialisations``) seeds the\nprompt, guidelines and examples in the request's language; an unknown one is\n``agent.specialisation_not_found``.\n\n**The schema enumerates the five ids, and the server still accepts any string.** Measured on a\nlive assistant build: the model invented specialisations and this endpoint refused 92 of them\nwith ``agent.specialisation_not_found`` — a handled refusal the assistant recovers from by\ncreating the agent without one, at the cost of 92 wasted round trips per build and a run log\nthat reads like a fault.\n\nThe model only ever sees this field through the published document, so enumerating the ids is\nhow it learns them. **It is advertisement, not enforcement**, and the difference matters: a\ngenerating client that honours an enum cannot offer another value, and one that ignores it is\nrefused exactly as before. Neither this field nor this comment makes the model obey — what it\nremoves is the model having to guess a value the platform could simply have listed.\n\nThe accepted type is deliberately unchanged: widening a 404 into a 422 would be a breaking\ncontract change for a caller that is behaving correctly today, and the domain refusal is still\nthe right answer for an id this installation does not have.",
         "properties": {
+          "avatar_seed": {
+            "description": "The new agent's robot, as `suggestAgentRobots` offered it. Left out, the API picks a free one. If that robot is already used by another live agent of the workspace, the API stores a free one instead and answers it: compare the answer's `avatar_seed` with the one sent.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
+          },
           "name": {
             "maxLength": 120,
             "minLength": 1,
@@ -16678,6 +16738,31 @@
         "title": "StopWorkflowRequest",
         "type": "object"
       },
+      "SuggestAgentRobotsRequest": {
+        "additionalProperties": false,
+        "description": "``suggestAgentRobots``' body.",
+        "properties": {
+          "count": {
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "differ_from": {
+            "description": "A seed (the agent's current one): every suggestion then has another hue and another head than its robot.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Differ From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "SuggestAgentRobotsRequest",
+        "type": "object"
+      },
       "SupportGrant": {
         "properties": {
           "actions": {
@@ -18896,6 +18981,14 @@
         "additionalProperties": false,
         "description": "The filled form: each field's value by the field's ``name``.",
         "properties": {
+          "avatar_seed": {
+            "description": "The robot of the agent this starter makes, as `suggestAgentRobots` offered it, for a starter that makes exactly one agent (ignored otherwise). Left out, the API picks a free one. If that robot is already used by another live agent of the workspace, a free one is stored instead: `agents[].avatar_seed` says which.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Avatar Seed",
+            "type": "string"
+          },
           "values": {
             "additionalProperties": true,
             "maxProperties": 50,
@@ -18912,6 +19005,10 @@
       "UsedAgent": {
         "description": "An agent the starter's workflow uses, or the one it made. ``reused`` is whether the caller\nhad it already, the same as the one the starter would have made.",
         "properties": {
+          "avatar_seed": {
+            "title": "Avatar Seed",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -18937,7 +19034,8 @@
           "id",
           "name",
           "state",
-          "reused"
+          "reused",
+          "avatar_seed"
         ],
         "title": "UsedAgent",
         "type": "object"
@@ -21245,6 +21343,58 @@
           }
         },
         "summary": "Create Agent",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/v1/agents/robot-seeds": {
+      "post": {
+        "description": "Seeds for robots no live agent of the workspace uses now, each a different robot: what\nthe New agent dialog and \"Another robot\" offer. With `differ_from`, each has another hue\nand another head than that seed's robot. Nothing is reserved: if another agent takes one\nbefore it is saved, `createAgent`, `copyAgent` and `updateAgentDraft` store a free one\ninstead and answer it. Fewer than `count` only in a nearly full workspace (20,928 live\nagents draw every robot there is).",
+        "operationId": "suggestAgentRobots",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestAgentRobotsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRobotSeeds"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The kernel error shape: a stable `code`, a localised `message`, and the `request_id` to quote when reporting it."
+          }
+        },
+        "summary": "Suggest Agent Robots",
         "tags": [
           "agents"
         ]
