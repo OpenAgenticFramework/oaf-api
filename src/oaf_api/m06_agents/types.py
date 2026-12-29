@@ -34,6 +34,8 @@ from oaf_kernel.testformat import Assertion, AssertionResult
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.types import AwareDatetime
 
+from oaf_api.m06_agents.robot_key import SEED_MAX, SEED_PATTERN
+
 __all__ = [
     "MAX_APPEND_MESSAGES",
     "MAX_NOTE_CHARS",
@@ -165,11 +167,9 @@ MAX_ALLOWED_HOSTS = 50
 MAX_TEXT = 20_000
 #: The avatar is an M18 file id (``fil_``); the bound is the kernel's id shape, not a guess.
 AvatarFileId = Field(default=None, min_length=1, max_length=80)
-#: The text the agent's robot is drawn from (``robot_key.py``): 1 to 64 ASCII letters, digits, ``_``
-#: or ``-``, as the column's ``CHECK`` says. Never shown; a client sends back only a seed the API
-#: gave it.
-SEED_PATTERN = r"^[A-Za-z0-9_-]+$"
-SEED_MAX = 64
+# The text the agent's robot is drawn from: ``SEED_PATTERN`` and ``SEED_MAX`` are
+# ``robot_key.py``'s, the one definition. Never shown; a client sends back only a seed the API
+# gave it.
 
 
 def _no_default(schema: dict[str, Any]) -> None:

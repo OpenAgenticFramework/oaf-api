@@ -11,15 +11,17 @@ commit): every seed's seven feature values and its key, as the UI computes them.
 import itertools
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from oaf_api.m06_agents import service
+from oaf_api.m06_agents import robot_backfill, service
 from oaf_api.m06_agents.robot_key import (
     KEY_RANGE,
     ROBOT_KEYS,
+    SEED_MAX,
     SEED_PATTERN,
     RobotFeatures,
     choose_seed,
@@ -53,6 +55,17 @@ def test_every_seed_has_the_ui_features_and_key(vector: dict[str, object]) -> No
         k: vector[k] for k in RobotFeatures.__dataclass_fields__
     }
     assert robot_key(str(vector["seed"])) == vector["robot_key"]
+
+
+def test_only_the_vectors_marked_valid_are_seeds_the_api_stores() -> None:
+    """The non-ASCII vectors pin the UTF-16 hash and are never stored (``valid_seed: false``)."""
+    for vector in VECTORS["vectors"]:
+        seed = str(vector["seed"])
+        stored = bool(re.fullmatch(SEED_PATTERN, seed)) and len(seed) <= SEED_MAX
+        assert stored == vector.get("valid_seed", True), seed
+    assert sum(1 for v in VECTORS["vectors"] if v.get("valid_seed", True) is False) >= 5
+    # A character outside the BMP is two UTF-16 code units, which is what the hash reads.
+    assert any(ord(max(str(v["seed"]))) > 0xFFFF for v in VECTORS["vectors"])
 
 
 def test_the_vectors_cover_the_robots_drawn_without_corners() -> None:
@@ -175,3 +188,69 @@ def test_a_robot_lookup_names_one_to_a_hundred_agents_and_answers_only_the_robot
             LookupAgentRobotsRequest.model_validate({"ids": bad})
     assert len(LookupAgentRobotsRequest.model_validate({"ids": ["agt_x"] * 100}).ids) == 100
     assert set(AgentRobot.model_json_schema()["properties"]) == {"id", "avatar_seed"}
+
+
+@pytest.mark.parametrize(
+    ("argv", "apply"), [([], False), (["--dry-run"], False), (["--apply"], True)]
+)
+def test_the_command_counts_by_default_and_writes_only_with_apply(
+    argv: list[str],
+    apply: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen: list[bool] = []
+
+    async def run(settings: object, applying: bool) -> list[robot_backfill.TenantCount]:
+        seen.append(applying)
+        return []
+
+    monkeypatch.setattr(robot_backfill, "_run", run)
+    monkeypatch.setattr("oaf_api.settings.Settings", lambda: object())
+    assert robot_backfill.main(argv) == 0
+    assert seen == [apply]
+    assert ("applied" if apply else "dry run, nothing written") in capsys.readouterr().out
+
+
+def test_the_command_refuses_both_modes_at_once() -> None:
+    with pytest.raises(SystemExit) as refused:
+        robot_backfill.main(["--dry-run", "--apply"])
+    assert refused.value.code == 2
+
+
+def test_a_locked_table_is_a_message_and_a_failing_exit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def run(settings: object, applying: bool) -> list[robot_backfill.TenantCount]:
+        raise robot_backfill.Busy
+
+    monkeypatch.setattr(robot_backfill, "_run", run)
+    monkeypatch.setattr("oaf_api.settings.Settings", lambda: object())
+    assert robot_backfill.main(["--apply"]) == 1
+    assert "nothing was read or written" in capsys.readouterr().err
+
+
+def test_each_new_robot_is_one_audit_entry_and_a_kept_seed_none() -> None:
+    at = datetime(2026, 12, 29, tzinfo=UTC)
+    counts = [
+        robot_backfill.TenantCount(
+            tenant_id="ten_" + "1" * 32,
+            changes=[
+                robot_backfill.Change("agt_" + "a" * 32, "agt_x", "rbt_y", 7),
+                robot_backfill.Change("agt_" + "b" * 32, "agt_x", "agt_x", None),
+            ],
+        )
+    ]
+    (entry,) = robot_backfill._entries(counts, at)
+    assert (entry.tenant_id, entry.action, entry.target_kind, entry.target_id) == (
+        "ten_" + "1" * 32,
+        "agents.robot.reassigned",
+        "agent",
+        "agt_" + "a" * 32,
+    )
+    assert (entry.actor.kind, entry.actor.id, entry.source) == (
+        "system",
+        "oaf-agent-robots",
+        "system",
+    )
+    assert (entry.before, entry.after) == ({"avatar_seed": "agt_x"}, {"avatar_seed": "rbt_y"})

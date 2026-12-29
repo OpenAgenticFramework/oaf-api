@@ -6,21 +6,29 @@ and robot change stores a free robot under the workspace's lock, a deleted agent
 the seed is metadata, and ``oaf-agent-robots`` counts and resolves the duplicates made before."""
 
 import asyncio
+import contextlib
 import io
 import json
 import uuid
 from typing import Any
 
+import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.db import create_engine
 from oaf_kernel.errors import ApiError
-from oaf_kernel.ids import to_uuid
+from oaf_kernel.ids import from_uuid, to_uuid
 from oaf_kernel.pagination import PageParams
+from sqlalchemy import text
 
-from oaf_api.m06_agents.robot_backfill import report, resolve_robots
+from oaf_api.m06_agents import robots
+from oaf_api.m06_agents.robot_backfill import ACTION as ROBOT_ACTION
+from oaf_api.m06_agents.robot_backfill import Busy, report, resolve_robots
 from oaf_api.m06_agents.robot_key import differs, robot_key
 from oaf_api.m06_agents.types import AgentDraftChange, AgentModelChoice, EngineChoice
 from tests.m06.harness import MINIMAL, STUB_MODEL, STUB_PROVIDER, RealAgentsHarness
+
+#: How long a create waits for the others once it has read the keys in use (the forced overlap).
+_OVERLAP = 2.0
 
 
 def _stored(harness: RealAgentsHarness, agent_id: str) -> tuple[str, int | None]:
@@ -159,17 +167,54 @@ async def test_a_deleted_agent_frees_its_robot(harness: RealAgentsHarness) -> No
 
 
 async def test_concurrent_creations_in_one_workspace_never_share_a_robot(
-    harness: RealAgentsHarness,
+    harness: RealAgentsHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every create proposes the same robot at once: one keeps it, the others get free ones."""
+    """Every create proposes the same robot at once: one keeps it, the others get free ones.
+
+    The overlap is forced, not left to the scheduler: each create, once it has read the keys in
+    use, waits until all six have read them (or ``_OVERLAP`` passes). Without the workspace's
+    robot lock all six read the same free robot and keep it, every time; with it each reads
+    after the one before committed, so each wait times out alone."""
     ctx = await harness.context("t1", "session", "builder")
     picked = "rbt_" + "8" * 16
+    read = robots.used_keys
+    arrived: list[None] = []
+    everyone = asyncio.Event()
+
+    async def read_then_wait(*args: Any, **kwargs: Any) -> set[int]:
+        found = await read(*args, **kwargs)
+        arrived.append(None)
+        if len(arrived) == 6:
+            everyone.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(everyone.wait(), _OVERLAP)
+        return found
+
+    monkeypatch.setattr(robots, "used_keys", read_then_wait)
     made = await asyncio.gather(
         *(harness.service.create_agent(ctx, f"A{n}", None, avatar_seed=picked) for n in range(6))
     )
+    assert len(arrived) == 6
     assert sum(1 for a in made if a.avatar_seed == picked) == 1
     keys = _live_keys(harness, ctx)
     assert len(keys) == 6 and len(set(keys)) == 6 and None not in keys
+
+
+async def test_a_viewer_may_neither_change_a_robot_nor_ask_for_suggestions(
+    harness: RealAgentsHarness,
+) -> None:
+    """A robot change is a draft write: a reader the agent is shared with is refused, and the
+    stored robot stays. Suggestions are for people who may edit agents."""
+    builder = await harness.context("t1", "session", "builder")
+    agent = await harness.service.get_agent(builder, await _published(harness, builder))
+    viewer = await harness.context("t1", "session", "viewer")
+    harness.share_agent(viewer, agent.id)
+    assert (await harness.service.get_agent(viewer, agent.id)).avatar_seed == agent.avatar_seed
+    change = AgentDraftChange(avatar_seed="rbt_" + "6" * 16)
+    refused = harness.service.update_agent_draft(viewer, agent.id, agent.revision, change)
+    assert await _code(refused) == "auth.forbidden"
+    assert _stored(harness, agent.id) == (agent.avatar_seed, robot_key(agent.avatar_seed))
+    assert await _code(harness.service.suggest_robots(viewer, 3)) == "auth.forbidden"
 
 
 async def test_suggestions_are_free_distinct_and_differ_from_the_current_robot(
@@ -278,6 +323,7 @@ async def test_the_command_counts_by_default_and_resolves_only_with_apply(
         report(dry, applied=False, out=out)
         assert "2 agents would get a new robot (dry run, nothing written)" in out.getvalue()
 
+        assert _robot_entries(harness) == []  # the dry run audits nothing either
         applied = await resolve_robots(owner, apply=True)
         assert sum(len(c.changes) for c in applied) == 2
         assert [c.changes for c in await resolve_robots(owner)] == [[], []]  # nothing left
@@ -302,3 +348,62 @@ async def test_the_command_counts_by_default_and_resolves_only_with_apply(
     assert forced == (True,)
     # And the service reads the new robots.
     assert (await harness.service.get_agent(ctx, newer)).avatar_seed == _stored(harness, newer)[0]
+    # Each change is audited in its workspace's log, under the system, before and after the seed;
+    # the audit table's wall is forced again too.
+    entries = _robot_entries(harness)
+    assert sorted(e[:2] for e in entries) == sorted(
+        [(ctx.tenant_id, newer), (ctx.tenant_id, newest)]
+    )
+    for _, agent_id, actor_kind, actor_id, source, old, new, run_id in entries:
+        assert (actor_kind, actor_id, source, run_id) == (
+            "system",
+            "oaf-agent-robots",
+            "system",
+            None,
+        )
+        assert old == {"avatar_seed": shared}
+        assert new == {"avatar_seed": _stored(harness, agent_id)[0]}
+    assert len({e[1] for e in entries}) == 2
+    forced = harness.su.execute(
+        "SELECT relforcerowsecurity FROM pg_class "
+        "WHERE oid = 'm13_observability.audit_entries'::regclass"
+    ).fetchone()
+    assert forced == (True,)
+
+
+def _robot_entries(harness: RealAgentsHarness) -> list[tuple[Any, ...]]:
+    rows = harness.su.execute(
+        "SELECT tenant_id, target_id, actor_kind, actor_id, source, before, after, run_id "
+        "FROM m13_observability.audit_entries WHERE action = %s",
+        (ROBOT_ACTION,),
+    ).fetchall()
+    return [
+        (
+            from_uuid(r[0], "ten"),
+            *r[1:5],
+            *(json.loads(v) if isinstance(v, str) else v for v in r[5:7]),
+            r[7],
+        )
+        for r in rows
+    ]
+
+
+async def test_the_command_gives_up_on_a_locked_table_and_writes_nothing(
+    harness: RealAgentsHarness,
+) -> None:
+    """Behind a transaction that holds the agents table, the run waits ``LOCK_TIMEOUT`` and stops
+    instead of queueing the API behind it."""
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await harness.service.create_agent(ctx, "A", None)
+    _as_before(harness, agent.id, "agt_" + uuid.uuid4().hex)
+    owner = _owner(harness)
+    blocker = _owner(harness)
+    try:
+        async with blocker.begin() as conn:
+            await conn.execute(text("LOCK TABLE m06_agents.agents IN ACCESS SHARE MODE"))
+            with pytest.raises(Busy):
+                await resolve_robots(owner, apply=True)
+    finally:
+        await owner.dispose()
+        await blocker.dispose()
+    assert _stored(harness, agent.id)[1] is None

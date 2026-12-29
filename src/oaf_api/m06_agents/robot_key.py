@@ -24,9 +24,12 @@ size. The option counts are frozen in the UI; a feature drawn below 24 px in a l
 widen the key and need a migration of ``robot_key``. The golden vectors pin the fold too.
 
 **Seeds are ASCII** (``SEED_PATTERN``), so a UTF-16 code unit is a character and the Python and the
-TypeScript hashes cannot disagree. A seed of an agent made before seeds were stored is the agent's
-own id (``agt_`` and 32 hex), the text the UI hashed until then, so no robot changes with the
-upgrade. New seeds are ``rbt_`` and 16 random hex digits (``new_seed``).
+TypeScript hashes cannot disagree. The hash still reads UTF-16 code units, as the UI does, and the
+golden vectors pin it on non-ASCII text too (marked ``"valid_seed": false``: never stored).
+
+A seed of an agent made before seeds were stored is the agent's own id (``agt_`` and 32 hex), the
+text the UI hashed until then, so no robot changes with the upgrade. New seeds are ``rbt_`` and 16
+random hex digits (``new_seed``).
 """
 
 import secrets
@@ -36,6 +39,7 @@ from dataclasses import dataclass
 __all__ = [
     "KEY_RANGE",
     "ROBOT_KEYS",
+    "SEED_MAX",
     "SEED_PATTERN",
     "RobotFeatures",
     "choose_seed",
@@ -46,8 +50,10 @@ __all__ = [
     "robot_key",
 ]
 
-#: What a seed may be: the column's ``CHECK`` and the API's field say the same.
-SEED_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+#: What a seed may be: 1 to ``SEED_MAX`` ASCII letters, digits, ``_`` or ``-``. The API's fields
+#: (``types.py``) use these two constants; the column's ``CHECK`` (``0025``) says the same.
+SEED_PATTERN = r"^[A-Za-z0-9_-]+$"
+SEED_MAX = 64
 
 # The option counts, as ``robot.ts`` freezes them.
 _HUES = 8

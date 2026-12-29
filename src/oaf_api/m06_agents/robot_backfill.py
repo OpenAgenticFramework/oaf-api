@@ -17,11 +17,16 @@ command finds them:
   counts were seen and agreed, once per installation. A full workspace keeps the robot it has,
   with ``robot_key`` null, as the API does.
 
-**The change is logged, not audited.** The audit log takes a tenant entry under a credential of
-that tenant, and this command runs as the migrate login with none, so each change is printed (the
-workspace, the agent, the seed before and after) for the operator to keep. The draft revision and
-``updated_at`` do not move: the robot is not draft content, and a person editing the draft at the
-time keeps an ``If-Match`` that still holds. A screen shows the new robot on its next read.
+**Each change is audited** in its workspace's log, in the same transaction as the change: one
+``agents.robot.reassigned`` entry per agent given a new robot, actor ``system`` /
+``oaf-agent-robots``, source ``system``, ``before`` and ``after`` the seed
+(``record_maintenance_tenant_entries``; one request id for the whole run). It is its own action
+and not ``agents.agent.updated``, which is a person's draft edit (M15 reads those). A full
+workspace's kept seed changes nothing and writes no entry. Each change is also printed. The draft
+revision and ``updated_at`` do not move: the robot is not draft content, and a person editing the
+draft at the time keeps an ``If-Match`` that still holds. A screen shows the new robot on its next
+full read (one answered ``304`` by ``If-None-Match`` keeps the old robot until the draft changes
+or the page reloads; the command runs at a release, when pages reload anyway).
 
 **The whole run is one transaction under a table lock.** ``agents`` forces the tenant wall on its
 owner too, so the wall is lifted for the run and forced again before the commit, with
@@ -29,6 +34,14 @@ owner too, so the wall is lifted for the run and forced again before the commit,
 ``frozen_backfill.py`` does). That ``ALTER TABLE`` locks the table until the commit, so no create,
 copy or robot change of the API runs between this command's read and its writes. The dry run
 takes the same lock for the moment its read lasts, then rolls back.
+
+**It never waits long for that lock.** ``lock_timeout`` is ``LOCK_TIMEOUT`` for the run: behind a
+long transaction the ``ALTER TABLE`` gives up instead of queueing every agent read and write of
+the API behind it, and the command exits with a message to run it again later; nothing is
+written. Once taken, the lock lasts as long as one read of every agent row (and, with
+``--apply``, the writes and the audit entries). Without ``ALTER TABLE`` the migrate login, which
+is not ``BYPASSRLS`` and has no credential, would read no row at all through the forced wall, so
+the dry run takes the lock too; run it in a quiet moment, such as the release itself.
 """
 
 import argparse
@@ -37,21 +50,33 @@ import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, TextIO
 
+from oaf_kernel.audit import AuditEntry
+from oaf_kernel.context import Actor
 from oaf_kernel.db import maintenance_transaction
-from oaf_kernel.ids import from_uuid, to_uuid
+from oaf_kernel.ids import from_uuid, new_id, to_uuid
 from pydantic import SecretStr
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.m06_agents.robot_key import choose_seed, robot_key
+from oaf_api.m13_observability.audit import record_maintenance_tenant_entries
 
-__all__ = ["Change", "TenantCount", "main", "report", "resolve_robots"]
+__all__ = ["ACTION", "LOCK_TIMEOUT", "Change", "TenantCount", "main", "report", "resolve_robots"]
 
 SCHEMA = "m06_agents"
 #: The migrate login, the only one this command runs as (the one ``migrate-api`` uses).
 MIGRATE_ROLE = "oaf_owner"
+#: The audit action of one agent given a new robot by this command.
+ACTION = "agents.robot.reassigned"
+ACTOR = Actor(kind="system", id="oaf-agent-robots")
+#: How long the run waits for a lock before it gives up (``SET LOCAL lock_timeout``).
+LOCK_TIMEOUT = "3s"
+#: Postgres' ``lock_not_available``: the lock was not had within ``LOCK_TIMEOUT``.
+_LOCK_NOT_AVAILABLE = "55P03"
 
 _ROWS = text(
     "SELECT id, tenant_id, avatar_seed, robot_key, state <> 'deleted' AS live "
@@ -89,6 +114,10 @@ class _DryRun(Exception):
     """Raised inside the transaction to roll it back: the dry run writes nothing."""
 
 
+class Busy(Exception):
+    """The table lock was not had within ``LOCK_TIMEOUT``: nothing was read or written."""
+
+
 def _key(row: Any) -> int:
     return int(row.robot_key) if row.robot_key is not None else robot_key(row.avatar_seed)
 
@@ -124,8 +153,31 @@ def _plan(rows: Sequence[Any]) -> tuple[list[TenantCount], list[tuple[Any, int]]
     return counts, fills
 
 
+def _entries(counts: Sequence[TenantCount], at: datetime) -> list[AuditEntry]:
+    """One audit entry per agent given a new robot, in its own workspace's log."""
+    request_id = new_id("req")
+    return [
+        AuditEntry(
+            tenant_id=count.tenant_id,
+            actor=ACTOR,
+            source="system",
+            action=ACTION,
+            target_kind="agent",
+            target_id=change.agent_id,
+            before={"avatar_seed": change.before},
+            after={"avatar_seed": change.after},
+            at=at,
+            request_id=request_id,
+        )
+        for count in counts
+        for change in count.changes
+        if change.after != change.before
+    ]
+
+
 async def _resolve(conn: AsyncConnection, apply: bool) -> list[TenantCount]:
     table = f"{SCHEMA}.agents"
+    await conn.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
     await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
     await conn.execute(text("SET LOCAL row_security = off"))
     counts, fills = _plan((await conn.execute(_ROWS)).all())
@@ -145,6 +197,7 @@ async def _resolve(conn: AsyncConnection, apply: bool) -> list[TenantCount]:
                 )
                 if done.rowcount != 1:
                     raise RuntimeError(f"agent robots: {done.rowcount} rows updated, expected 1")
+        await record_maintenance_tenant_entries(conn, _entries(counts, datetime.now(UTC)))
     await conn.execute(text("SET LOCAL row_security = on"))
     await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
     return counts
@@ -161,6 +214,10 @@ async def resolve_robots(engine: AsyncEngine, *, apply: bool = False) -> list[Te
                 raise _DryRun
     except _DryRun:
         pass
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE:
+            raise Busy from None
+        raise
     return found
 
 
@@ -227,6 +284,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
-    counts = asyncio.run(_run(Settings(), args.apply))
+    try:
+        counts = asyncio.run(_run(Settings(), args.apply))
+    except Busy:
+        print(
+            f"oaf-agent-robots: the agents table stayed locked for {LOCK_TIMEOUT}; nothing was "
+            "read or written. Run it again in a quieter moment.",
+            file=sys.stderr,
+        )
+        return 1
     report(counts, applied=args.apply, out=sys.stdout)
     return 0
