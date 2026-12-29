@@ -17,6 +17,11 @@ command finds them:
   counts were seen and agreed, once per installation. A full workspace keeps the robot it has,
   with ``robot_key`` null, as the API does.
 
+**The newer duplicates move first, then the missing keys are filled.** The unique index of
+``0026_agent_robot_key_unique`` is checked row by row, so no key may be written while another
+live row still holds it. With that index in place a shared robot can only come from a row with no
+key (one inserted outside the service), and this command still resolves it.
+
 **The change is logged, not audited.** The audit log takes a tenant entry under a credential of
 that tenant, and this command runs as the migrate login with none, so each change is printed (the
 workspace, the agent, the seed before and after) for the operator to keep. The draft revision and
@@ -94,9 +99,10 @@ def _key(row: Any) -> int:
 
 
 def _plan(rows: Sequence[Any]) -> tuple[list[TenantCount], list[tuple[Any, int]]]:
-    """The counts and changes per workspace, and the ``robot_key`` every row without one gets.
-    ``rows`` are oldest first within each workspace (``_ROWS``)."""
-    fills = [(row.id, robot_key(row.avatar_seed)) for row in rows if row.robot_key is None]
+    """The counts and changes per workspace, and the ``robot_key`` every other row without one
+    gets (a changed row's key is written with its change). ``rows`` are oldest first within each
+    workspace (``_ROWS``)."""
+    changed: set[Any] = set()
     by_tenant: dict[Any, list[Any]] = {}
     for row in rows:
         by_tenant.setdefault(row.tenant_id, []).append(row)
@@ -119,8 +125,14 @@ def _plan(rows: Sequence[Any]) -> tuple[list[TenantCount], list[tuple[Any, int]]
                 seed = row.avatar_seed  # a full workspace keeps the robot it has
             else:
                 used.add(new_key)
+            changed.add(row.id)
             count.changes.append(Change(from_uuid(row.id, "agt"), row.avatar_seed, seed, new_key))
         counts.append(count)
+    fills = [
+        (row.id, robot_key(row.avatar_seed))
+        for row in rows
+        if row.robot_key is None and row.id not in changed
+    ]
     return counts, fills
 
 
@@ -130,8 +142,6 @@ async def _resolve(conn: AsyncConnection, apply: bool) -> list[TenantCount]:
     await conn.execute(text("SET LOCAL row_security = off"))
     counts, fills = _plan((await conn.execute(_ROWS)).all())
     if apply:
-        for row_id, key in fills:
-            await conn.execute(_FILL_KEY, {"k": key, "id": row_id})
         for count in counts:
             for change in count.changes:
                 done = await conn.execute(
@@ -145,6 +155,8 @@ async def _resolve(conn: AsyncConnection, apply: bool) -> list[TenantCount]:
                 )
                 if done.rowcount != 1:
                     raise RuntimeError(f"agent robots: {done.rowcount} rows updated, expected 1")
+        for row_id, key in fills:
+            await conn.execute(_FILL_KEY, {"k": key, "id": row_id})
     await conn.execute(text("SET LOCAL row_security = on"))
     await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
     return counts

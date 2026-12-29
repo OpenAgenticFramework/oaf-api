@@ -35,6 +35,7 @@ checkout's pins, which is exactly the mismatch the forward run must survive and 
 cannot be asked to.
 """
 
+import asyncio
 import os
 import shutil
 import subprocess
@@ -45,6 +46,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from oaf_kernel.db import create_engine
 from oaf_kernel.ids import from_uuid
 from psycopg import sql
 from sqlalchemy.engine import Connection
@@ -53,6 +55,8 @@ from oaf_api.db.bootstrap import apply_database_grants, ensure_extensions, roste
 from oaf_api.db.guard.check import check
 from oaf_api.db.guard.manifest import CURRENT_PHASE, M09_DEFINER, MANIFEST, ROLES
 from oaf_api.db.guard.migration_text import module_scripts
+from oaf_api.m06_agents.robot_backfill import resolve_robots
+from oaf_api.m06_agents.robot_key import ROBOT_KEYS
 from tests.dbsupport import TEMPLATE_DB, Install, admin, migrate_cli, sa_engine, shipped_modules
 
 # Each module's heads at a start point. A module absent here had shipped no migrations then.
@@ -408,7 +412,7 @@ def test_every_agent_keeps_its_robot_through_the_seed_backfill(
     owner too, so a backfill that left the wall up would change no row and the ``NOT NULL`` after
     it would fail. The wall is forced again afterwards."""
     start = {**_current_heads(), "m06_agents": {"0024_version_content_hash"}}
-    _migrate_to(install, empty_db, start, tmp_path)
+    _migrate_to(install, empty_db, start, tmp_path / "before")
     ids = [uuid.uuid4() for _ in range(3)]
     tenants = [uuid.uuid4(), uuid.uuid4(), uuid.uuid4()]
     with admin(empty_db) as c:
@@ -419,19 +423,114 @@ def test_every_agent_keeps_its_robot_through_the_seed_backfill(
                 (agent_id, tenant, "usr_" + "0" * 32),
             )
 
-    result = migrate_cli(install.url("oaf_owner", empty_db))
+    _migrate_to(install, empty_db, _at_robot_seeds(), tmp_path / "seeds")
 
-    assert result.returncode == 0, result.stderr
     with admin(empty_db) as c:
         seeds = dict(
             c.execute("SELECT id, avatar_seed FROM m06_agents.agents WHERE robot_key IS NULL")
         )
-        forced = c.execute(
-            "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
+    assert seeds == {i: from_uuid(i, "agt") for i in ids}
+    assert _robot_schema(empty_db) == ("0025_agent_robot_seed", False, True)
+
+
+def _at_robot_seeds() -> dict[str, set[str]]:
+    """Every module at head but M06, stopped before the unique robot index."""
+    return {**_current_heads(), "m06_agents": {"0025_agent_robot_seed"}}
+
+
+def _robot_schema(database: str) -> tuple[str, bool, bool]:
+    """M06's revision, whether the unique robot index is there, and the wall on ``agents``."""
+    with admin(database) as c:
+        row = c.execute(
+            "SELECT (SELECT version_num FROM m06_agents.alembic_version), "
+            "to_regclass('m06_agents.agents_robot_key_unique') IS NOT NULL, "
+            "relrowsecurity AND relforcerowsecurity FROM pg_class "
             "WHERE oid = 'm06_agents.agents'::regclass"
         ).fetchone()
-    assert seeds == {i: from_uuid(i, "agt") for i in ids}
-    assert forced == (True,)
+    assert row is not None
+    return row
+
+
+def _plant_agents(database: str, tenant: uuid.UUID, count: int) -> None:
+    """``count`` live agents of one workspace with a seed and no robot key, as the rows there
+    before robot seeds are."""
+    with admin(database) as c:
+        c.execute(
+            "INSERT INTO m06_agents.agents (tenant_id, name, created_by) "
+            "SELECT %s, 'A', %s FROM generate_series(1, %s)",
+            (tenant, "usr_" + "0" * 32, count),
+        )
+
+
+async def _apply_robots(url: str) -> None:
+    engine = create_engine(url)
+    try:
+        await resolve_robots(engine, apply=True)
+    finally:
+        await engine.dispose()
+
+
+def test_the_unique_robot_index_is_refused_until_every_agent_has_its_own_robot(
+    install: Install, empty_db: str, tmp_path: Path
+) -> None:
+    """``m06_agents/0026``: refused while a live agent has no robot key in a workspace that is not
+    full, and while two share one, naming the command and leaving the database at ``0025``; made
+    once ``oaf-agent-robots --apply`` has run. A deleted agent counts for neither."""
+    _migrate_to(install, empty_db, _at_robot_seeds(), tmp_path)
+    url = install.url("oaf_owner", empty_db)
+    for tenant in (uuid.uuid4(), uuid.uuid4()):
+        _plant_agents(empty_db, tenant, 3)
+    with admin(empty_db) as c:
+        # One robot for all six, three in each workspace; one of each workspace is deleted.
+        c.execute("UPDATE m06_agents.agents SET avatar_seed = 'agt_one'")
+        c.execute(
+            "UPDATE m06_agents.agents SET state = 'deleted', deleted_at = now() "
+            "WHERE id IN (SELECT DISTINCT ON (tenant_id) id FROM m06_agents.agents "
+            "ORDER BY tenant_id, id)"
+        )
+
+    unkeyed = migrate_cli(url)
+
+    assert unkeyed.returncode != 0
+    assert "shared robots: 0, live agents with no robot key: 4" in unkeyed.stderr
+    assert 'Run "oaf-agent-robots --dry-run"' in unkeyed.stderr
+    assert _robot_schema(empty_db) == ("0025_agent_robot_seed", False, True)
+
+    with admin(empty_db) as c:
+        c.execute("UPDATE m06_agents.agents SET robot_key = 7")
+    shared = migrate_cli(url)
+
+    assert shared.returncode != 0
+    assert "shared robots: 2, live agents with no robot key: 0" in shared.stderr
+    assert _robot_schema(empty_db) == ("0025_agent_robot_seed", False, True)
+
+    with admin(empty_db) as c:
+        c.execute("UPDATE m06_agents.agents SET robot_key = NULL")
+    asyncio.run(_apply_robots(url))
+    applied = migrate_cli(url)
+
+    assert applied.returncode == 0, applied.stderr
+    assert _robot_schema(empty_db) == ("0026_agent_robot_key_unique", True, True)
+
+
+def test_only_a_full_workspace_may_keep_agents_with_no_robot_key(
+    install: Install, empty_db: str, tmp_path: Path
+) -> None:
+    """``m06_agents/0026`` with ``ROBOT_KEYS`` live agents in one workspace, every robot there is:
+    keys may be null there, since the API writes none. One agent fewer and it is refused."""
+    _migrate_to(install, empty_db, _at_robot_seeds(), tmp_path)
+    url = install.url("oaf_owner", empty_db)
+    tenant = uuid.uuid4()
+    _plant_agents(empty_db, tenant, ROBOT_KEYS - 1)
+
+    short = migrate_cli(url)
+
+    assert short.returncode != 0
+    assert f"live agents with no robot key: {ROBOT_KEYS - 1})" in short.stderr
+    _plant_agents(empty_db, tenant, 1)
+    full = migrate_cli(url)
+    assert full.returncode == 0, full.stderr
+    assert _robot_schema(empty_db) == ("0026_agent_robot_key_unique", True, True)
 
 
 A110 = "m01_identity.write_membership_events(uuid)"

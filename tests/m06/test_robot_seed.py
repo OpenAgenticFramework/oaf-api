@@ -11,6 +11,8 @@ import json
 import uuid
 from typing import Any
 
+import psycopg
+import pytest
 from oaf_kernel.context import TenantContext
 from oaf_kernel.db import create_engine
 from oaf_kernel.ids import to_uuid
@@ -184,6 +186,30 @@ async def test_suggestions_are_free_distinct_and_differ_from_the_current_robot(
     assert len((await harness.service.suggest_robots(ctx, 1)).seeds) == 1
 
 
+async def test_the_database_refuses_a_second_live_agent_with_one_robot(
+    harness: RealAgentsHarness,
+) -> None:
+    """``agents_robot_key_unique``, behind the lock: a write that skipped it cannot give two live
+    agents of a workspace one key. A deleted agent's key is free, and rows with no key (a full
+    workspace's) never collide."""
+    ctx = await harness.context("t1", "session", "builder")
+    one = await harness.service.create_agent(ctx, "A", None)
+    two = await harness.service.create_agent(ctx, "B", None)
+    take = "UPDATE m06_agents.agents SET robot_key = %s WHERE id = %s"
+    values = (robot_key(one.avatar_seed), to_uuid(two.id, "agt"))
+
+    with pytest.raises(psycopg.errors.UniqueViolation, match="agents_robot_key_unique"):
+        harness.su.execute(take, values)
+
+    await harness.service.delete_agent(ctx, one.id)
+    harness.su.execute(take, values)
+    three = await harness.service.create_agent(ctx, "C", None)
+    harness.su.execute(
+        "UPDATE m06_agents.agents SET robot_key = NULL WHERE id = ANY(%s)",
+        ([to_uuid(two.id, "agt"), to_uuid(three.id, "agt")],),
+    )
+
+
 # --- oaf-agent-robots ----------------------------------------------------------------------------
 
 
@@ -261,3 +287,26 @@ async def test_the_command_counts_by_default_and_resolves_only_with_apply(
     assert forced == (True,)
     # And the service reads the new robots.
     assert (await harness.service.get_agent(ctx, newer)).avatar_seed == _stored(harness, newer)[0]
+
+
+async def test_the_command_moves_a_newer_duplicate_before_it_fills_the_older_key(
+    harness: RealAgentsHarness,
+) -> None:
+    """An older row with no key drawing the robot a newer row already holds as its key (a row
+    inserted outside the service): the unique index is never violated on the way."""
+    ctx = await harness.context("t1", "session", "builder")
+    shared = "rbt_" + "9" * 16
+    older = await harness.service.create_agent(ctx, "A", None)
+    newer = await harness.service.create_agent(ctx, "B", None, avatar_seed=shared)
+    _as_before(harness, older.id, shared)
+
+    owner = _owner(harness)
+    try:
+        (count,) = await resolve_robots(owner, apply=True)
+    finally:
+        await owner.dispose()
+
+    assert [c.agent_id for c in count.changes] == [newer.id]
+    assert _stored(harness, older.id) == (shared, robot_key(shared))
+    seed, key = _stored(harness, newer.id)
+    assert seed != shared and key == robot_key(seed) != robot_key(shared)
