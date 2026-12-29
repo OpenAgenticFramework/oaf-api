@@ -208,9 +208,8 @@ async def test_the_command_counts_by_default_and_resolves_only_with_apply(
     ctx = await harness.context("t1", "session", "builder")
     other = await harness.context("t2", "session", "builder")
     shared = "agt_" + uuid.uuid4().hex
-    oldest, newer, newest, alone, deleted = (
-        (await harness.service.create_agent(ctx, n, None)).id for n in "ABCDE"
-    )
+    made = [(await harness.service.create_agent(ctx, n, None)).id for n in "ABCDE"]
+    oldest, newer, newest, alone, deleted = made
     await harness.service.delete_agent(ctx, deleted)
     elsewhere = (await harness.service.create_agent(other, "F", None)).id
     for agent_id in (oldest, newer, newest, deleted, elsewhere):
