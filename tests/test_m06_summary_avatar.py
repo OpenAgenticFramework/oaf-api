@@ -29,6 +29,7 @@ def _row(avatar: object) -> SimpleNamespace:
         live_definition=None,
         updated_at=datetime(2026, 12, 20, tzinfo=UTC),
         avatar_file_id=avatar,
+        avatar_seed="agt_" + "0" * 32,
     )
 
 
@@ -50,3 +51,11 @@ def test_a_row_without_a_picture_answers_null() -> None:
     summary = _summary(_row(None))
     assert summary.avatar_file_id is None
     assert summary.model_dump(mode="json")["avatar_file_id"] is None
+
+
+def test_a_row_answers_its_robot_seed_as_getagent_does() -> None:
+    """The robot (``avatar_seed``) is the row's, on the list as on ``getAgent``; always present."""
+    assert _summary(_row(None)).avatar_seed == "agt_" + "0" * 32
+    summary = AgentSummary.model_json_schema()["properties"]["avatar_seed"]
+    assert summary == Agent.model_json_schema()["properties"]["avatar_seed"]
+    assert "avatar_seed" in AgentSummary.model_json_schema()["required"]

@@ -14,6 +14,7 @@ workflow needs, is used instead of making it again (``oaf_api.starters.reuse``).
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Protocol
 
 from oaf_kernel.context import CredentialKind, TenantContext
@@ -144,10 +145,19 @@ class Starters:
         return kinds
 
     async def use_starter(
-        self, ctx: TenantContext, slug: str, values: dict[str, Any], language: Language
+        self,
+        ctx: TenantContext,
+        slug: str,
+        values: dict[str, Any],
+        language: Language,
+        avatar_seed: str | None = None,
     ) -> UsedStarter:
         """Create the starter's drafts, deleting what was made when a later part fails
-        (``oaf_api.new_drafts``, whose docstring says what that does and does not promise)."""
+        (``oaf_api.new_drafts``, whose docstring says what that does and does not promise).
+
+        ``avatar_seed`` is the robot the person picked in the form, for a starter that makes
+        exactly one agent; it is ignored when the call makes several (or none), whose robots
+        ``createAgent`` picks one by one."""
         self._admit(ctx)
         spec = self._find(slug)
         checked = check_values(spec.starter, values)
@@ -166,6 +176,8 @@ class Starters:
             for key, draft in built.agents.items()
             if key not in existing
         ]
+        if avatar_seed is not None and len(new_agents) == 1:
+            new_agents = [replace(new_agents[0], avatar_seed=avatar_seed)]
         new_workflows: list[DraftWorkflow] = []
         if built.graph is not None:
             new_workflows.append(
@@ -192,9 +204,21 @@ class Starters:
             restricted = [n for n, kind in kinds.items() if kind in RESTRICTED_CONNECTION_KINDS]
             await self._assign(ctx, [checked[name] for name in restricted], workflow_id)
         used = [
-            UsedAgent(id=agent.id, name=agent.name, state=agent.state, reused=True)
+            UsedAgent(
+                id=agent.id,
+                name=agent.name,
+                state=agent.state,
+                reused=True,
+                avatar_seed=agent.avatar_seed,
+            )
             if (agent := existing.get(key)) is not None
-            else UsedAgent(id=made.agents[key], name=draft.name, state="draft", reused=False)
+            else UsedAgent(
+                id=made.agents[key],
+                name=draft.name,
+                state="draft",
+                reused=False,
+                avatar_seed=made.seeds[key],
+            )
             for key, draft in built.agents.items()
         ]
         return UsedStarter(

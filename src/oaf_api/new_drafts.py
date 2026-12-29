@@ -57,7 +57,13 @@ class Agents(Protocol):
     """The M6 calls this module makes: the public ones, nothing in-process."""
 
     async def create_agent(
-        self, ctx: TenantContext, name: str, specialisation: str | None, *, language: str = "en"
+        self,
+        ctx: TenantContext,
+        name: str,
+        specialisation: str | None,
+        *,
+        language: str = "en",
+        avatar_seed: str | None = None,
     ) -> Agent: ...
 
     async def update_agent_draft(
@@ -97,6 +103,8 @@ class Made:
 
     agents: dict[str, str] = field(default_factory=dict)
     workflows: dict[str, str] = field(default_factory=dict)
+    #: The robot seed each agent this batch created was given, by key (``createAgent``'s answer).
+    seeds: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -108,6 +116,9 @@ class DraftAgent:
     name: str
     change: Callable[[Made], AgentDraftChange]
     specialisation: str | None = None
+    #: The robot the person picked for it, if any. ``createAgent`` keeps it when it is free and
+    #: picks a free one otherwise; with none it picks one (imports, workflow templates).
+    avatar_seed: str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,9 +164,12 @@ async def create_drafts(
     try:
         drafted: dict[str, Agent] = {}
         for new_agent in new_agents:
-            agent = await agents.create_agent(ctx, new_agent.name, new_agent.specialisation)
+            agent = await agents.create_agent(
+                ctx, new_agent.name, new_agent.specialisation, avatar_seed=new_agent.avatar_seed
+            )
             created_agents.append(agent.id)
             made.agents[new_agent.key] = agent.id
+            made.seeds[new_agent.key] = agent.avatar_seed
             drafted[new_agent.key] = agent
         for new_agent in new_agents:
             agent = drafted[new_agent.key]

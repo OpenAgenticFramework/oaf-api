@@ -435,6 +435,14 @@ def test_each_item_lists_what_was_left_out() -> None:
     assert AVATAR not in text_of(bundle)
 
 
+def test_the_robot_seed_is_not_exported() -> None:
+    """The robot is metadata, as the picture is: an import picks a free robot of its own."""
+    bundle = packed()
+    seed = agent().avatar_seed
+    assert seed not in text_of(bundle)
+    assert "avatar_seed" not in text_of(bundle)
+
+
 def test_an_agent_with_no_picture_does_not_say_one_was_left_out() -> None:
     bundle = packed(agents=[agent(avatar_file_id=None)])
     assert "avatar" not in bundle.agents[0].left_out

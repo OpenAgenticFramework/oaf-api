@@ -342,7 +342,8 @@ operation (ADR 0009).
   `template_owned_digest`, `export_definition`).
 - Public: agents and drafts (`listAgents`, `createAgent`, `getAgent`, `updateAgentDraft`, `copyAgent`,
   `deleteAgent`, `publishAgent`, `stopAgent`, `listAgentVersions`, `getAgentVersion`,
-  `getAgentNewerVersions`, `listAgentSpecialisations`, `addAgentExampleFromRun`), the lock
+  `getAgentNewerVersions`, `listAgentSpecialisations`, `addAgentExampleFromRun`,
+  `suggestAgentRobots`, `lookupAgentRobots`), the lock
   (`acquireAgentLock`, `renewAgentLock`, `releaseAgentLock`, `takeOverAgentLock`), knowledge
   (`getAgentKnowledge`, `addKnowledgeSource`, `removeKnowledgeSource`, `searchKnowledge`,
   `writeKnowledgeChunks`, `completeKnowledgeSet`), memory (`createThread`, `listThreads`,

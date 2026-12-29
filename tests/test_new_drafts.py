@@ -10,6 +10,7 @@ it did before this module existed, and the **two-phase** create for a batch whos
 which is what makes two workflows naming each other possible at all.
 """
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -122,6 +123,22 @@ async def test_a_workflow_that_may_name_another_is_created_bare_and_written_afte
     assert first is not None and second is not None
     assert first.nodes[0].settings["workflow_id"] == made.workflows["second"]
     assert second.nodes[0].settings["workflow_id"] == made.workflows["first"]
+
+
+async def test_a_picked_robot_reaches_create_and_every_robot_given_is_answered() -> None:
+    """A starter's picked robot goes to ``createAgent``; an agent with none gets what
+    ``createAgent`` chose (imports and workflow templates), and ``Made.seeds`` says each."""
+    agents, workflows = FakeAgents(), FakeWorkflows()
+    picked = "rbt_" + "a" * 16
+    made = await create_drafts(
+        agents,
+        workflows,
+        context(),
+        [replace(agent_named("one"), avatar_seed=picked), agent_named("two")],
+    )
+    assert made.seeds["one"] == picked
+    assert made.seeds["two"] == agents.rows[made.agents["two"]].avatar_seed
+    assert made.seeds["two"] != picked
 
 
 async def test_every_agent_exists_before_any_is_filled_in() -> None:
