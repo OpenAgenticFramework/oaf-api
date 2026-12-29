@@ -190,10 +190,26 @@ def engine_gaps(
     return list(gaps.values())
 
 
+#: Manifest keys a newer schema version may change and still serve an old pin's calls: the two
+#: schemas are compared on their own terms below, and the rest only describe the tool.
+_FREE_KEYS = frozenset(
+    {"input_schema", "output_schema", "schema_version", "description", "keywords"}
+)
+
+
 def compatible_tool(old: dict[str, Any], new: dict[str, Any]) -> bool:
     """Whether a caller of ``old`` is served by ``new`` unchanged (oaf-api#205): the same input
-    schema, and every output field ``old`` gave still there, the same. ``new`` may add output
-    fields and require more of them; anything else in the output schema must not move."""
+    schema, everything about what the tool does the same (its ``effect``, connection, idempotency
+    and reconcile keys), and every output field ``old`` gave still there, the same. ``new`` may
+    add output fields and require more of them; anything else in the output schema must not move.
+
+    An added output field is safe even where ``old`` closes its object: once re-pinned, the
+    version runs the newer tool and its output is checked against the newer schema, never the
+    older one, and what reads it (the model, a workflow step) reads fields by name."""
+    if {k: v for k, v in old.items() if k not in _FREE_KEYS} != {
+        k: v for k, v in new.items() if k not in _FREE_KEYS
+    }:
+        return False
     if old.get("input_schema") != new.get("input_schema"):
         return False
     before = old.get("output_schema") or {}

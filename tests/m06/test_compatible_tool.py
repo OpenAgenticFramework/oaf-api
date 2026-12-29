@@ -70,6 +70,21 @@ def test_compatible_tool(new: dict[str, Any], expected: bool) -> None:
     assert compatible_tool({"input_schema": IN, "output_schema": OUT}, new) is expected
 
 
+@pytest.mark.parametrize(
+    ("key", "old", "new", "expected"),
+    [
+        ("effect", "read", "write", False),
+        ("connection_kind", None, "github", False),
+        ("accepts_idempotency_key", False, True, False),
+        ("description", "Fetch a page.", "Fetch a page and its links.", True),
+        ("keywords", ["web"], ["web", "links"], True),
+    ],
+)
+def test_what_the_tool_does_must_not_move(key: str, old: Any, new: Any, expected: bool) -> None:
+    base = {"input_schema": IN, "output_schema": OUT, "effect": "read"}
+    assert compatible_tool({**base, key: old}, {**base, key: new}) is expected
+
+
 SOURCE = PlatformPackage(
     publisher="oaf", name="builtin", version="0.1.7", identity_digest="sha256:" + "1" * 64
 )
