@@ -343,7 +343,7 @@ operation (ADR 0009).
 - Public: agents and drafts (`listAgents`, `createAgent`, `getAgent`, `updateAgentDraft`, `copyAgent`,
   `deleteAgent`, `publishAgent`, `stopAgent`, `listAgentVersions`, `getAgentVersion`,
   `getAgentNewerVersions`, `listAgentSpecialisations`, `addAgentExampleFromRun`,
-  `suggestAgentRobots`), the lock
+  `suggestAgentRobots`, `lookupAgentRobots`), the lock
   (`acquireAgentLock`, `renewAgentLock`, `releaseAgentLock`, `takeOverAgentLock`), knowledge
   (`getAgentKnowledge`, `addKnowledgeSource`, `removeKnowledgeSource`, `searchKnowledge`,
   `writeKnowledgeChunks`, `completeKnowledgeSet`), memory (`createThread`, `listThreads`,

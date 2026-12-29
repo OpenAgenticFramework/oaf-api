@@ -78,7 +78,10 @@ __all__ = [
     "NewerToolVersion",
     "NewerVersions",
     "NewerVersion",
+    "AgentRobot",
     "AgentRobotSeeds",
+    "AgentRobots",
+    "LookupAgentRobotsRequest",
     "CopyAgentRequest",
     "SuggestAgentRobotsRequest",
     "AgentVersionSummary",
@@ -560,6 +563,33 @@ class AgentRobotSeeds(BaseModel):
     each a different robot. Not reserved. Fewer than asked only in a nearly full workspace."""
 
     seeds: list[Annotated[str, Field(min_length=1, max_length=SEED_MAX, pattern=SEED_PATTERN)]]
+
+
+#: The most agents one ``lookupAgentRobots`` names: a page of runs, approvals or a diagram.
+MAX_ROBOT_LOOKUP = 100
+
+
+class LookupAgentRobotsRequest(BaseModel):
+    """``lookupAgentRobots``' body: the agents whose robots a screen draws."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[Annotated[str, AgentId]] = Field(min_length=1, max_length=MAX_ROBOT_LOOKUP)
+
+
+class AgentRobot(BaseModel):
+    """One agent's robot: its id and seed, and nothing else."""
+
+    id: str = AgentId
+    avatar_seed: str = Field(min_length=1, max_length=SEED_MAX, pattern=SEED_PATTERN)
+
+
+class AgentRobots(BaseModel):
+    """``lookupAgentRobots``' answer: the robot of each agent named that is the caller's
+    workspace's, deleted ones included, in the order named. An id naming no agent of the
+    workspace is left out."""
+
+    items: list[AgentRobot]
 
 
 class AgentPage(BaseModel):

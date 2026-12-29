@@ -29,7 +29,13 @@ from oaf_api.m06_agents.robot_key import (
     new_seed,
     robot_key,
 )
-from oaf_api.m06_agents.types import AgentDraftChange, CopyAgentRequest, CreateAgentRequest
+from oaf_api.m06_agents.types import (
+    AgentDraftChange,
+    AgentRobot,
+    CopyAgentRequest,
+    CreateAgentRequest,
+    LookupAgentRobotsRequest,
+)
 from tests.transfer.definitions import agent
 
 VECTORS = json.loads((Path(__file__).parent / "m06" / "robot_keys.json").read_text())
@@ -156,3 +162,16 @@ def test_the_seed_is_metadata_so_it_never_moves_the_content_hash() -> None:
 def test_the_suggestion_operation_is_an_edit_with_no_target() -> None:
     assert service.OPERATION_ACTIONS["suggestAgentRobots"] == service.EDIT
     assert service.KINDS["suggest_robots"] == frozenset({"session", "api_key"})
+
+
+def test_the_robot_lookup_is_a_read_with_the_kinds_of_list_agents() -> None:
+    assert service.OPERATION_ACTIONS["lookupAgentRobots"] == service.READ
+    assert service.KINDS["lookup_robots"] == service.KINDS["list_agents"]
+
+
+def test_a_robot_lookup_names_one_to_a_hundred_agents_and_answers_only_the_robot() -> None:
+    for bad in ([], ["agt_x"] * 101, None):
+        with pytest.raises(ValidationError):
+            LookupAgentRobotsRequest.model_validate({"ids": bad})
+    assert len(LookupAgentRobotsRequest.model_validate({"ids": ["agt_x"] * 100}).ids) == 100
+    assert set(AgentRobot.model_json_schema()["properties"]) == {"id", "avatar_seed"}

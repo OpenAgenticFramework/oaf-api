@@ -213,6 +213,8 @@ from oaf_api.m06_agents.types import (
     AgentMemory,
     AgentModelChoice,
     AgentPage,
+    AgentRobot,
+    AgentRobots,
     AgentRobotSeeds,
     AgentSummary,
     AgentTool,
@@ -288,6 +290,9 @@ OPERATION_ACTIONS: dict[str, str] = {
     # Free robots for the New agent dialog and "Another robot": a person's create or edit, with
     # no target, the right ``createAgent`` asks for.
     "suggestAgentRobots": EDIT,
+    # The robots of agents a screen names (runs, approvals, a diagram), readable or not: what a
+    # member of the workspace may do with ``listAgents``, the right asked with no target.
+    "lookupAgentRobots": READ,
 }
 
 #: The reads of section 3 whose Kinds column lists ``run (on-behalf-of)`` and that read the
@@ -376,6 +381,8 @@ KINDS: dict[str, frozenset[CredentialKind]] = {
     # ``suggestAgentRobots``: a person's screen, or their API key. No assistant tool wraps it; the
     # assistant's creates get a free robot from ``createAgent`` itself.
     "suggest_robots": _PUBLIC,
+    # ``lookupAgentRobots``: the kinds of ``listAgents``. No assistant tool wraps it.
+    "lookup_robots": _ASSISTED_READ,
     "list_versions": _WITH_DELEGATION,
     "get_version": _ASSISTED_READ,
     "newer_versions_of_draft": _PUBLIC,
@@ -1894,6 +1901,32 @@ class PostgresAgents:
         async with scoped_transaction(self._engine, ctx) as conn:
             seeds = await suggest_seeds(conn, _ten(ctx), count, differ_from)
         return AgentRobotSeeds(seeds=seeds)
+
+    async def lookup_robots(self, ctx: TenantContext, ids: Sequence[str]) -> AgentRobots:
+        """``lookupAgentRobots``: the seed of each agent of the caller's workspace that ``ids``
+        names, whether or not the caller may read the agent, and deleted agents too, so the
+        same agent draws the same robot on every screen, a run or an approval of an agent the
+        person cannot open included. It answers the robot and nothing else: no name, no state,
+        no draft. An id naming no agent of the workspace (another workspace's included) is left
+        out, which is also the answer for one that never existed; a malformed one is
+        ``request.bad_id``. Checked as ``listAgents`` is: ``agent.read`` with no target."""
+        self._admit("lookup_robots", ctx)
+        await self._authorizer.authorize(ctx, READ)
+        wanted = list(dict.fromkeys(from_uuid(to_uuid(i, "agt"), "agt") for i in ids))
+        async with scoped_transaction(self._engine, ctx) as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        f"SELECT id, avatar_seed FROM {SCHEMA}.agents "
+                        "WHERE tenant_id = :t AND id = ANY(:ids)"
+                    ),
+                    {"t": _ten(ctx), "ids": [to_uuid(i, "agt") for i in wanted]},
+                )
+            ).all()
+        found = {from_uuid(r.id, "agt"): r.avatar_seed for r in rows}
+        return AgentRobots(
+            items=[AgentRobot(id=i, avatar_seed=found[i]) for i in wanted if i in found]
+        )
 
     async def readable_revision(self, ctx: TenantContext, agent_id: str) -> int:
         """The agent's draft revision for a caller who may read it (``agent.read``), whether or

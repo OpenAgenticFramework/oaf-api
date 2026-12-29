@@ -43,6 +43,7 @@ from oaf_api.m06_agents.types import (
     Agent,
     AgentDraftChange,
     AgentPage,
+    AgentRobots,
     AgentRobotSeeds,
     AgentVersion,
     AgentVersionPage,
@@ -51,6 +52,7 @@ from oaf_api.m06_agents.types import (
     EnginePage,
     HostGrantList,
     Lock,
+    LookupAgentRobotsRequest,
     MigrateAgentGenerationRequest,
     NewerVersions,
     PublishAgentRequest,
@@ -226,6 +228,16 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         instead and answer it. Fewer than `count` only in a nearly full workspace (20,928 live
         agents draw every robot there is)."""
         return await agents.suggest_robots(ctx, body.count, body.differ_from)
+
+    @router.post("/agents/robots", operation_id="lookupAgentRobots", response_model=AgentRobots)
+    async def lookup_agent_robots(ctx: Ctx, body: LookupAgentRobotsRequest) -> AgentRobots:
+        """The robot (`avatar_seed`) of each agent named, up to 100, so a screen draws every agent
+        with its own robot: a run, an approval or a diagram may name an agent the caller cannot
+        read, or one deleted since. Answers the id and the seed and nothing else, for every agent
+        of the caller's workspace named, readable or not, deleted ones included; an id naming no
+        agent of the workspace is left out. A read: nothing is written. Any member of the
+        workspace may ask, as for `listAgents`."""
+        return await agents.lookup_robots(ctx, body.ids)
 
     @router.get(
         "/agents/{agent_id}",

@@ -13,6 +13,7 @@ from typing import Any
 
 from oaf_kernel.context import TenantContext
 from oaf_kernel.db import create_engine
+from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
 from oaf_kernel.pagination import PageParams
 
@@ -182,6 +183,46 @@ async def test_suggestions_are_free_distinct_and_differ_from_the_current_robot(
     assert robot_key(current.avatar_seed) not in keys
     assert all(differs(s, current.avatar_seed) for s in suggested.seeds)
     assert len((await harness.service.suggest_robots(ctx, 1)).seeds) == 1
+
+
+async def test_the_robot_lookup_answers_every_agent_of_the_workspace_and_nothing_else(
+    harness: RealAgentsHarness,
+) -> None:
+    """A viewer who may read none of these agents still gets their robots, a deleted one's
+    included, so a run or an approval draws the agent's own robot; another workspace's agent and
+    an id naming nothing are left out. Only the id and the seed are answered."""
+    builder = await harness.context("t1", "session", "builder")
+    hidden = await harness.service.create_agent(builder, "Hidden", None)
+    gone = await harness.service.create_agent(builder, "Gone", None)
+    await harness.service.delete_agent(builder, gone.id)
+    other = await harness.context("t2", "session", "builder")
+    elsewhere = await harness.service.create_agent(other, "Elsewhere", None)
+    viewer = await harness.context("t1", "session", "viewer")
+    assert await _code(harness.service.get_agent(viewer, hidden.id)) in (
+        "agent.not_found",
+        "auth.forbidden",
+    )
+    nothing = "agt_" + uuid.uuid4().hex
+    found = await harness.service.lookup_robots(
+        viewer, [gone.id, hidden.id, elsewhere.id, nothing, hidden.id]
+    )
+    assert [(r.id, r.avatar_seed) for r in found.items] == [
+        (gone.id, gone.avatar_seed),
+        (hidden.id, hidden.avatar_seed),
+    ]
+    assert set(found.model_dump()["items"][0]) == {"id", "avatar_seed"}
+    # The other workspace's own member is answered its own agent, and not this workspace's.
+    theirs = await harness.service.lookup_robots(other, [hidden.id, elsewhere.id])
+    assert [r.id for r in theirs.items] == [elsewhere.id]
+    assert await _code(harness.service.lookup_robots(viewer, ["not-an-id"])) == "request.bad_id"
+
+
+async def _code(call: object) -> str | None:
+    try:
+        await call  # type: ignore[misc]
+    except ApiError as refused:
+        return refused.code
+    return None
 
 
 # --- oaf-agent-robots ----------------------------------------------------------------------------
