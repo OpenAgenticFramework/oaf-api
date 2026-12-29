@@ -350,6 +350,10 @@ operation (ADR 0009).
   `listThreadMessages`, `appendThreadMessages`, `listAgentNotes`, `saveAgentNote`, `deleteAgentNote`),
   tests (`listAgentTests`, `createAgentTest`, `createAgentTestFromRun`, `updateAgentTest`,
   `deleteAgentTest`, `runAgentTests`, `startAgentTestRun`, `listAgentTestResults`).
+- ETag: `"<revision>-<robot>"`, the draft revision and the first 16 hex digits of the SHA-256 of
+  `avatar_seed`. `If-None-Match` on `getAgent` compares the whole tag; `If-Match` on a write
+  compares only the revision (a bare `"<revision>"` is accepted). The robot is metadata: a change
+  of `avatar_seed` alone moves no revision, so approvals and test results bound to it stay valid.
 - Events: `agents.agent.created|stopped|deleted`, `agents.version.published`,
   `agents.knowledge_set.ready|failed`, `agents.test_run.completed`.
 

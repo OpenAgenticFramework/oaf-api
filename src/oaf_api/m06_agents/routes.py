@@ -8,11 +8,18 @@ table's; nothing here invents one.
 credential; ``{agent_id}`` names an object inside that tenant, so M6 adds no entry to the contracts
 README's tenant-naming allowlist and ``check_openapi`` holds without one.
 
-**The ETag is the draft revision, and it is the whole of the concurrency story.** ``getAgent``
-answers ``ETag: "<revision>"`` and honours ``If-None-Match`` with a 304; ``updateAgentDraft`` and
-``publishAgent`` require ``If-Match`` and refuse a stale one with ``agent.stale_draft`` (412).
-Parsing is here rather than in the service, because the quoted-string form is HTTP's and not the
-domain's -- the service takes an ``int`` and knows nothing about quotes or ``W/``.
+**The ETag is the draft revision and the robot** (``"<revision>-<robot>"``, the house shape of
+M8's ``"<revision>-<lock>-<test>"``). ``<robot>`` is the first 16 hex digits of the SHA-256 of the
+agent's ``avatar_seed``. The robot is metadata, not draft content (``robots.py``): changing it
+alone does not move the draft revision, so a pending approval and the tests recorded at the
+revision stay valid, and the tag's robot part is what lets a page polling ``getAgent`` see the
+new robot. ``getAgent`` honours ``If-None-Match`` with a 304 only when it names the whole tag,
+revision **and** robot. ``updateAgentDraft``, ``publishAgent`` and ``migrateAgentGeneration``
+require ``If-Match`` and read only its revision (the tag sent back whole, or a bare
+``"<revision>"`` from before the robot part), refusing a stale, missing or unparsable one with
+``agent.stale_draft`` (412): a robot change never makes a write stale. Parsing is here rather
+than in the service, because the quoted-string form is HTTP's and not the domain's -- the service
+takes an ``int`` and knows nothing about quotes or ``W/``.
 
 **Memory** -- threads, their messages and notes -- is ``routes_memory.py``'s (oaf-api#50), mounted
 beside these by ``install_agents``.
@@ -27,6 +34,7 @@ serves no endpoint (contract M07), the descriptors are read by this process at s
 ``publishAgent``, and the screen that needs them is the agent profile.
 """
 
+import hashlib
 import re
 from typing import Annotated
 
@@ -70,14 +78,33 @@ Params = Annotated[PageParams, Depends(page_params)]
 AgentIdPath = Annotated[str, Field(max_length=80)]
 HostPath = Annotated[str, Field(max_length=253)]
 
-# An entity tag as HTTP writes one: optionally weak, the value in double quotes. A bare number is
-# accepted too, because every client that has ever been written sends one back eventually and
+# An entity tag as HTTP writes one: optionally weak, the value in double quotes; the revision,
+# then the robot part. A bare revision is accepted too, because every client that has ever been
+# written sends one back eventually (and every tag answered before the robot part was one), and
 # refusing it would turn a working update into a 412 nobody can diagnose.
-_ETAG = re.compile(r'^(?:W/)?"?(\d{1,19})"?$')
+_TAG = re.compile(r'^(?:W/)?"?(\d{1,19})(?:-[0-9a-f]{1,16})?"?$')
+
+
+def _robot_part(agent: Agent) -> str:
+    """What the ETag carries of the robot: the first 16 hex digits of SHA-256 of ``avatar_seed``,
+    so a robot change alone, which moves no revision, makes a poll answer 200."""
+    return hashlib.sha256(agent.avatar_seed.encode()).hexdigest()[:16]
+
+
+def _etag(agent: Agent) -> str:
+    return f'"{agent.revision}-{_robot_part(agent)}"'
+
+
+def _unchanged(value: str | None, agent: Agent) -> bool:
+    """``If-None-Match`` names exactly this revision **and** this robot."""
+    if value is None:
+        return False
+    tag = value.strip()
+    return (tag[2:] if tag.startswith("W/") else tag) == _etag(agent)
 
 
 def _revision(value: str | None) -> int | None:
-    """The revision inside an ``If-Match`` / ``If-None-Match`` header, or ``None``.
+    """The revision inside an ``If-Match`` header, or ``None``; the robot part is not compared.
 
     ``None`` for an absent header **and** for one this cannot parse, which the service then
     refuses as a stale draft. A malformed ``If-Match`` is not a write against the current
@@ -89,12 +116,8 @@ def _revision(value: str | None) -> int | None:
     """
     if value is None:
         return None
-    found = _ETAG.match(value.strip())
+    found = _TAG.match(value.strip())
     return int(found.group(1)) if found is not None else None
-
-
-def _etag(revision: int) -> str:
-    return f'"{revision}"'
 
 
 # What the document says about the tag, so a client can be written from the document alone
@@ -104,7 +127,10 @@ def _etag(revision: int) -> str:
 # gets most of the time (ADR 0008: no event is emitted for a draft save, so the agent page polls
 # ``getAgent`` every 2-3 seconds).
 _ETAG_HEADER: dict[str, object] = {
-    "description": "The draft revision. Send it back as `If-Match` on a write.",
+    "description": 'The draft revision and the robot, `"<revision>-<robot>"` (`<robot>`: the '
+    "first 16 hex digits of the SHA-256 of `avatar_seed`). A robot change alone changes the tag "
+    "and not the revision. Send it back as `If-Match` on a write (only its revision is compared "
+    'there; a bare `"<revision>"` is accepted too).',
     "schema": {"type": "string"},
 }
 _TAGGED: dict[int | str, dict[str, object]] = {200: {"headers": {"ETag": _ETAG_HEADER}}}
@@ -112,7 +138,8 @@ _TAGGED_201: dict[int | str, dict[str, object]] = {201: {"headers": {"ETag": _ET
 _TAGGED_OR_304: dict[int | str, dict[str, object]] = {
     200: {"headers": {"ETag": _ETAG_HEADER}},
     304: {
-        "description": "The agent has not changed since the revision in `If-None-Match`.",
+        "description": "The agent has not changed since the tag in `If-None-Match`: the same "
+        "revision and the same robot.",
         "headers": {"ETag": _ETAG_HEADER},
     },
 }
@@ -214,7 +241,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
             language=_language(accept_language),
             avatar_seed=body.avatar_seed,
         )
-        response.headers["ETag"] = _etag(agent.revision)
+        response.headers["ETag"] = _etag(agent)
         return agent
 
     @router.post(
@@ -271,14 +298,14 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
 
         A 304 carries the ``ETag`` and no body, which is what lets the UI poll this every 2-3
         seconds for another person's edits (ADR 0008: no event is emitted for a draft save). The
-        ``ETag`` follows the draft revision only: a change of the caller's rights alone does not
-        change it, so a client that keeps a cached body reads ``allowed_actions`` again by
-        asking without ``If-None-Match``.
+        ``ETag`` follows the draft revision and the robot only: a robot change, which moves no
+        revision, changes it; a change of the caller's rights alone does not, so a client that
+        keeps a cached body reads ``allowed_actions`` again by asking without ``If-None-Match``.
         """
         agents.pending_moves.soon(ctx)
         agent = await agents.get_agent(ctx, agent_id)
-        tag = _etag(agent.revision)
-        if _revision(if_none_match) == agent.revision:
+        tag = _etag(agent)
+        if _unchanged(if_none_match, agent):
             return Response(status_code=304, headers={"ETag": tag})
         response.headers["ETag"] = tag
         # After the 304: a poll that changes nothing pays for no permission checks.
@@ -312,7 +339,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
             body=sent if isinstance(sent, dict) else None,
             ledger_key=idempotency_key,
         )
-        response.headers["ETag"] = _etag(agent.revision)
+        response.headers["ETag"] = _etag(agent)
         return agent
 
     @router.post(
@@ -332,15 +359,15 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         at this revision (``agent.tests_failed``), unless ``override_failing_tests`` gives a
         reason, which is audited (oaf-api#51). Answers with the agent's new ``ETag``."""
         override = None if body is None else body.override_failing_tests
-        published, revision = await agents.publish_with_revision(
+        published, after = await agents.publish_with_revision(
             ctx,
             agent_id,
             _revision(if_match),
             override_reason=None if override is None else override.reason,
             approved_action_id=None if body is None else body.approved_action_id,
         )
-        # The agent's draft revision after the publish (it moves), as getAgent's ETag.
-        response.headers["ETag"] = _etag(revision)
+        # The agent after the publish (its draft revision moves), as getAgent's ETag.
+        response.headers["ETag"] = _etag(after)
         return published
 
     if migrations is not None:
@@ -365,7 +392,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
             (OpenAgenticFramework#35). The old version keeps running. A refusal for missing
             pieces is ``agent.migration_refused`` naming each. Answers with the new ``ETag``."""
             override = None if body is None else body.override_failing_tests
-            made, revision = await migrations.migrate(
+            made, after = await migrations.migrate(
                 ctx,
                 agent_id,
                 version,
@@ -373,7 +400,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
                 target_generation=None if body is None else body.target_generation,
                 override_reason=None if override is None else override.reason,
             )
-            response.headers["ETag"] = _etag(revision)
+            response.headers["ETag"] = _etag(after)
             return made
 
     @router.post(
@@ -384,7 +411,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
     ) -> Agent:
         """The agent is a draft again; published versions keep working for what pins them."""
         agent = await agents.stop_agent(ctx, agent_id, cancel_running=body.cancel_running)
-        response.headers["ETag"] = _etag(agent.revision)
+        response.headers["ETag"] = _etag(agent)
         return agent
 
     @router.post(
@@ -399,7 +426,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
         """Make a retained version live again; the draft is untouched. Naming the live version
         changes nothing and reconnects its entry points."""
         agent = await agents.rollback_agent(ctx, agent_id, body.version)
-        response.headers["ETag"] = _etag(agent.revision)
+        response.headers["ETag"] = _etag(agent)
         return agent
 
     @router.post(
@@ -414,7 +441,7 @@ def agents_router(agents: PostgresAgents, migrations: AgentMigrations | None = N
     ) -> Agent:
         """A new draft of the caller's, whose lock the caller holds; the original is untouched."""
         agent = await agents.copy_agent(ctx, agent_id, body.name, avatar_seed=body.avatar_seed)
-        response.headers["ETag"] = _etag(agent.revision)
+        response.headers["ETag"] = _etag(agent)
         return agent
 
     @router.delete("/agents/{agent_id}", operation_id="deleteAgent", status_code=204)

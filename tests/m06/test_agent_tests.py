@@ -93,6 +93,30 @@ async def test_publish_blocked_by_failing_test(harness: RealAgentsHarness) -> No
     assert (await _publish(harness, ctx, agent)).version == 1
 
 
+async def test_a_robot_change_keeps_the_passing_tests_of_the_revision(
+    harness: RealAgentsHarness,
+) -> None:
+    """The robot is metadata. Tests that passed at a revision still admit the
+    publish after a robot-only change, which moves no revision; a content change still makes them
+    run again."""
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await _draft(harness, ctx)
+    await harness.tests.create_test(ctx, agent, _says("yes"))
+    await _run_and_record(harness, ctx, agent, {"answer": "Yes, it is"})
+    passed_at = await _revision(harness, ctx, agent)
+    rerolled = await harness.service.update_agent_draft(
+        ctx, agent, passed_at, AgentDraftChange(avatar_seed="rbt_" + "3" * 16)
+    )
+    assert rerolled.revision == passed_at
+    assert (await _publish(harness, ctx, agent)).version == 1
+    # The control: a content change moves the revision, and the tests must pass at it again.
+    moved = await harness.service.update_agent_draft(
+        ctx, agent, await _revision(harness, ctx, agent), AgentDraftChange(prompt="answer yes!")
+    )
+    assert moved.revision > passed_at
+    assert await _code(_publish(harness, ctx, agent)) == "agent.tests_failed"
+
+
 async def test_publishing_with_failing_test_refused(harness: RealAgentsHarness) -> None:
     """The refusal names every test with no passing outcome at this revision: one that failed,
     and one never run here -- a test edit moves the revision, so an outcome of the draft before
