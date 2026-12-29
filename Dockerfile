@@ -66,6 +66,8 @@ RUN ["oaf-worker", "--help"]
 # with an empty directory carries none, and the assistant then stays platform.unavailable.
 COPY --chown=root:root platform-packages/ /usr/share/oaf/platform-packages/
 RUN ["oaf-platform-install", "--help"]
+# The project's licence and notice travel with the image, read by nobody and served by no route.
+COPY --chown=root:root LICENSE NOTICE /usr/share/licenses/oaf-api/
 # The entry point makes the master-key volume usable by `oaf` and then drops to it. The image
 # stays `USER oaf`, so it is unprivileged by default: compose grants `user: "0:0"` to the single
 # service that holds that volume (OpenAgenticFramework#211), which keeps the grant scoped to one
