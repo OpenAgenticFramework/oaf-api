@@ -105,6 +105,10 @@ class MigrationGenerations(Protocol):
         self, ctx: TenantContext, package: PlatformPackage
     ) -> frozenset[tuple[str, int]]: ...
 
+    async def package_tool_schemas(
+        self, ctx: TenantContext, package: PlatformPackage
+    ) -> dict[tuple[str, int], dict[str, Any]]: ...
+
 
 class TestRuns(Protocol):
     async def start_run(self, ctx: TenantContext, request: StartRunRequest) -> Any: ...
@@ -186,6 +190,78 @@ def engine_gaps(
     return list(gaps.values())
 
 
+def compatible_tool(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Whether a caller of ``old`` is served by ``new`` unchanged (oaf-api#205): the same input
+    schema, and every output field ``old`` gave still there, the same. ``new`` may add output
+    fields and require more of them; anything else in the output schema must not move."""
+    if old.get("input_schema") != new.get("input_schema"):
+        return False
+    before = old.get("output_schema") or {}
+    after = new.get("output_schema") or {}
+    if before == after:
+        return True
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    rest = ("properties", "required")
+    if {k: v for k, v in before.items() if k not in rest} != {
+        k: v for k, v in after.items() if k not in rest
+    }:
+        return False
+    old_fields = before.get("properties") or {}
+    new_fields = after.get("properties") or {}
+    if not isinstance(old_fields, dict) or not isinstance(new_fields, dict):
+        return False
+    if any(new_fields.get(name) != field for name, field in old_fields.items()):
+        return False
+    return set(before.get("required") or ()) <= set(after.get("required") or ())
+
+
+async def _moved_on(
+    ctx: TenantContext,
+    generations: MigrationGenerations,
+    pin: ToolPin,
+    copy: PlatformPackage,
+    target_tools: dict[tuple[str, int], dict[str, Any]],
+) -> tuple[int | None, str]:
+    """The newer schema version of ``pin``'s tool the target copy serves it with, or ``None`` and
+    the gap's words. Newest first; a version is taken only when the copy the pin was published
+    with is still stored to compare against, and the two are ``compatible_tool``."""
+    name = pin.tool_id
+    newer = sorted(
+        (v for (tool, v) in target_tools if tool == name and v > pin.schema_version), reverse=True
+    )
+    if not newer:
+        return None, f"{pin.package} {copy.version} has no schema version {pin.schema_version}"
+    publisher, _, package_name = (pin.package or "").partition("/")
+    if pin.package_version is None or pin.identity_digest is None:
+        return None, (
+            f"{pin.package} {copy.version} has {name} at schema version {newer[0]}, and this "
+            "version's pin does not say which copy it was published with"
+        )
+    source = await generations.package_tool_schemas(
+        ctx,
+        PlatformPackage(
+            publisher=publisher,
+            name=package_name,
+            version=pin.package_version,
+            identity_digest=pin.identity_digest,
+        ),
+    )
+    old = source.get((name, pin.schema_version))
+    if old is None:
+        return None, (
+            f"{pin.package} {copy.version} has {name} at schema version {newer[0]}, and the copy "
+            f"this version was published with ({pin.package_version}) is not stored to compare"
+        )
+    for version in newer:
+        if compatible_tool(old, target_tools[(name, version)]):
+            return version, ""
+    return None, (
+        f"{pin.package} {copy.version} has {name} at schema version {newer[0]}, which changed "
+        f"what it takes or what it gives back since schema version {pin.schema_version}"
+    )
+
+
 async def repin_platform_tools(
     ctx: TenantContext,
     generations: MigrationGenerations,
@@ -193,14 +269,15 @@ async def repin_platform_tools(
     pins: Sequence[ToolPin],
 ) -> tuple[list[ToolPin], list[Gap]]:
     """Each ``oaf`` pin re-pinned to the target's copy of its package; every other pin as it is.
-    A package the target does not list, or a tool its copy does not declare at that schema
-    version, is a gap."""
+    A tool the target's copy no longer declares at the pinned schema version moves to a newer one
+    when that one serves the same calls (``compatible_tool``, oaf-api#205). A package the target
+    does not list, or a tool with no such version, is a gap."""
     copies = {
         f"{p.publisher}/{p.name}": p
         for p in target.platform_packages
         if p.publisher == PLATFORM_PUBLISHER
     }
-    declared: dict[str, frozenset[tuple[str, int]]] = {}
+    declared: dict[str, dict[tuple[str, int], dict[str, Any]]] = {}
     out: list[ToolPin] = []
     gaps: list[Gap] = []
     missing_packages: set[str] = set()
@@ -216,18 +293,21 @@ async def repin_platform_tools(
             out.append(pin)
             continue
         if pin.package not in declared:
-            declared[pin.package] = await generations.package_tools(ctx, copy)
-        if (pin.tool_id, pin.schema_version) not in declared[pin.package]:
-            gaps.append(
-                Gap(
-                    "tool",
-                    pin.tool_id,
-                    f"{pin.package} {copy.version} has no schema version {pin.schema_version}",
-                )
-            )
+            declared[pin.package] = await generations.package_tool_schemas(ctx, copy)
+        schema_version = pin.schema_version
+        if (pin.tool_id, schema_version) not in declared[pin.package]:
+            moved, why = await _moved_on(ctx, generations, pin, copy, declared[pin.package])
+            if moved is None:
+                gaps.append(Gap("tool", pin.tool_id, why))
+            else:
+                schema_version = moved
         out.append(
             pin.model_copy(
-                update={"package_version": copy.version, "identity_digest": copy.identity_digest}
+                update={
+                    "package_version": copy.version,
+                    "identity_digest": copy.identity_digest,
+                    "schema_version": schema_version,
+                }
             )
         )
     return out, gaps
