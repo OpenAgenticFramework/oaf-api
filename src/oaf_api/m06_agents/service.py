@@ -184,7 +184,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
 from oaf_api.m05_tools.catalogue import ASSISTANT_ONLY, assistant_only
-from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
+from oaf_api.m05_tools.release_generations import (
+    CurrentGeneration,
+    current_generation_or_none,
+    hold_generation,
+    recorded,
+)
 from oaf_api.m06_agents.draft_access import DRAFT_ACTIONS, draft_readers, permitted
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.host_grants import (
@@ -3570,7 +3575,9 @@ class PostgresAgents:
             if len(rows) > params.limit and page
             else None
         )
+        current = await current_generation_or_none(self._generations, ctx)
         return AgentVersionPage(
+            current_release_generation=current,
             items=[
                 AgentVersionSummary(
                     version=r.version,

@@ -154,7 +154,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
-from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
+from oaf_api.m05_tools.release_generations import (
+    CurrentGeneration,
+    current_generation_or_none,
+    hold_generation,
+    recorded,
+)
 from oaf_api.m06_agents.engines import FileEngines
 from oaf_api.m06_agents.types import WorkflowMemory
 from oaf_api.m08_workflows.export import export_workflows
@@ -1706,8 +1711,9 @@ class PostgresWorkflows:
             rows = (
                 await conn.execute(
                     text(
-                        "SELECT version, published_by, published_at, tests_overridden "
-                        f"FROM {SCHEMA}.workflow_versions WHERE workflow_id = :w "
+                        "SELECT version, published_by, published_at, tests_overridden, "
+                        f"release_generation FROM {SCHEMA}.workflow_versions "
+                        "WHERE workflow_id = :w "
                         "AND (CAST(:before AS integer) IS NULL OR version < :before) "
                         "ORDER BY version DESC LIMIT :limit"
                     ),
@@ -1721,7 +1727,9 @@ class PostgresWorkflows:
             else None
         )
         public_id = from_uuid(row.id, "wf")
+        current = await current_generation_or_none(self._generations, ctx)
         return WorkflowVersionPage(
+            current_release_generation=current,
             items=[
                 WorkflowVersionSummary(
                     workflow_id=public_id,
@@ -1729,6 +1737,7 @@ class PostgresWorkflows:
                     published_by=r.published_by,
                     published_at=r.published_at,
                     tests_overridden=r.tests_overridden,
+                    release_generation=r.release_generation,
                 )
                 for r in page
             ],

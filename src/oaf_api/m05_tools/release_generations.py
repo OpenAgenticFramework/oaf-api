@@ -114,6 +114,21 @@ def recorded[F: (FrozenAgent, FrozenWorkflow)](frozen: F, column: str | None) ->
     return frozen.model_copy(update={"release_generation": column})
 
 
+async def current_generation_or_none(
+    generations: CurrentGeneration | None, ctx: TenantContext
+) -> str | None:
+    """The current generation's id for a versions list (oaf-ui#358), or None when no
+    generations are bound or none is current yet. Any other error still raises."""
+    if generations is None:
+        return None
+    try:
+        return (await generations.current_release_generation(ctx)).generation
+    except ApiError as exc:
+        if exc.code == "release.no_current_generation":
+            return None
+        raise
+
+
 async def hold_generation(conn: AsyncConnection, generation: str | None) -> None:
     """The shared side of ``RELEASE_LOCK``, taken by every write that stores a generation, in
     that write's transaction: a collection (OpenAgenticFramework#35), which takes the lock

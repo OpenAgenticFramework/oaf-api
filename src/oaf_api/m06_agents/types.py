@@ -499,6 +499,10 @@ class AgentVersionPage(BaseModel):
 
     items: list[AgentVersionSummary]
     next_cursor: str | None = None
+    #: The installation's current release generation, so a client can tell a version already on
+    #: it (nothing to move to) from an older one (oaf-ui#358). Null when this install records no
+    #: generations, or none is current yet.
+    current_release_generation: str | None = None
 
 
 class NewerVersion(BaseModel):
