@@ -72,7 +72,7 @@ from oaf_api.m06_agents.service import (
     _target,
     _ten,
 )
-from oaf_api.m06_agents.types import AgentVersion
+from oaf_api.m06_agents.types import Agent, AgentVersion
 from oaf_api.trigger_repair import MARK_PENDING
 
 __all__ = [
@@ -358,8 +358,9 @@ class AgentMigrations:
         *,
         target_generation: str | None = None,
         override_reason: str | None = None,
-    ) -> tuple[AgentVersion, int]:
-        """The new version and the agent's new draft revision (its ETag)."""
+    ) -> tuple[AgentVersion, Agent]:
+        """The new version and the agent after the move: its new draft revision and its robot
+        are the ETag ``migrateAgentGeneration`` answers."""
         agents = self._agents
         agents._admit("migrate_agent_generation", ctx)
         await agents._authorizer.authorize(ctx, PUBLISH, _target(agent_id))
@@ -425,7 +426,7 @@ class AgentMigrations:
             overridden = list(failing.get("failing_tests", [])) if failing else []
 
         # 5. the version, under publish's lock and If-Match.
-        new_version, revision, created_at, before, after = await self._write(
+        new_version, _, created_at, before, after = await self._write(
             ctx,
             agent_id,
             if_match,
@@ -452,7 +453,7 @@ class AgentMigrations:
             created_by=ctx.actor.id,
             created_at=created_at,
         )
-        return answer, revision
+        return answer, after
 
     # --- the parts -------------------------------------------------------------------------------
 

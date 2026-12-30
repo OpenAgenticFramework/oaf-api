@@ -24,9 +24,9 @@ command finds them:
 and not ``agents.agent.updated``, which is a person's draft edit (M15 reads those). A full
 workspace's kept seed changes nothing and writes no entry. Each change is also printed. The draft
 revision and ``updated_at`` do not move: the robot is not draft content, and a person editing the
-draft at the time keeps an ``If-Match`` that still holds. A screen shows the new robot on its next
-full read (one answered ``304`` by ``If-None-Match`` keeps the old robot until the draft changes
-or the page reloads; the command runs at a release, when pages reload anyway).
+draft at the time keeps an ``If-Match`` that still holds. A screen polling ``getAgent`` sees the
+new robot on its next poll: the ETag carries the robot (``"<revision>-<robot>"``), so the tag it
+holds no longer matches and it gets a ``200``.
 
 **The whole run is one transaction under a table lock.** ``agents`` forces the tenant wall on its
 owner too, so the wall is lifted for the run and forced again before the commit, with

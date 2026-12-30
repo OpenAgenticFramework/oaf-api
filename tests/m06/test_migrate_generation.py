@@ -256,7 +256,8 @@ async def test_migrate_makes_a_new_version_on_the_target_and_leaves_the_old_one_
     ctx = await harness.context("t1", "session", "builder")
     agent, revision = await _published(world, ctx)
     before = harness.stored_definition(harness.row_id(agent), 1)
-    made, new_revision = await world.migrations.migrate(ctx, agent, 1, revision)
+    made, moved = await world.migrations.migrate(ctx, agent, 1, revision)
+    new_revision = moved.revision
     assert made.version == 2 and new_revision == revision + 1
     frozen = made.definition
     assert frozen.release_generation == world.g2
@@ -484,7 +485,8 @@ async def test_migrating_to_the_same_or_an_older_generation_is_refused(world: Wo
     harness = world.harness
     ctx = await harness.context("t1", "session", "builder")
     agent, revision = await _published(world, ctx)
-    made, revision = await world.migrations.migrate(ctx, agent, 1, revision)
+    made, moved = await world.migrations.migrate(ctx, agent, 1, revision)
+    revision = moved.revision
     for version, target in ((2, None), (2, world.g2), (2, world.g1), (1, world.g1)):
         code, details = await _code(
             world.migrations.migrate(ctx, agent, version, revision, target_generation=target)

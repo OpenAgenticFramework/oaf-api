@@ -52,8 +52,9 @@ because M8's audit names fields and never values (``undo.py``).
 
 **Undo (R19, R32).** The conversation's user only, under ``M01.on_behalf_of_undo_context``: the
 run's on-behalf-of scope narrowed to the one reversing operation on the one target, bound to the
-call's body digest and ``If-Match``. Refused, writing nothing, when the target's draft moved since
-the change (``assistant.change_superseded``, the change then marked so), when it was undone already
+call's body digest and ``If-Match``. Refused, writing nothing, when the target moved since the
+change (its draft revision, or an agent's robot, which changes without moving the revision:
+``assistant.change_superseded``, the change then marked so), when it was undone already
 or has no reversal (``assistant.change_not_undoable``), or for the undo of a create whose target
 has a published version (superseded). ``undo.py`` has the order of the checks.
 
@@ -258,7 +259,7 @@ _KICKOFF_TEXTS = frozenset(
 )
 _CHANGE_COLUMNS = (
     "id, conversation_id, request_id, operation_id, target_kind, target_id, revision_after, "
-    "reversing_call, state, created_at"
+    "reversing_call, state, created_at, robot_after"
 )
 #: An ``onboarding`` conversation ``c`` has ended (contract M15, amended 2026-11-26,
 #: oaf-orchestrator#147): a save completed its person's profile at or after its start. Its run's
@@ -411,6 +412,12 @@ class Targets(Protocol):
 
     async def revision(self, ctx: TenantContext, target_kind: str, target_id: str) -> int | None:
         """The target's draft revision now; ``None`` when it is gone or cannot be read."""
+        ...
+
+    async def robot(self, ctx: TenantContext, target_kind: str, target_id: str) -> str | None:
+        """An agent's robot (``avatar_seed``) now: a robot change alone moves no draft revision,
+        so a change of an agent is superseded when either moved. ``None`` for a workflow, and
+        when the agent is gone or cannot be read."""
         ...
 
     async def published(self, ctx: TenantContext, target_kind: str, target_id: str) -> bool:
@@ -1377,14 +1384,21 @@ class PostgresAssistant:
         await self._admit_run(ctx, RECORD, row)
         entry = await self._forward_entry(ctx, change)
         reversal = undo.derive(entry, change)
+        robot = None
+        if reversal is not None and change.target_kind == "agent":
+            # The robot the forward call left: the audited one when it wrote it (a create, or an
+            # edit with ``avatar_seed``), else the agent's robot now, which that call did not touch.
+            robot = undo.audited_robot(entry) or await self._targets.robot(
+                ctx, change.target_kind, change.target_id
+            )
         async with scoped_transaction(self._engine, ctx) as conn:
             inserted = (
                 await conn.execute(
                     text(
                         f"INSERT INTO {SCHEMA}.changes (tenant_id, conversation_id, request_id, "
-                        "operation_id, target_kind, target_id, revision_after, reversing_call) "
-                        "VALUES (:t, :c, :req, :op, :kind, :target, :rev, "
-                        "CAST(:reversal AS jsonb)) "
+                        "operation_id, target_kind, target_id, revision_after, reversing_call, "
+                        "robot_after) VALUES (:t, :c, :req, :op, :kind, :target, :rev, "
+                        "CAST(:reversal AS jsonb), :robot) "
                         "ON CONFLICT (tenant_id, conversation_id, request_id) DO NOTHING "
                         f"RETURNING {_CHANGE_COLUMNS}"
                     ),
@@ -1397,6 +1411,7 @@ class PostgresAssistant:
                         "target": change.target_id,
                         "rev": change.revision_after,
                         "reversal": None if reversal is None else reversal.model_dump_json(),
+                        "robot": robot,
                     },
                 )
             ).first()
@@ -1455,14 +1470,13 @@ class PostgresAssistant:
 
     async def _change(self, ctx: TenantContext, row: Any) -> Change:
         """A stored change as section 2 returns it, ``undoable`` now: a reversal exists, the
-        change is applied, and its target's revision is still the one it left (R19)."""
+        change is applied, and its target is still as it left it (R19, ``_moved_since``)."""
         reversal = (
             None if row.reversing_call is None else ReversingCall.model_validate(row.reversing_call)
         )
         undoable = reversal is not None and row.state == "applied"
         if undoable:
-            now = await self._targets.revision(ctx, row.target_kind, row.target_id)
-            undoable = now is not None and now == int(row.revision_after)
+            undoable = not await self._moved_since(ctx, row)
         return Change(
             id=from_uuid(row.id, "ach"),
             conversation_id=from_uuid(row.conversation_id, "asc"),
@@ -1566,8 +1580,7 @@ class PostgresAssistant:
                 raise _superseded()
             call = ReversingCall.model_validate(row.reversing_call)
             revision = int(row.revision_after)
-            now = await self._targets.revision(ctx, row.target_kind, row.target_id)
-            if now != revision or (
+            if await self._moved_since(ctx, row) or (
                 call.operation_id in undo.DELETES
                 and await self._targets.published(ctx, row.target_kind, row.target_id)
             ):
@@ -1604,6 +1617,21 @@ class PostgresAssistant:
                 update={"reversing_call": change.reversing_call.model_copy(update={"body": {}})}
             )
         return change
+
+    async def _moved_since(self, ctx: TenantContext, row: Any) -> bool:
+        """Whether the change's target moved since the change: its draft revision is not the one
+        the change left, or, for an agent, its robot is not the one it left. A robot change alone
+        moves no revision (it is metadata, M6's ``_robot_only``), so without the second check an
+        undo would put back the robot from before the change over a person's later choice, or
+        delete a created agent whose only later edit was its robot. A change recorded before its
+        robot was (``robot_after`` null) compares the revision alone."""
+        now = await self._targets.revision(ctx, row.target_kind, row.target_id)
+        if now is None or now != int(row.revision_after):
+            return True
+        if row.robot_after is None:
+            return False
+        robot = await self._targets.robot(ctx, row.target_kind, row.target_id)
+        return bool(robot != row.robot_after)
 
     async def _reverse(
         self, ctx: TenantContext, row: Any, call: ReversingCall, revision: int

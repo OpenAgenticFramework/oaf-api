@@ -318,8 +318,9 @@ class Lock(BaseModel):
 class Agent(BaseModel):
     """One agent as ``getAgent``, ``createAgent`` and ``updateAgentDraft`` answer it.
 
-    ``revision`` is the draft revision the ``ETag`` header carries and ``updateAgentDraft`` takes
-    back as ``If-Match``. ``current_version`` is the live version while the agent is published and
+    ``revision`` is the draft revision the ``ETag`` header carries (``"<revision>-<robot>"``,
+    ``routes.py``) and ``updateAgentDraft`` takes back as ``If-Match``. A robot-only change does
+    not move it. ``current_version`` is the live version while the agent is published and
     ``null`` while it is a draft.
     """
 
@@ -685,8 +686,10 @@ class AgentDraftChange(BaseModel):
     avatar_file_id: str | None = AvatarFileId
     avatar_seed: str = proposed_seed(
         "Another robot for the agent (Another robot, or back to the previous one). Not draft "
-        "content: no new version is needed and `unpublished_changes` does not change. `null` is "
-        "refused. " + _TAKEN_RULE
+        "content: no new version is needed and `unpublished_changes` does not change. Sent alone, "
+        "it does not move `revision` either (a pending approval and the tests that passed at the "
+        "revision stay valid); only the `ETag`'s robot part changes. `null` is refused. "
+        + _TAKEN_RULE
     )
     background_knowledge: str | None = Field(default=None, max_length=MAX_TEXT)
     prompt: str | None = None

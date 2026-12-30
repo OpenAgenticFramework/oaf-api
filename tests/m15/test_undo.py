@@ -18,6 +18,7 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from oaf_kernel.audit import AuditEntry
 from oaf_kernel.context import Actor
 from oaf_kernel.contracts.m01_identity import TargetRef, serving_operation
@@ -292,6 +293,60 @@ async def test_undo_refused_when_target_changed_since(harness: RealAssistantHarn
     assert harness.targets.reversals == []
     # Superseded stays superseded, even once the draft is somewhere else again.
     assert await code_of(harness.assistant.undo(ana, change.id)) == SUPERSEDED
+
+
+def _seed(h: RealAssistantHarness, agent: str) -> str | None:
+    row = h.su.execute(
+        "SELECT avatar_seed FROM m06_agents.agents WHERE id = %s", (h.row_id(agent),)
+    ).fetchone()
+    return None if row is None else str(row[0])
+
+
+async def test_undo_of_create_is_superseded_by_a_later_robot_change(
+    harness: RealAssistantHarness,
+) -> None:
+    """oaf-api#209: a person's robot change alone moves no draft revision, so the undo compares
+    the robot too. A created agent whose only later edit was its robot is kept: the undo is
+    superseded, and listed as not undoable."""
+    ana, conv, run = await _agent_conversation(harness)
+    created = await harness.forward_call(conv.id, "createAgent")
+    change = await harness.assistant.record_change(run, conv.id, created)
+    assert change.undoable
+    await harness.person_call("usr_ana", created.target_id, {"avatar_seed": "robot_by_person"})
+    (listed,) = (await harness.assistant.list_changes(ana, conv.id, None, PageParams())).items
+    assert not listed.undoable
+    assert await code_of(harness.assistant.undo(ana, change.id)) == SUPERSEDED
+    assert harness.agent_revision(created.target_id) is not None
+    assert harness.targets.reversals == []
+
+
+@pytest.mark.parametrize("extra", [{}, {"prompt": "assistant content"}], ids=["robot", "mixed"])
+async def test_undo_of_a_robot_edit_is_superseded_by_a_later_robot_change(
+    harness: RealAssistantHarness, extra: dict[str, str]
+) -> None:
+    """oaf-api#209: the assistant changes the robot (alone, or with content); a person then picks
+    another robot. The undo is superseded and the person's robot stays. The control: with no later
+    change the same undo puts back the robot from before."""
+    ana, conv, run = await _agent_conversation(harness)
+    agent = (await harness.forward_call(conv.id, "createAgent")).target_id
+    fields = {"avatar_seed": "robot_by_assistant", **extra}
+    edited = await harness.forward_call(conv.id, "updateAgentDraft", target_id=agent, fields=fields)
+    change = await harness.assistant.record_change(run, conv.id, edited)
+    assert change.undoable
+    await harness.person_call("usr_ana", agent, {"avatar_seed": "robot_by_person"})
+    listed = (await harness.assistant.list_changes(ana, conv.id, None, PageParams())).items
+    assert [c.undoable for c in listed if c.id == change.id] == [False]
+    assert await code_of(harness.assistant.undo(ana, change.id)) == SUPERSEDED
+    assert _seed(harness, agent) == "robot_by_person"
+    assert harness.targets.reversals == []
+    # The control, on another agent: no later change, and the undo restores the robot it replaced.
+    other = (await harness.forward_call(conv.id, "createAgent")).target_id
+    before = _seed(harness, other)
+    edited = await harness.forward_call(conv.id, "updateAgentDraft", target_id=other, fields=fields)
+    change = await harness.assistant.record_change(run, conv.id, edited)
+    assert _seed(harness, other) != before
+    undone = await harness.assistant.undo(ana, change.id)
+    assert undone.state == "undone" and _seed(harness, other) == before
 
 
 async def test_undo_twice_is_refused(harness: RealAssistantHarness) -> None:
