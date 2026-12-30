@@ -184,7 +184,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from oaf_api.change_risk import approval_covers
 from oaf_api.m05_tools.catalogue import ASSISTANT_ONLY, assistant_only
-from oaf_api.m05_tools.release_generations import CurrentGeneration, hold_generation, recorded
+from oaf_api.m05_tools.release_generations import (
+    CurrentGeneration,
+    current_generation_or_none,
+    hold_generation,
+    recorded,
+)
 from oaf_api.m06_agents.draft_access import DRAFT_ACTIONS, draft_readers, permitted
 from oaf_api.m06_agents.export import export_agents
 from oaf_api.m06_agents.host_grants import (
@@ -1978,6 +1983,25 @@ class PostgresAgents:
             raise
         return None if row.state == "deleted" else int(row.draft_revision)
 
+    async def robot_of(self, ctx: TenantContext, agent_id: str) -> str | None:
+        """The agent's robot (``avatar_seed``) now, for M15's undo: a robot change alone moves no
+        draft revision (``_robot_only``), so the undo compares the robot as well as the revision
+        before it reverses a change. For a person, checked as ``readable_revision`` is
+        (``agent.read``); for the assistant's own run, behind the tenant wall only, as
+        ``draft_revision_of`` is. It answers one value about a target the change already names.
+        ``None`` when the agent is gone."""
+        if ctx.credential != "run":
+            self._admit("get_agent", ctx)
+            await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        try:
+            async with scoped_transaction(self._engine, ctx) as conn:
+                row = await self._load(conn, agent_id)
+        except ApiError as exc:
+            if exc.status in (400, 404):
+                return None
+            raise
+        return None if row.state == "deleted" else str(row.avatar_seed)
+
     async def update_agent_draft(
         self,
         ctx: TenantContext,
@@ -2187,7 +2211,14 @@ class PostgresAgents:
         """``update_agent_draft``'s transaction, once every check that needs no row has passed.
 
         A new ``avatar_seed`` takes the workspace's robot lock before the row lock (``robots.py``)
-        and is stored only if its robot is free; otherwise a free one is, and answered."""
+        and is stored only if its robot is free; otherwise a free one is, and answered.
+
+        **A robot-only write moves no revision** (the robot is metadata, not draft
+        content). A write whose only field is ``avatar_seed`` leaves ``draft_revision`` where it
+        was, so an assistant approval bound to the revision (``_content_digest``) and the test
+        outcomes recorded at it (``failing_tests``) stay valid, and an editor's ``If-Match`` still
+        holds; ``getAgent``'s ETag carries the robot, so a poll still sees the change. Any other
+        field beside it bumps the revision as every draft write does."""
         async with scoped_transaction(self._engine, ctx) as conn:
             if "avatar_seed" in changes:
                 await hold_robots(conn, _ten(ctx))
@@ -2209,12 +2240,12 @@ class PostgresAgents:
                 )
             assignments, values = _assignments(changes, robot=robot)
             values["id"] = row.id
+            bump = "" if _robot_only(changes) else ", draft_revision = draft_revision + 1"
             updated = (
                 await conn.execute(
                     text(
-                        f"UPDATE {SCHEMA}.agents SET {assignments}, updated_at = now(), "
-                        "draft_revision = draft_revision + 1 WHERE id = :id "
-                        f"RETURNING {_AGENT_COLUMNS}"
+                        f"UPDATE {SCHEMA}.agents SET {assignments}, updated_at = now(){bump} "
+                        f"WHERE id = :id RETURNING {_AGENT_COLUMNS}"
                     ),
                     values,
                 )
@@ -2281,7 +2312,9 @@ class PostgresAgents:
         name this agent, be at this revision and list **every** changed element with the same
         value. Anything else is ``agent.change_needs_approval``, nothing written. One approval
         writes once: the revision moves with the write, so a second write under the same key is
-        stale (``_fresh`` runs first)."""
+        stale (``_fresh`` runs first). A robot-only write moves no revision (``_robot_only``), so
+        a second one under the same key is admitted while the entry is still ``intended``, and it
+        can only store the approved seed again, which the first write already stored."""
         if ctx.credential != "run" or row.first_published_at is None:
             return False
         elements = classify_call("updateAgentDraft", _draft_json(before), sent, "agent_id")
@@ -2408,8 +2441,9 @@ class PostgresAgents:
         *,
         override_reason: str | None = None,
         approved_action_id: str | None = None,
-    ) -> tuple[AgentVersion, int]:
-        """Freeze the draft as version N and make it the live one.
+    ) -> tuple[AgentVersion, Agent]:
+        """Freeze the draft as version N and make it the live one; answered with the agent after
+        the move, whose draft revision and robot are the ETag ``publishAgent`` answers.
 
         **Three steps, and the split is deliberate.** The draft is read and checked; the model and
         the engine are resolved **holding no connection**; then one transaction re-checks and
@@ -2418,8 +2452,10 @@ class PostgresAgents:
         while a second is acquired, which is how a pool deadlocks under concurrent publishes.
 
         **The re-check is what makes the split safe, and it is not a formality.** Every accepted
-        draft write bumps ``draft_revision``, so if the revision still matches in step 3 the draft
-        has not moved and the resolved model and engine are still the ones it names. If it moved,
+        draft write of content bumps ``draft_revision``, so if the revision still matches in step 3
+        the draft has not moved and the resolved model and engine are still the ones it names (a
+        robot change alone moves no revision: the robot is not frozen, so it changes nothing that
+        was resolved). If it moved,
         the answer is ``agent.stale_draft`` -- the same answer the caller would have got had they
         been a moment later, and the publish writes nothing.
 
@@ -2571,9 +2607,9 @@ class PostgresAgents:
             created_by=ctx.actor.id,
             created_at=created.created_at,
         )
-        # The draft revision publish moved the agent to: the ETag ``publishAgent`` answers with,
-        # so a client holding the profile need not re-read it to keep polling.
-        return answer, after.revision
+        # The agent as publish left it (its draft revision moved): the ETag ``publishAgent``
+        # answers with, so a client holding the profile need not re-read it to keep polling.
+        return answer, after
 
     @staticmethod
     async def _record_pins(
@@ -3539,7 +3575,9 @@ class PostgresAgents:
             if len(rows) > params.limit and page
             else None
         )
+        current = await current_generation_or_none(self._generations, ctx)
         return AgentVersionPage(
+            current_release_generation=current,
             items=[
                 AgentVersionSummary(
                     version=r.version,
@@ -4712,6 +4750,12 @@ def _keyset(params: PageParams, ctx: TenantContext) -> tuple[str, str] | None:
     return at, identifier
 
 
+def _robot_only(changes: Mapping[str, Any]) -> bool:
+    """A draft write whose only field is the robot (``avatar_seed``): metadata, so it moves no
+    ``draft_revision`` (``_write_draft``). An empty write is not one: it still bumps."""
+    return set(changes) == {"avatar_seed"}
+
+
 def _assignments(
     changes: dict[str, Any], *, robot: int | None = None
 ) -> tuple[str, dict[str, Any]]:
@@ -4720,7 +4764,8 @@ def _assignments(
     Every column name comes from ``_SETTABLE`` and every value is bound, so a request body decides
     *which* of this module's columns are written and never *what* the statement says. A request
     that carried nothing still bumps the revision and ``updated_at``, which the caller's statement
-    adds, so the clause is never empty.
+    adds, so the clause is never empty (a robot-only write moves ``updated_at`` and not the
+    revision, ``_robot_only``).
     """
     parts: list[str] = []
     values: dict[str, Any] = {}

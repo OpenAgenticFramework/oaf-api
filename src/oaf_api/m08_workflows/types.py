@@ -164,6 +164,9 @@ class WorkflowVersionSummary(BaseModel):
     published_by: str
     published_at: AwareDatetime
     tests_overridden: bool
+    #: The release generation the version is frozen against, as ``listAgentVersions`` gives it
+    #: (oaf-ui#358); null only for a version from before generations were recorded.
+    release_generation: str | None = None
 
 
 class WorkflowVersionPage(BaseModel):
@@ -173,6 +176,8 @@ class WorkflowVersionPage(BaseModel):
 
     items: list[WorkflowVersionSummary]
     next_cursor: str | None = None
+    #: The installation's current release generation, as on ``listAgentVersions`` (oaf-ui#358).
+    current_release_generation: str | None = None
 
 
 class OutputShapeVariant(BaseModel):

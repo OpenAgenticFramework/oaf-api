@@ -115,6 +115,9 @@ async def test_a_copy_never_keeps_the_original_robot(harness: RealAgentsHarness)
 async def test_another_robot_is_metadata_audited_and_never_an_unpublished_change(
     harness: RealAgentsHarness,
 ) -> None:
+    """The robot is metadata. A robot-only write moves no draft revision (the
+    approvals and test outcomes bound to it stay valid) and is no unpublished change, and it is
+    audited as a draft update with the revision it left in place on both sides."""
     ctx = await harness.context("t1", "session", "builder")
     agent_id = await _published(harness, ctx)
     before = await harness.service.get_agent(ctx, agent_id)
@@ -123,7 +126,7 @@ async def test_another_robot_is_metadata_audited_and_never_an_unpublished_change
     after = await harness.service.update_agent_draft(
         ctx, agent_id, before.revision, AgentDraftChange(avatar_seed=picked)
     )
-    assert after.avatar_seed == picked and after.revision == before.revision + 1
+    assert after.avatar_seed == picked and after.revision == before.revision
     assert _stored(harness, agent_id) == (picked, robot_key(picked))
     assert (await harness.service.get_agent(ctx, agent_id)).unpublished_changes is False
     page = await harness.service.list_agents(ctx, None, None, PageParams(limit=50))
@@ -140,7 +143,36 @@ async def test_another_robot_is_metadata_audited_and_never_an_unpublished_change
     assert row is not None
     old, new = (json.loads(v) if isinstance(v, str) else v for v in row)
     assert old == {"revision": before.revision, "avatar_seed": before.avatar_seed}
-    assert new == {"revision": before.revision + 1, "avatar_seed": picked}
+    assert new == {"revision": before.revision, "avatar_seed": picked}
+    # The editor's If-Match still holds after it: the same revision saves again.
+    saved = await harness.service.update_agent_draft(
+        ctx, agent_id, before.revision, AgentDraftChange(prompt="after the robot")
+    )
+    assert saved.revision == before.revision + 1
+
+
+async def test_a_robot_change_beside_content_bumps_and_a_stale_one_is_refused(
+    harness: RealAgentsHarness,
+) -> None:
+    """Only a write whose one field is the robot keeps the revision: one that changes content
+    beside it bumps as every draft write does. A robot-only write still needs the current
+    revision, so a stale one is ``agent.stale_draft`` and stores nothing; an empty write still
+    bumps."""
+    ctx = await harness.context("t1", "session", "builder")
+    agent = await harness.service.create_agent(ctx, "A", None)
+    mixed = await harness.service.update_agent_draft(
+        ctx, agent.id, agent.revision, AgentDraftChange(avatar_seed="rbt_" + "5" * 16, prompt="p")
+    )
+    assert (mixed.avatar_seed, mixed.revision) == ("rbt_" + "5" * 16, agent.revision + 1)
+    stale = harness.service.update_agent_draft(
+        ctx, agent.id, agent.revision, AgentDraftChange(avatar_seed="rbt_" + "4" * 16)
+    )
+    assert await _code(stale) == "agent.stale_draft"
+    assert _stored(harness, agent.id)[0] == "rbt_" + "5" * 16
+    empty = await harness.service.update_agent_draft(
+        ctx, agent.id, mixed.revision, AgentDraftChange()
+    )
+    assert empty.revision == mixed.revision + 1
 
 
 async def test_another_robot_already_taken_stores_a_free_one(harness: RealAgentsHarness) -> None:

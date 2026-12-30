@@ -22,8 +22,15 @@ entry of the forward call; the box never supplies one. Two derivations, one per 
 **What undo checks, in order** (``PostgresAssistant.undo``): the change is the caller's own
 conversation's (an admin is ``auth.forbidden``, anyone else ``assistant.change_not_found``); it has
 a reversal and is still ``applied`` (else ``assistant.change_not_undoable``); its target's draft
-revision is still the one the change left and, for the undo of a create, the target has no
-published version (else ``assistant.change_superseded``, and the change is marked so). Only then
+revision is still the one the change left, for an agent its robot is still the one the change left
+(``changes.robot_after``), and, for the undo of a create, the target has no published version (else
+``assistant.change_superseded``, and the change is marked so).
+
+**Why the robot too.** The kernel's guarantee (``oaf_kernel.undo``) is that an undo never
+overwrites a person's later edit, and the revision is how that is seen. An agent's robot is
+metadata: a change of ``avatar_seed`` alone moves no draft revision (M6's ``_robot_only``), so the
+revision cannot see that edit and the robot is compared beside it. Every other person's edit of an
+agent, and every edit of a workflow, still moves the revision. Only then
 is the edit lock taken and the reversing call made, under ``M01.on_behalf_of_undo_context`` bound
 to that operation, that target, the call's body digest and its ``If-Match``; nothing is written
 when any check fails. The change row stays locked for the whole undo and moves to ``undone`` in
@@ -40,6 +47,7 @@ __all__ = [
     "DELETES",
     "DRAFT_EDIT_KEY",
     "LOCK_OPERATIONS",
+    "audited_robot",
     "derive",
     "derive_draft_edit_reversal",
     "draft_edit_reference",
@@ -140,3 +148,11 @@ def draft_edit_reference(call: ReversingCall) -> tuple[int, tuple[str, ...]] | N
     ):
         return None
     return revision_before, tuple(fields)
+
+
+def audited_robot(entry: AuditEntry) -> str | None:
+    """The robot (``avatar_seed``) a forward call's audit entry says it left: a create's whole
+    agent, or a draft edit that carried ``avatar_seed``. ``None`` when the entry names none."""
+    after = entry.after
+    seed = after.get("avatar_seed") if isinstance(after, dict) else None
+    return seed if isinstance(seed, str) and seed else None

@@ -6,7 +6,9 @@
 Every write of ``avatar_seed`` goes through ``pick_seed`` inside the writer's own transaction:
 ``createAgent`` (with or without a proposed seed, so starters, imports, workflow templates and the
 assistant too, since they all create through it), ``copyAgent`` (never the original's seed) and
-``updateAgentDraft`` when it carries ``avatar_seed``. Each also writes ``robot_key``.
+``updateAgentDraft`` when it carries ``avatar_seed``. Each also writes ``robot_key``. The seed is
+metadata, not draft content: a write that changes only it moves no ``draft_revision``
+(``service._robot_only``), and ``getAgent``'s ETag carries it (``routes.py``).
 
 **Serialised per workspace.** ``pick_seed`` takes ``_LOCK_ROBOT``, a transaction advisory lock on
 the tenant, before it reads the keys in use, and the writer inserts or updates under it; two

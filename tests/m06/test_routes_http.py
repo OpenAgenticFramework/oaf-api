@@ -4,6 +4,7 @@
 """M6's agent routes over HTTP: the viewer's conditional poll and the request's language
 (oaf-api#47, slice 3). The real router over the real service, as the gateway mounts it."""
 
+import hashlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -64,6 +65,68 @@ async def test_viewer_gets_304_until_holder_saves(harness: RealAgentsHarness) ->
         assert moved.json()["prompt"] == "saved"
 
 
+async def test_a_poll_sees_a_robot_change_that_moves_no_revision(
+    harness: RealAgentsHarness,
+) -> None:
+    """The robot is metadata: a robot change alone moves no draft revision, so the ETag carries the
+    robot too (``"<revision>-<robot>"``). A viewer polling with the tag it holds gets 200 and the
+    new robot after a reroll, and 304 again with the new tag. ``If-Match`` reads the revision only:
+    the old tag, the new one and a bare ``"<revision>"`` all still save; a stale revision is
+    ``agent.stale_draft``."""
+    holder = await harness.context("t1", "session", "admin")
+    viewer = await harness.context("t1", "session", "admin")
+    agent = await harness.service.create_agent(holder, "A", None)
+    picked = "rbt_" + "7" * 16
+    robot = hashlib.sha256(picked.encode()).hexdigest()[:16]
+    async with _http(harness, viewer) as http, _http(harness, holder) as edits:
+        first = await http.get(f"/v1/agents/{agent.id}")
+        tag = first.headers["etag"]
+        mark = hashlib.sha256(agent.avatar_seed.encode()).hexdigest()[:16]
+        assert tag == f'"{agent.revision}-{mark}"'
+        rerolled = await edits.patch(
+            f"/v1/agents/{agent.id}", json={"avatar_seed": picked}, headers={"If-Match": tag}
+        )
+        assert rerolled.status_code == 200, rerolled.text
+        new_tag = rerolled.headers["etag"]
+        assert new_tag == f'"{agent.revision}-{robot}"' != tag
+        assert rerolled.json()["revision"] == agent.revision
+        moved = await http.get(f"/v1/agents/{agent.id}", headers={"If-None-Match": tag})
+        assert moved.status_code == 200 and moved.headers["etag"] == new_tag
+        assert moved.json()["avatar_seed"] == picked
+        still = await http.get(f"/v1/agents/{agent.id}", headers={"If-None-Match": new_tag})
+        assert (still.status_code, still.content) == (304, b"")
+        # A bare revision, a tag from before the robot part, never answers 304: it reads again.
+        bare = f'"{agent.revision}"'
+        assert (
+            await http.get(f"/v1/agents/{agent.id}", headers={"If-None-Match": bare})
+        ).status_code == 200
+        # If-Match compares the revision only: the tag held before the reroll still saves.
+        saved = await edits.patch(
+            f"/v1/agents/{agent.id}", json={"prompt": "one"}, headers={"If-Match": tag}
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.headers["etag"] == f'"{agent.revision + 1}-{robot}"'
+        again = await edits.patch(
+            f"/v1/agents/{agent.id}",
+            json={"prompt": "two"},
+            headers={"If-Match": f'"{agent.revision + 1}"'},
+        )
+        assert again.status_code == 200, again.text
+        stale = await edits.patch(
+            f"/v1/agents/{agent.id}",
+            json={"avatar_seed": "rbt_" + "6" * 16},
+            headers={"If-Match": new_tag},
+        )
+        assert stale.status_code == 412
+        assert stale.json()["error"]["code"] == "agent.stale_draft"
+        for malformed in ('"*"', f'"{agent.revision + 2}-xyz"', "*"):
+            refused = await edits.patch(
+                f"/v1/agents/{agent.id}", json={"prompt": "x"}, headers={"If-Match": malformed}
+            )
+            assert refused.status_code == 412, malformed
+    assert (await harness.service.get_agent(holder, agent.id)).avatar_seed == picked
+
+
 async def test_the_route_seeds_a_specialisation_in_the_requests_language(
     harness: RealAgentsHarness,
 ) -> None:
@@ -113,7 +176,8 @@ async def test_publish_and_stop_answer_with_the_agents_new_etag(
         )
         assert published.status_code == 200, published.text
         read = await http.get(f"/v1/agents/{agent.id}")
-        assert published.headers["etag"] == read.headers["etag"] != f'"{agent.revision}"'
+        assert published.headers["etag"] == read.headers["etag"]
+        assert not published.headers["etag"].startswith(f'"{agent.revision}-')
         stopped = await http.post(f"/v1/agents/{agent.id}/stop", json={})
         assert stopped.status_code == 200, stopped.text
         again = await http.get(f"/v1/agents/{agent.id}")

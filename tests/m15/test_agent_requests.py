@@ -11,7 +11,8 @@ test holds:
   call (another operation's, another agent's, one already used), freezes **no** snapshot and
   starts no run: the approval is checked in the snapshot's own transaction, and used up only once
   M9 has started the run, so a refused start leaves it usable (OpenAgenticFramework#76);
-* an approved action is used once;
+* an approved action is used once, and a robot-only change (metadata, no new revision) does not
+  make it stale;
 * a draft that moved after the approval is not what runs: a test run is refused and freezes
   nothing, and a publish at the approved revision is ``agent.stale_draft``;
 * a refused publish writes no version;
@@ -148,6 +149,24 @@ async def test_approved_publish_writes_one_version_and_uses_the_action(
     assert _versions(harness, agent) == 1
     assert harness.pending.consumed == [publish]
     assert ("agents.version.published", "assistant") in harness.audit_of(agent)
+
+
+async def test_a_robot_change_keeps_a_pending_publish_approval_valid(
+    harness: RealAssistantHarness,
+) -> None:
+    """The robot is metadata. A person changing only the robot while a publish
+    waits for approval moves no draft revision, so the approval (bound to the revision and the
+    draft's content digest) still holds, is used up once and publishes one version. A content
+    change instead makes it stale (``test_a_draft_that_moved_after_the_approval_...``)."""
+    conv, agent = await _agent(harness)
+    publish = await _approved(harness, conv, "agents.request_publish", agent)
+    approved_at = harness.agent_revision(agent)
+    changed = await harness.person_call("usr_ana", agent, {"avatar_seed": "rbt_" + "2" * 16})
+    assert changed.revision_after == approved_at == harness.agent_revision(agent)
+    done = await harness._confirmed_agent_call(publish)
+    assert done.error_code is None, done
+    assert _versions(harness, agent) == 1
+    assert harness.pending.consumed == [publish]
 
 
 class _RefusingStart:
