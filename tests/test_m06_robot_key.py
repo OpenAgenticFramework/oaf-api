@@ -191,42 +191,59 @@ def test_a_robot_lookup_names_one_to_a_hundred_agents_and_answers_only_the_robot
 
 
 @pytest.mark.parametrize(
-    ("argv", "apply"), [([], False), (["--dry-run"], False), (["--apply"], True)]
+    ("argv", "apply", "fill_keys", "said"),
+    [
+        ([], False, False, "dry run, nothing written"),
+        (["--dry-run"], False, False, "dry run, nothing written"),
+        (["--fill-keys"], False, True, "keys filled, no robot changed"),
+        (["--apply"], True, False, "(applied)"),
+    ],
 )
-def test_the_command_counts_by_default_and_writes_only_with_apply(
+def test_the_command_counts_by_default_and_writes_only_when_asked(
     argv: list[str],
     apply: bool,
+    fill_keys: bool,
+    said: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    seen: list[bool] = []
+    seen: list[tuple[bool, bool]] = []
 
-    async def run(settings: object, applying: bool) -> list[robot_backfill.TenantCount]:
-        seen.append(applying)
+    async def run(
+        settings: object, applying: bool, filling: bool
+    ) -> list[robot_backfill.TenantCount]:
+        seen.append((applying, filling))
         return []
 
     monkeypatch.setattr(robot_backfill, "_run", run)
     monkeypatch.setattr("oaf_api.settings.Settings", lambda: object())
     assert robot_backfill.main(argv) == 0
-    assert seen == [apply]
-    assert ("applied" if apply else "dry run, nothing written") in capsys.readouterr().out
+    assert seen == [(apply, fill_keys)]
+    assert said in capsys.readouterr().out
 
 
-def test_the_command_refuses_both_modes_at_once() -> None:
+@pytest.mark.parametrize(
+    "argv",
+    [["--dry-run", "--apply"], ["--dry-run", "--fill-keys"], ["--fill-keys", "--apply"]],
+)
+def test_the_command_refuses_two_modes_at_once(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as refused:
-        robot_backfill.main(["--dry-run", "--apply"])
+        robot_backfill.main(argv)
     assert refused.value.code == 2
 
 
+@pytest.mark.parametrize("mode", ["--fill-keys", "--apply"])
 def test_a_locked_table_is_a_message_and_a_failing_exit(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    mode: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    async def run(settings: object, applying: bool) -> list[robot_backfill.TenantCount]:
+    async def run(
+        settings: object, applying: bool, filling: bool
+    ) -> list[robot_backfill.TenantCount]:
         raise robot_backfill.Busy
 
     monkeypatch.setattr(robot_backfill, "_run", run)
     monkeypatch.setattr("oaf_api.settings.Settings", lambda: object())
-    assert robot_backfill.main(["--apply"]) == 1
+    assert robot_backfill.main([mode]) == 1
     assert "nothing was read or written" in capsys.readouterr().err
 
 
