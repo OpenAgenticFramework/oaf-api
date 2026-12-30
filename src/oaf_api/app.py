@@ -2408,6 +2408,19 @@ class AssistantTargets:
             raise
         return None
 
+    async def robot(self, ctx: TenantContext, target_kind: str, target_id: str) -> str | None:
+        """An agent's robot (``avatar_seed``) now, answered by M6 in process as ``revision`` is
+        (``robot_of``): a robot change alone moves no revision, so the undo compares it too.
+        ``None`` for a workflow, and for an agent that is gone or cannot be read."""
+        if target_kind != "agent":
+            return None
+        try:
+            return cast(str | None, await self._agents.robot_of(ctx, target_id))
+        except ApiError as exc:
+            if exc.status in (400, 403, 404):
+                return None
+            raise
+
     # --- the assistant's undo (oaf-api#53): each owning module's own public operation --------
 
     def _owner(self, target_kind: str) -> Any:

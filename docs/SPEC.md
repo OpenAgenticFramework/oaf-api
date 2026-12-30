@@ -354,6 +354,9 @@ operation (ADR 0009).
   `avatar_seed`. `If-None-Match` on `getAgent` compares the whole tag; `If-Match` on a write
   compares only the revision (a bare `"<revision>"` is accepted). The robot is metadata: a change
   of `avatar_seed` alone moves no revision, so approvals and test results bound to it stay valid.
+  Two concurrent robot-only writes are last-write-wins: neither is refused as stale, and the next
+  poll shows the other robot. The assistant's undo of an agent change compares the robot beside
+  the revision, so a person's later robot choice makes it superseded.
 - Events: `agents.agent.created|stopped|deleted`, `agents.version.published`,
   `agents.knowledge_set.ready|failed`, `agents.test_run.completed`.
 

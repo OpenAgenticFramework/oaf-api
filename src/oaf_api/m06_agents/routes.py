@@ -79,10 +79,11 @@ AgentIdPath = Annotated[str, Field(max_length=80)]
 HostPath = Annotated[str, Field(max_length=253)]
 
 # An entity tag as HTTP writes one: optionally weak, the value in double quotes; the revision,
-# then the robot part. A bare revision is accepted too, because every client that has ever been
-# written sends one back eventually (and every tag answered before the robot part was one), and
-# refusing it would turn a working update into a 412 nobody can diagnose.
-_TAG = re.compile(r'^(?:W/)?"?(\d{1,19})(?:-[0-9a-f]{1,16})?"?$')
+# then the robot part, in either case (a write never compares it). A bare revision is accepted
+# too, because every client that has ever been written sends one back eventually (and every tag
+# answered before the robot part was one), and refusing it would turn a working update into a 412
+# nobody can diagnose.
+_TAG = re.compile(r'^(?:W/)?"?(\d{1,19})(?:-[0-9a-fA-F]{1,16})?"?$')
 
 
 def _robot_part(agent: Agent) -> str:

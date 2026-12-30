@@ -43,6 +43,7 @@ def _agent(revision: int, seed: str = SEED) -> Agent:
         (f'W/"7-{ROBOT}"', 7),
         (f"7-{ROBOT}", 7),
         ('"7-0"', 7),  # any robot part: If-Match never compares it
+        (f'"7-{ROBOT.upper()}"', 7),  # in either case
     ],
 )
 def test_a_revision_is_read_out_of_every_form_a_client_sends(header: str, expected: int) -> None:

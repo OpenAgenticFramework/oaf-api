@@ -1978,6 +1978,25 @@ class PostgresAgents:
             raise
         return None if row.state == "deleted" else int(row.draft_revision)
 
+    async def robot_of(self, ctx: TenantContext, agent_id: str) -> str | None:
+        """The agent's robot (``avatar_seed``) now, for M15's undo: a robot change alone moves no
+        draft revision (``_robot_only``), so the undo compares the robot as well as the revision
+        before it reverses a change. For a person, checked as ``readable_revision`` is
+        (``agent.read``); for the assistant's own run, behind the tenant wall only, as
+        ``draft_revision_of`` is. It answers one value about a target the change already names.
+        ``None`` when the agent is gone."""
+        if ctx.credential != "run":
+            self._admit("get_agent", ctx)
+            await self._authorizer.authorize(ctx, READ, _target(agent_id))
+        try:
+            async with scoped_transaction(self._engine, ctx) as conn:
+                row = await self._load(conn, agent_id)
+        except ApiError as exc:
+            if exc.status in (400, 404):
+                return None
+            raise
+        return None if row.state == "deleted" else str(row.avatar_seed)
+
     async def update_agent_draft(
         self,
         ctx: TenantContext,
