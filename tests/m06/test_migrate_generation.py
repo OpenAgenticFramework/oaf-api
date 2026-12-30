@@ -502,6 +502,27 @@ async def test_migrating_to_the_same_or_an_older_generation_is_refused(world: Wo
     assert _count(world, "agent_versions", agent) == 2
 
 
+async def test_the_versions_list_names_the_current_generation(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """oaf-ui#358: the list carries the current generation, so a client offers the move only on a
+    version that is not on it. A moved version is on it; its source is not."""
+    harness = world.harness
+    # The real app binds the reader (app.py); this harness leaves it out.
+    monkeypatch.setattr(harness.service, "_generations", PostgresReleaseGenerations(harness.engine))
+    ctx = await harness.context("t1", "session", "builder")
+    agent, revision = await _published(world, ctx)
+    page = await harness.service.list_versions(ctx, agent, PageParams())
+    assert page.current_release_generation == world.g2
+    assert [(r.version, r.release_generation) for r in page.items] == [(1, world.g1)]
+    await world.migrations.migrate(ctx, agent, 1, revision)
+    page = await harness.service.list_versions(ctx, agent, PageParams())
+    on_current = {
+        r.version: r.release_generation == page.current_release_generation for r in page.items
+    }
+    assert on_current == {2: True, 1: False}
+
+
 async def test_a_migration_racing_a_publish_takes_one_version_number(world: World) -> None:
     harness = world.harness
     ctx = await harness.context("t1", "session", "builder")

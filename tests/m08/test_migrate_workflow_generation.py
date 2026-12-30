@@ -28,6 +28,7 @@ from oaf_kernel.contracts.m08_workflows import (
 )
 from oaf_kernel.errors import ApiError
 from oaf_kernel.ids import to_uuid
+from oaf_kernel.pagination import PageParams
 from oaf_kernel.testformat import Contains
 from oaf_kernel.testing.m08_workflows import graph, node
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -291,6 +292,25 @@ async def test_migrate_workflow_makes_a_new_version_and_leaves_the_old_one_start
     [audited] = _audits(world, "workflow.generation_migrated")
     assert (audited["source_version"], audited["version"]) == (1, 2)
     assert (audited["source_generation"], audited["target_generation"]) == (world.g1, world.g2)
+
+
+async def test_the_workflow_versions_list_names_each_generation_and_the_current_one(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """oaf-ui#358: as on the agent list, each row names its generation and the page the current
+    one, so a client offers the move only on a version that is not on it."""
+    h = world.harness
+    # The real app binds the reader (app.py); this harness leaves it out.
+    monkeypatch.setattr(h.service, "_generations", PostgresReleaseGenerations(h.engine))
+    ctx = await h.context("t1", "session", "builder")
+    wf = await _quick_and_tool(world, ctx)
+    page = await h.service.list_versions(ctx, wf, PageParams())
+    assert page.current_release_generation == world.g2
+    assert [(r.version, r.release_generation) for r in page.items] == [(1, world.g1)]
+    await world.migrations.migrate(ctx, wf, 1, h.revision(wf))
+    page = await h.service.list_versions(ctx, wf, PageParams())
+    assert [(r.version, r.release_generation) for r in page.items] == [(2, world.g2), (1, world.g1)]
 
 
 async def test_a_migrated_version_stores_its_trio_in_its_own_insert(world: World) -> None:

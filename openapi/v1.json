@@ -1799,6 +1799,17 @@
       "AgentVersionPage": {
         "description": "``listAgentVersions``'s response, newest first.",
         "properties": {
+          "current_release_generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Release Generation"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/AgentVersionSummary"
@@ -20687,6 +20698,17 @@
       "WorkflowVersionPage": {
         "description": "``listWorkflowVersions``' response, newest first.",
         "properties": {
+          "current_release_generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Release Generation"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/WorkflowVersionSummary"
@@ -20744,6 +20766,17 @@
           "published_by": {
             "title": "Published By",
             "type": "string"
+          },
+          "release_generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Generation"
           },
           "tests_overridden": {
             "title": "Tests Overridden",
