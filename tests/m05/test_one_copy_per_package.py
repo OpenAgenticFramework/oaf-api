@@ -94,6 +94,20 @@ async def test_a_later_release_does_not_change_the_copy_chosen(
     assert await tools.tools.pin_tools(ctx, refs) == before
 
 
+async def test_platform_copies_that_do_not_clash_stay_as_they_are(
+    tools: RealToolsHarness, platform: Platform
+) -> None:
+    """Even once a release holds both tools: those pins start in one box, so nothing moves."""
+    await platform.release("0.1.5", ("http.get", 1))
+    await platform.release("0.1.8", ("web.fetch", 2))
+    await platform.release("0.1.9", ("http.get", 1), ("web.fetch", 2))
+    ctx = await tools.context("t1", "session", "owner")
+
+    pins = await tools.tools.pin_tools(ctx, [_ref("http.get"), _ref("web.fetch", 2)])
+
+    assert [p.package_version for p in pins] == ["0.1.5", "0.1.8"]
+
+
 async def test_platform_tools_no_copy_holds_together_are_refused_by_name(
     tools: RealToolsHarness, platform: Platform
 ) -> None:

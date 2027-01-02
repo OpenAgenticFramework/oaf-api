@@ -599,12 +599,13 @@ class PostgresToolCatalogue:
         releases of a package name different copies of it. A box mounts every copy its pins name,
         and refuses two that declare the same tool version (``package.version_conflict``).
 
-        A platform package's pins all move to one copy that declares every tool pinned from it:
-        the oldest such copy, so a later release never changes the answer. Install refuses a tool
-        version registered again with another descriptor, so it is the same tool in either copy.
-        Another publisher's pins are not moved, because a run accepts a moved pin from the
-        platform alone (the orchestrator's ``same_tool``). Copies that would still clash are
-        refused here, naming two tools, rather than at every start of every run."""
+        Copies with no tool version in common are left as they are. When two clash, a platform
+        package's pins all move to one copy that declares every tool pinned from it: the lowest
+        such version, so installing a newer release does not change the answer. Install refuses a
+        tool version registered again with another descriptor, so it is the same tool in either
+        copy. Another publisher's pins are not moved, because a run accepts a moved pin from the
+        platform alone (the orchestrator's ``same_tool``). Pins that cannot be moved are refused
+        here, naming two tools, rather than at every start of every run."""
         copies: dict[str, set[_Copy]] = {}
         for pin in pins:
             if pin.package is not None:
@@ -626,14 +627,21 @@ class PostgresToolCatalogue:
         declared = {(r.package, r.version, r.identity_digest): _declared(r.manifest) for r in rows}
         moved: dict[str, _Copy] = {}
         for package in mixed:
+            clash = next(
+                (
+                    (one, other)
+                    for one, other in combinations(sorted(copies[package], key=str), 2)
+                    if declared.get(one, frozenset()) & declared.get(other, frozenset())
+                ),
+                None,
+            )
+            if clash is None:
+                continue
             wanted = {(p.tool_id, p.schema_version) for p in pins if p.package == package}
             whole = [c for c, tools in declared.items() if c[0] == package and wanted <= tools]
-            if whole and package.split("/", 1)[0] == PLATFORM_PUBLISHER:
-                moved[package] = min(whole, key=lambda c: semver_key(str(c[1])))
-                continue
-            for one, other in combinations(sorted(copies[package], key=str), 2):
-                if declared.get(one, frozenset()) & declared.get(other, frozenset()):
-                    raise _unmountable(pins, one, other)
+            if not whole or package.split("/", 1)[0] != PLATFORM_PUBLISHER:
+                raise _unmountable(pins, *clash)
+            moved[package] = min(whole, key=lambda c: semver_key(str(c[1])))
         return [
             pin
             if pin.package not in moved

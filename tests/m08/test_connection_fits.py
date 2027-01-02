@@ -814,8 +814,8 @@ async def test_tool_nodes_pinned_to_two_copies_of_a_package_are_pinned_together(
     harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """oaf-api#230: a run mounts every node's packages in one box. M5 is asked for one node at a
-    time, and alone each tool is pinned to the copy it came with; asked for both, M5 answers one
-    copy, or refuses them. Publish and the test freeze both take that answer."""
+    time, and alone each tool is pinned to the copy it came with; asked for both, M5 answers pins
+    that fit one box, or refuses them. Publish and the test freeze both take that answer."""
     ana = await harness.context("t1", "session", "builder")
     came_with = {"http.get": "0.1.5", "web.fetch": "0.1.8"}
     for tool_id in came_with:
