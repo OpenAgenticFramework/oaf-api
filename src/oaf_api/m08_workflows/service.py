@@ -2135,6 +2135,7 @@ class PostgresWorkflows:
                         status=404,
                         details={**exc.details, "node_id": node_id},
                     ) from None
+            await self._pin_tools_together(ctx, resolved)
             # The pinned tools' effects, frozen into the trio step 11 stores (m08_workflows.trio).
             (resolved.tool_effects,) = await self._tool_effects(
                 ctx, [pinned_effect_refs(graph.nodes, resolved.tool_pins)]
@@ -2155,6 +2156,19 @@ class PostgresWorkflows:
         # 9. allowed hosts.
         self._check_hosts(settings)
         return resolved
+
+    async def _pin_tools_together(self, ctx: TenantContext, resolved: Resolved) -> None:
+        """The tool nodes' pins, asked of M5 once more as one list when they name two copies of
+        one package (oaf-api#230). Each node was pinned alone, so that a refusal names its node,
+        but a run mounts every node's packages in one box, and only together can M5 put them on
+        one copy or say that they clash."""
+        pins = resolved.tool_pins
+        copies = {(p.package, p.package_version, p.identity_digest) for p in pins.values()}
+        if self._tools is None or len(copies) == len({package for package, _, _ in copies}):
+            return
+        refs = [ToolRef(tool_id=p.tool_id, schema_version=p.schema_version) for p in pins.values()]
+        together = await self._tools.pin_tools(_as_person(ctx), refs)
+        resolved.tool_pins = dict(zip(pins, together, strict=True))
 
     async def _child_visible(self, ctx: TenantContext, child_id: str) -> None:
         """A sub-workflow or error workflow the publisher may not read is answered exactly as one
@@ -3327,6 +3341,7 @@ class PostgresWorkflows:
                     except ApiError as exc:
                         if exc.code not in ("tool.not_found", "tool.version_not_found"):
                             raise
+            await self._pin_tools_together(ctx, resolved)
         newest = quick_engine(engines)
         if newest is not None:
             for node in graph.nodes:
