@@ -808,3 +808,53 @@ async def test_an_unassigned_key_is_refused_before_the_fit_is_compared(real: Rea
         wf = await _create(real.m08, ana, _call(tool_id, key))
         assert await real.both(ana, wf, assigned=False) == ("connection.not_assigned", []), tool_id
         assert await real.both(ana, wf) == fitted, tool_id
+
+
+async def test_tool_nodes_pinned_to_two_copies_of_a_package_are_pinned_together(
+    harness: RealWorkflowsHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """oaf-api#230: a run mounts every node's packages in one box. M5 is asked for one node at a
+    time, and alone each tool is pinned to the copy it came with; asked for both, M5 answers one
+    copy, or refuses them. Publish and the test freeze both take that answer."""
+    ana = await harness.context("t1", "session", "builder")
+    came_with = {"http.get": "0.1.5", "web.fetch": "0.1.8"}
+    for tool_id in came_with:
+        harness.tools.add(tool_id, 1)
+        harness.tools.packages[tool_id] = "oaf/builtin"
+    alone, clash = harness.tools.pin_tools, False
+
+    async def pin_tools(ctx: Any, refs: list[Any]) -> list[Any]:
+        if clash and len(refs) > 1:
+            raise ApiError("package.version_conflict", status=409, details={"package": "p"})
+        newest = max(came_with[r.tool_id] for r in refs)
+        return [
+            p.model_copy(update={"package_version": newest, "identity_digest": f"sha256:{newest}"})
+            for p in await alone(ctx, refs)
+        ]
+
+    monkeypatch.setattr(harness.tools, "pin_tools", pin_tools)
+    steps = [
+        node(f"tool.call:{name}", tool={"tool_id": tool_id, "schema_version": 1})
+        for name, tool_id in (("get", "http.get"), ("fetch", "web.fetch"))
+    ]
+    wf = await _create(harness, ana, *steps)
+
+    snapshot = await _freeze(harness, ana, wf)
+    frozen = harness.su.execute(
+        "SELECT frozen -> 'tool_pins' FROM m08_workflows.workflow_test_snapshots"
+    ).fetchone()[0]
+    assert snapshot.startswith("wfs_")
+    assert {k: (p["tool_id"], p["package_version"]) for k, p in frozen.items()} == {
+        "get": ("http.get", "0.1.8"),
+        "fetch": ("web.fetch", "0.1.8"),
+    }
+    published = (await _publish(harness, ana, wf)).frozen.tool_pins
+    assert {k: (p.tool_id, p.package_version) for k, p in published.items()} == {
+        "get": ("http.get", "0.1.8"),
+        "fetch": ("web.fetch", "0.1.8"),
+    }
+
+    clash = True
+    other = await _create(harness, ana, *steps)
+    assert (await _answer(_freeze(harness, ana, other)))[0] == "package.version_conflict"
+    assert (await _answer(_publish(harness, ana, other)))[0] == "package.version_conflict"

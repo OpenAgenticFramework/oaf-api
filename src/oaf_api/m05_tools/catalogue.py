@@ -24,12 +24,14 @@ import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from importlib import resources
+from itertools import combinations
 from typing import Any
 
 from oaf_kernel.context import CredentialKind, TenantContext
 from oaf_kernel.contracts.m05_tools import (
     BUILTIN_TOOL_IDS,
     GENERAL_TOOLS,
+    PLATFORM_PUBLISHER,
     CertifiedPackageMount,
     NewerTool,
     PackageMount,
@@ -46,6 +48,7 @@ from oaf_kernel.contracts.m09_orchestrator import PackagePin
 from oaf_kernel.contracts.m15_assistant import ASSISTANT_PACKAGE
 from oaf_kernel.db import scoped_transaction
 from oaf_kernel.errors import ApiError
+from oaf_kernel.packages.manifest import semver_key
 from oaf_kernel.pagination import PageParams, decode_cursor, encode_cursor
 from pydantic import ValidationError
 from sqlalchemy import text
@@ -126,6 +129,40 @@ def _pinnable(tool: ToolDescriptor) -> ToolDescriptor:
             details={"tool_id": tool.tool_id, "reason": ASSISTANT_ONLY},
         )
     return tool
+
+
+#: One installed copy of a package: its name, version and identity digest.
+_Copy = tuple[str | None, str | None, str | None]
+
+
+def _copy(pin: PinnedTool) -> _Copy:
+    return (pin.package, pin.package_version, pin.identity_digest)
+
+
+def _declared(manifest: Any) -> frozenset[tuple[str, int]]:
+    """The ``(tool id, schema version)`` pairs a stored package manifest declares."""
+    stored = manifest if isinstance(manifest, dict) else json.loads(manifest)
+    return frozenset((str(t["name"]), int(t["schema_version"])) for t in stored["tools"])
+
+
+def _unmountable(pins: Sequence[PinnedTool], one: _Copy, other: _Copy) -> ApiError:
+    """``package.version_conflict`` naming the package and a tool pinned to each copy."""
+    tools = [next(p for p in pins if _copy(p) == copy) for copy in (one, other)]
+    return ApiError(
+        "package.version_conflict",
+        status=409,
+        details={
+            "package": one[0],
+            "tools": [
+                {
+                    "tool_id": p.tool_id,
+                    "schema_version": p.schema_version,
+                    "package_version": p.package_version,
+                }
+                for p in tools
+            ],
+        },
+    )
 
 
 def _summary(tool: ToolDescriptor, *, general: bool = False) -> CatalogueToolSummary:
@@ -546,10 +583,68 @@ class PostgresToolCatalogue:
 
     async def pin_tools(self, ctx: TenantContext, refs: list[ToolRef]) -> list[PinnedTool]:
         """All or nothing, in the order given (rules.md 10); a package tool's pin names its
-        package, version and identity digest, a built-in's none (S10-2)."""
+        package, version and identity digest, a built-in's none (S10-2).
+
+        The pins given back together can be mounted in one box (oaf-api#230): see
+        :meth:`_mountable`."""
         _admit(ctx, PIN_KINDS)
         versions = await self._versions(ctx)
-        return [_pin(_pinnable(self._resolve(versions, ref))) for ref in refs]
+        pins = [_pin(_pinnable(self._resolve(versions, ref))) for ref in refs]
+        return await self._mountable(ctx, pins)
+
+    async def _mountable(self, ctx: TenantContext, pins: list[PinnedTool]) -> list[PinnedTool]:
+        """``pins``, with no two copies of one package that a box would refuse together.
+
+        A tool version's row names the copy that registered it first, so tools added in different
+        releases of a package name different copies of it. A box mounts every copy its pins name,
+        and refuses two that declare the same tool version (``package.version_conflict``).
+
+        A platform package's pins all move to one copy that declares every tool pinned from it:
+        the oldest such copy, so a later release never changes the answer. Install refuses a tool
+        version registered again with another descriptor, so it is the same tool in either copy.
+        Another publisher's pins are not moved, because a run accepts a moved pin from the
+        platform alone (the orchestrator's ``same_tool``). Copies that would still clash are
+        refused here, naming two tools, rather than at every start of every run."""
+        copies: dict[str, set[_Copy]] = {}
+        for pin in pins:
+            if pin.package is not None:
+                copies.setdefault(pin.package, set()).add(_copy(pin))
+        mixed = sorted(package for package, found in copies.items() if len(found) > 1)
+        if not mixed:
+            return pins
+        async with scoped_transaction(self._engine, ctx) as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT publisher || '/' || name AS package, version, identity_digest, "
+                        "manifest FROM m05_tools.installation_packages "
+                        "WHERE publisher || '/' || name = ANY(:p)"
+                    ),
+                    {"p": mixed},
+                )
+            ).all()
+        declared = {(r.package, r.version, r.identity_digest): _declared(r.manifest) for r in rows}
+        moved: dict[str, _Copy] = {}
+        for package in mixed:
+            wanted = {(p.tool_id, p.schema_version) for p in pins if p.package == package}
+            whole = [c for c, tools in declared.items() if c[0] == package and wanted <= tools]
+            if whole and package.split("/", 1)[0] == PLATFORM_PUBLISHER:
+                moved[package] = min(whole, key=lambda c: semver_key(str(c[1])))
+                continue
+            for one, other in combinations(sorted(copies[package], key=str), 2):
+                if declared.get(one, frozenset()) & declared.get(other, frozenset()):
+                    raise _unmountable(pins, one, other)
+        return [
+            pin
+            if pin.package not in moved
+            else pin.model_copy(
+                update={
+                    "package_version": moved[pin.package][1],
+                    "identity_digest": moved[pin.package][2],
+                }
+            )
+            for pin in pins
+        ]
 
     async def newer_versions(self, ctx: TenantContext, pins: list[PinnedTool]) -> list[NewerTool]:
         """For each pin, the newest schema version when it is newer: offered, never applied
